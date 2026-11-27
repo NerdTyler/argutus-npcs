@@ -2678,15 +2678,48 @@ from the host environment, a standing bonus with the host for
 life, dormant claims there warm). AT ADULTHOOD: returns home
 by default, or stays by mutual agreement (joining the host —
 upbringing defection is legal and recorded; the LINE keeps the
-flag, the person changes flags). IF WAR COMES: the ward
-converts automatically to HOSTAGE status (protected class —
-held, never harmed; harming one is an atrocity of the highest
-class + house grievance + server-wide infamy). Host options:
-return under truce flag, hold as a peace-terms asset, exchange.
-Sender options: rescue raid (war rules), ransom, concessions.
+flag, the person changes flags). IF WAR COMES — THE PRIVILEGED HOSTAGE MODEL (Tyler
+2026-11-27: "They become privliedged hostages." The detailed
+reading below is Gord's DERIVATION from those words, flagged
+DERIVED so Tyler can correct it): on war declaration between
+home and host, status flips FOSTERED -> PRIVILEGED HOSTAGE
+automatically (gazette/Annals recorded). NOTHING about their
+life visibly changes: they remain at the host court/embassy
+household — standing, lifestyle, education, honors intact —
+and the host is OBLIGATED to maintain their upkeep at the
+fostered standard for the war's duration (neglect/starvation
+of a privileged hostage is a ledger dishonor against the host
+RULER personally, separate from any harm). What changes is
+FREEDOM: they cannot leave the host's territory, cannot be
+recalled unilaterally, and do not attempt escape (their honor
+is the lock; family loyalty treats flight as house disgrace —
+a behavior rule, not a roll). Communication continues through
+embassy channels (a privileged hostage may plead with either
+court — a diplomacy input). RELEASE only by: peace terms
+(their return is a STANDARD clause — peace without a hostage
+clause returns them automatically at signing; terms may extend
+the fostering by fresh agreement), formal exchange
+(hostage-for-hostage or for prisoners/concessions), or rescue
+raid under war rules (lawful; the hostage's status is never
+worsened by others' attempts). HARM routes through the
+atrocity system at its HIGHEST weight — above anonymous
+civilians, in the named-ruler's-kin class (FosterMath
+.harmWeight: PRIVILEGED_HOSTAGE 100 > NAMED_KIN 80 > CIVILIAN
+50 > SOLDIER 30): full infamy/outlaw consequences, house
+grievance at maximum, and the victim house's faction gains
+coalition sympathy + a permanent grievance casus until
+answered. EXECUTING one is the single worst ledger entry the
+system has. EDGE CASES: host conquered by a third party
+mid-war -> the hostage passes to protected transit (returned
+home or to a kin/neutral court by the conqueror's choice;
+harming them in the chaos counts against whoever's hand did
+it); majority during the war does NOT dissolve the pledge;
+annihilation of one side -> hostages return home at the
+settlement (or to their line's nearest kin faction if home is
+gone). The family view shows the status plainly ("Fostered at
+<court> — PRIVILEGED HOSTAGE since <war>") and the peace-terms
+GUI lists privileged hostages by name as first-class clauses.
 Peacetime hostage-taking outside fosterage does not exist.
-Reciprocity is custom, not requirement (receiving heirs is
-what great courts do — prestige notices the direction).
 
 ### 28.15 Bloodline heraldry (Tyler 2026-11-27 — SHIPPED in v1.1.0)
 

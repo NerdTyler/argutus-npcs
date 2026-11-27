@@ -2445,20 +2445,20 @@ public final class NpcManager implements Listener {
     private void fosterDaily() {
         for (NpcRecord r : records.values()) {
             if (r.fosterHost().isBlank() || r.state() == NpcState.DEAD) continue;
-            if (isAdult(r)) {
-                String hostName = r.fosterHost();
+            boolean war0 = false;
+            try { war0 = factions.atWarBetween(UUID.fromString(r.ownerId()), UUID.fromString(r.fosterHost())); }
+            catch (Exception ignored) {}
+            if (isAdult(r) && !war0) {
                 r.setFosterHost(""); r.setFosterStatus("");
                 postEvent("FOSTER_RETURN", r.name() + " came of age and returned home from fosterage.");
                 continue;
             }
-            boolean war = false;
-            try { war = factions.atWarBetween(UUID.fromString(r.ownerId()), UUID.fromString(r.fosterHost())); }
-            catch (Exception ignored) {}
+            boolean war = war0;
             String next = com.argutus.npcs.logic.FosterMath.statusFor(true, war);
             if (!next.equals(r.fosterStatus())) {
                 r.setFosterStatus(next);
-                if (com.argutus.npcs.logic.FosterMath.HOSTAGE.equals(next))
-                    postEvent("HOSTAGE", r.name() + " — fostered abroad — is now a HOSTAGE of war: a protected class; harming them is an atrocity of the highest class.");
+                if (com.argutus.npcs.logic.FosterMath.PRIVILEGED_HOSTAGE.equals(next))
+                    postEvent("HOSTAGE", r.name() + " — fostered abroad — is now a PRIVILEGED HOSTAGE: life at court unchanged, freedom held by honor; harming them is the worst ledger entry the system has.");
                 else postEvent("FOSTERED", r.name() + " is a fostered guest again — peace restored.");
             }
         }

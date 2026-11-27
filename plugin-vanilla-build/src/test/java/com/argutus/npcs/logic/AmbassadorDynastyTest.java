@@ -135,14 +135,26 @@ class AmbassadorDynastyTest {
     }
     @Test void fosterRules() {
         assertEquals("FOSTERED", FosterMath.statusFor(true, false));
-        assertEquals("HOSTAGE", FosterMath.statusFor(true, true));   // war converts the ward automatically
+        assertEquals("PRIVILEGED_HOSTAGE", FosterMath.statusFor(true, true));   // war converts the ward automatically — and only war does
         assertEquals("", FosterMath.statusFor(false, true));
-        assertFalse(FosterMath.captureAllowed("HOSTAGE"));
+        assertFalse(FosterMath.captureAllowed("PRIVILEGED_HOSTAGE"));
         assertFalse(FosterMath.captureAllowed("FOSTERED"));
         assertTrue(FosterMath.captureAllowed(""));
-        assertTrue(FosterMath.returnsAtAdulthood(true, false));
-        assertFalse(FosterMath.returnsAtAdulthood(true, true));      // stays by mutual agreement — legal, recorded
+        assertTrue(FosterMath.returnsAtAdulthood(true, false, false));
+        assertFalse(FosterMath.returnsAtAdulthood(true, true, false));  // stays by mutual agreement — legal, recorded
+        assertFalse(FosterMath.returnsAtAdulthood(true, false, true));  // majority does not dissolve the pledge in war
         assertEquals("HIGHEST", FosterMath.harmClass());
+        // release paths: peace (default return), exchange, raid — never recall, never escape
+        assertTrue(FosterMath.releaseAllowed("PRIVILEGED_HOSTAGE", "PEACE_TERMS"));
+        assertTrue(FosterMath.releaseAllowed("PRIVILEGED_HOSTAGE", "EXCHANGE"));
+        assertTrue(FosterMath.releaseAllowed("PRIVILEGED_HOSTAGE", "RESCUE_RAID"));
+        assertFalse(FosterMath.releaseAllowed("PRIVILEGED_HOSTAGE", "UNILATERAL_RECALL"));
+        assertFalse(FosterMath.releaseAllowed("PRIVILEGED_HOSTAGE", "ESCAPE"));
+        assertTrue(FosterMath.upkeepOwed("PRIVILEGED_HOSTAGE"));
+        // harm ordering: privileged hostage > named kin > civilian > soldier
+        assertTrue(FosterMath.harmWeight("PRIVILEGED_HOSTAGE") > FosterMath.harmWeight("NAMED_KIN"));
+        assertTrue(FosterMath.harmWeight("NAMED_KIN") > FosterMath.harmWeight("CIVILIAN"));
+        assertTrue(FosterMath.harmWeight("CIVILIAN") > FosterMath.harmWeight("SOLDIER"));
     }
     @Test void heraldryDefaultsAndQuartering() {
         var a = HeraldryMath.defaultArms("Berberian");
