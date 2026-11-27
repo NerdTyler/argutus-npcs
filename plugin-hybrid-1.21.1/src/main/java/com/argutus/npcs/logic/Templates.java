@@ -30,6 +30,7 @@ public final class Templates {
             case "SHRINE" -> new int[]{5, 5, 4};
             case "CATHEDRAL" -> new int[]{17, 13, 10};
             case "PRISON" -> new int[]{13, 9, 6};
+            case "EMBASSY" -> new int[]{9, 7, 4};
             case "JAIL", "STATION" -> new int[]{7, 7, 4};
             case "LIGHTHOUSE" -> new int[]{3, 3, 9};
             case "MONUMENT", "KEEP", "COURTHOUSE", "TEMPLE", "GRANARY", "ARENA", "BARRACKS", "MANOR", "INFRASTRUCTURE_HUB" ->

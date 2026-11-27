@@ -198,8 +198,18 @@ public final class NpcManager implements Listener {
     }
 
     /** Theater/gazette event post (bridge + town log via NpcEvents sink). */
+    /** Events of record also enter the ANNALS (Core's append-only chronicle) when Core is present. */
+    private static final java.util.Set<String> ANNALS_TYPES = java.util.Set.of(
+            "MARRIAGE", "DISSOLUTION", "TRANSFER", "EXPELLED", "FOSTERED", "HOSTAGE", "FOSTER_RETURN", "HEIR");
+
     public void postEvent(String type, String detail) {
         com.argutus.npcs.hook.NpcEvents.emit(plugin, type.toLowerCase(), "-", "-", detail);
+        if (ANNALS_TYPES.contains(type)) {
+            try {
+                var core = plugin.getServer().getPluginManager().getPlugin("ArgutusCore");
+                if (core != null) core.getClass().getMethod("annals", String.class, String.class).invoke(core, type, detail);
+            } catch (Exception ignored) { /* the chronicle is best-effort; the gazette already fired */ }
+        }
     }
 
     public ModifierStack.Result modifiersFor(NpcRecord r) {
@@ -1168,6 +1178,8 @@ public final class NpcManager implements Listener {
 
     /** Test/admin entry point (also used by /npc admin daily). */
     public void runDaily(String today) {
+        playerCoupleBirths();
+        fosterDaily();
         plugin.getLogger().info("ArgutusNpcs daily processing for " + today);
         town.dayIndex++;
         int arrivals = arrivalsToday;
@@ -2070,6 +2082,438 @@ public final class NpcManager implements Listener {
         return null;
     }
 
+    // ------------------------------------------------------------ player-citizen marriage (Tyler 2026-11-27, SPEC 28.11)
+
+    /** A birth for a citizen married to a PLAYER: citizen parent contributes trait/faith; player contributes race + lineage. */
+    private void playerMarriageBirth(NpcRecord a) {
+        boolean housed = !a.bedRef().isBlank();
+        boolean fed = a.unpaidDays() == 0 && !a.sick();
+        boolean stable = dreadStacks(ownerKeyOf(a)) < plugin.getConfig().getInt("dread.threshold", 3);
+        if (!GenerationMath.birthChance(housed, fed, stable, true,
+                plugin.getConfig().getDouble("generations.birth-chance-per-day", 0.08), random.nextDouble())) return;
+        String playerUuid = a.partnerId().substring("player:".length());
+        String playerRace = "";
+        var fac = a.ownerType() == OwnerType.FACTION ? factions.byId(UUID.fromString(a.ownerId())) : null;
+        if (fac != null && fac.compositionRace() != null) playerRace = fac.compositionRace();
+        long seed = random.nextLong();
+        String race = MarriageMath.childRace(playerRace, a.race(), random.nextDouble());
+        NpcRecord child = new NpcRecord(UUID.randomUUID(), NpcKind.CITIZEN, NpcRole.RESIDENT,
+                a.ownerType(), a.ownerId(), Names.pickName(race, seed));
+        child.setRace(race);
+        child.setTrait(GenerationMath.inheritTrait(Traits.byName(a.trait()), Traits.byName(a.trait()), random.nextDouble()).name());
+        child.setFaith(faithOfRecord(a));
+        child.setIdeology(a.ideology());
+        child.setAgeDays(0);
+        child.setCreatedDay(town.dayIndex);
+        child.setHealth(Math.max(10, a.health()));
+        child.setParentA(a.id().toString());
+        child.setParentB(MarriageMath.lineageRecord(playerUuid));
+        child.setPlayerLineage(true);
+        child.setAnchorRef(a.anchorRef());
+        child.setBedRef(a.bedRef());
+        child.setChestRef(a.chestRef());
+        child.setZoneRef(a.zoneRef());
+        child.setWage(plugin.getConfig().getDouble("citizens.daily-wage", 10));
+        records.put(child.id(), child);
+        spawn(child);
+        // UPBRINGING (capstone ruling): children born into a player's household roll growth on the
+        // favorable side — flat for every generation: education starts ahead, health starts strong.
+        child.setEducation(plugin.getConfig().getDouble("marriage.upbringing-education-start", 10));
+        child.setRegisteredLineage(a.marriageRegistered());
+        child.setLineId(a.marriedLineId().isBlank() ? a.lineId() : a.marriedLineId());
+        postEvent("BORN", child.name() + " was born to " + a.name() + " and a player of the realm (player lineage).");
+    }
+
+    /** Propose marriage to an adult unmarried NPC. Q1 SETTLED (Tyler 2026-11-27): ANY adult NPC, any role, any faction. Returns null on success. */
+    public String marry(Player actor, String citizenName) {
+        if (!plugin.getConfig().getBoolean("marriage.enabled", true)) return "Marriage is disabled on this server.";
+        NpcRecord target = null;
+        for (NpcRecord r : records.values())
+            if (r.name().equalsIgnoreCase(citizenName)
+                    && (r.kind() == NpcKind.CITIZEN || r.kind() == NpcKind.WORKER)) { target = r; break; }
+        if (target == null) return "No citizen or worker named " + citizenName + ".";
+        int childDays = plugin.getConfig().getInt("generations.child-days", 6);
+        int elderDays = plugin.getConfig().getInt("generations.elder-days", 60);
+        boolean adult = GenerationMath.stageFor(target.ageDays(), childDays, elderDays) == GenerationMath.LifeStage.ADULT;
+        if (!MarriageMath.eligible(adult, target.partnerId().isBlank(),
+                target.state() != NpcState.DEAD && target.state() != NpcState.QUIT, true))
+            return target.name() + " is not eligible (adult, unmarried citizens only).";
+        var pf = factions.factionOf(actor.getUniqueId());
+        boolean sameFaction = pf != null && pf.id().toString().equals(target.ownerId());
+        // Q4 SETTLED: spouse cap = faith doctrine x civil ceiling (MarriageMath.spouseCap).
+        // At the registered cap, a further marriage is FAITH-ONLY (unregistered): recorded, but
+        // its children hold dormant claims instead of registered line places.
+        int spouses = 0, registeredSpouses = 0;
+        for (NpcRecord r : records.values())
+            if (("player:" + actor.getUniqueId()).equals(r.partnerId())) { spouses++; if (r.marriageRegistered()) registeredSpouses++; }
+        int cap = spouseCapFor(actor, pf);
+        int hardCap = Math.max(cap, faithPluralFor(pf) ? plugin.getConfig().getInt("marriage.plural-cap", 4) : 1);
+        if (spouses >= hardCap) return "Your marriages have reached the limit your faith permits (" + hardCap + ").";
+        boolean registered = registeredSpouses < cap;
+        double chance = MarriageMath.acceptChance(plugin.getConfig().getDouble("marriage.base-acceptance", 0.55),
+                target.unpaidDays(), target.health(), dreadStacks(ownerKeyOf(target)), sameFaction);
+        if (!MarriageMath.accepted(chance, random.nextDouble()))
+            return target.name() + " declined your proposal (acceptance was " + Math.round(chance * 100) + "%). Content, paid, healthy citizens say yes more often.";
+        target.setPartnerId(MarriageMath.lineageRecord(actor.getUniqueId().toString()));
+        target.setMarriageRegistered(registered);
+        // THE LINE is founded/joined (SPEC §28.13): the spouse marries INTO the player's line
+        // (loyalty/grievance membership while married); born children are full members by birth.
+        String lineId = DynastyMath.lineIdFor(actor.getUniqueId().toString());
+        town.lines.computeIfAbsent(lineId, k -> { Map<String, Object> lm = new LinkedHashMap<>();
+            lm.put("founder", actor.getName()); lm.put("house", DynastyMath.houseName(actor.getName()));
+            lm.put("founded", System.currentTimeMillis()); lm.put("prestige", 0.0);
+            lm.put("arms", com.argutus.npcs.logic.HeraldryMath.defaultArms(actor.getName())); return lm; });
+        target.setMarriedLineId(lineId);
+        // Q2 SETTLED + CORRECTED (Tyler 2026-11-27): the spouse KEEPS their job, GAINS Ambassador —
+        // and a FOREIGN spouse SWITCHES factions with the receiving leader's permission, accredited
+        // BACK to their homeland (they are your faction's person of that people — the bridge).
+        String note = "";
+        if (!sameFaction && pf != null) {
+            String birthFaction = target.ownerId();
+            boolean leaderApproves = pf.leader() != null && pf.leader().equals(actor.getUniqueId());
+            if (leaderApproves) {
+                target.setOwnerType(OwnerType.FACTION);
+                target.setOwnerId(pf.id().toString());
+                target.setAmbassadorTo(birthFaction);
+                note = "; " + target.name() + " joined your faction and serves as ambassador to their homeland.";
+            } else {
+                target.setAmbassadorTo(pf.id().toString());
+                town.marriageTransfers.put(target.id().toString(), actor.getUniqueId().toString());
+                note = "; married abroad — " + target.name() + " remains foreign until your faction leader approves the transfer (/npc transfers).";
+            }
+        }
+        save();
+        postEvent("MARRIAGE", actor.getName() + " married " + target.name() + " — a new household of the realm"
+                + (registered ? "." : " (faith ceremony; unregistered by civil law).") + note);
+        return null;
+    }
+
+    /** Designate one of your citizen children as your heir (read by succession/Crown layers). */
+    public String designateHeir(Player actor, String citizenName) {
+        for (NpcRecord r : records.values()) {
+            if (!r.name().equalsIgnoreCase(citizenName)) continue;
+            boolean mine = r.parentB().equals(MarriageMath.lineageRecord(actor.getUniqueId().toString()))
+                    || town.heirs.getOrDefault(actor.getUniqueId().toString(), "").equals(r.id().toString());
+            if (!mine && !r.playerLineage()) return citizenName + " is not of your lineage.";
+            if (!r.playerLineage()) return citizenName + " is not of your lineage.";
+            town.heirs.put(actor.getUniqueId().toString(), r.id().toString());
+            save();
+            postEvent("HEIR", actor.getName() + " designated " + r.name() + " as heir.");
+            return null;
+        }
+        return "No citizen named " + citizenName + ".";
+    }
+
+    public NpcRecord recordById(String id) { try { return records.get(UUID.fromString(id)); } catch (Exception e) { return null; } }
+
+    /** The designated heir record for a player (succession/Crown read API; null when none). */
+    public NpcRecord designatedHeirOf(UUID player) {
+        String id = town.heirs.get(player.toString());
+        if (id == null) return null;
+        try { return records.get(UUID.fromString(id)); } catch (IllegalArgumentException e) { return null; }
+    }
+
+    /** The citizen spouse of a player, if any. */
+    public NpcRecord spouseOf(UUID player) {
+        for (NpcRecord r : records.values())
+            if (("player:" + player).equals(r.partnerId())) return r;
+        return null;
+    }
+
+    // ------------------------------------------------------------ ambassadors, dynasty, player marriage (Tyler 2026-11-27)
+
+    /** Diplomatic immunity read (SPEC §28.12): an accredited ambassador cannot be jailed, sentenced, or captured. */
+    public boolean isAmbassador(NpcRecord r) { return r != null && !r.ambassadorTo().isBlank(); }
+
+    private boolean faithPluralFor(FactionsHook.FactionInfo pf) {
+        if (pf == null || faith == null) return false;
+        String sf = faith.stateFaithOf(pf.id());
+        return !sf.isBlank() && faith.marriageDoctrinePlural(sf);
+    }
+
+    /** The player's registered spouse cap: faith doctrine x civil ceiling (SPEC §28.11 Q4). */
+    public int spouseCapFor(Player actor, FactionsHook.FactionInfo pf) {
+        if (pf == null) pf = factions.factionOf(actor.getUniqueId());
+        return MarriageMath.spouseCap(faithPluralFor(pf), plugin.getConfig().getInt("marriage.plural-cap", 4),
+                pf == null ? "" : pf.governmentId());
+    }
+
+    /** Appoint any eligible citizen as ambassador to a target faction (role stacks; day job unchanged). */
+    public String appointAmbassador(Player actor, String citizenName, String targetFactionName) {
+        var pf = factions.factionOf(actor.getUniqueId());
+        if (pf == null) return "You are not in a faction.";
+        FactionsHook.FactionInfo target = null;
+        for (var f : factions.allFactions()) if (f.name().equalsIgnoreCase(targetFactionName)) target = f;
+        if (target == null) return "No faction named " + targetFactionName + ".";
+        int existing = 0, postings = 0;
+        for (NpcRecord r : records.values()) if (pf.id().toString().equals(r.ownerId()) && !r.ambassadorTo().isBlank()) {
+            postings++; if (r.ambassadorTo().equals(target.id().toString())) existing++;
+        }
+        if (!AmbassadorMath.postingAllowed(existing, plugin.getConfig().getInt("ambassadors.per-pair-cap", 1)))
+            return "An ambassador is already accredited to " + target.name() + " (one per faction-pair per side).";
+        boolean ministry = false;
+        for (Map<String, Object> pr : town.projects)
+            if ("EMBASSY".equals(pr.get("template")) && "COMPLETE".equals(pr.get("state"))
+                    && pf.id().toString().equals(String.valueOf(pr.get("faction-id")))) ministry = true;
+        if (!AmbassadorMath.postingsWithinLimit(postings + 1, ministry,
+                plugin.getConfig().getInt("ambassadors.free-postings", 1),
+                plugin.getConfig().getInt("ambassadors.ministry-cap", 6)))
+            return "Too many simultaneous postings — a home ministry (EMBASSY building in your town) raises the cap.";
+        for (NpcRecord r : records.values())
+            if (pf.id().toString().equals(r.ownerId()) && r.state() == NpcState.ACTIVE && r.name().equalsIgnoreCase(citizenName)) {
+                r.setAmbassadorTo(target.id().toString()); save();
+                return null;
+            }
+        return "No active citizen of your faction named " + citizenName + ".";
+    }
+
+    /** The host's remedy: expel an accredited foreign ambassador (persona non grata). */
+    public String expelAmbassador(Player actor, String citizenName) {
+        var pf = factions.factionOf(actor.getUniqueId());
+        if (pf == null) return "You are not in a faction.";
+        for (NpcRecord r : records.values())
+            if (r.ambassadorTo().equals(pf.id().toString()) && r.name().equalsIgnoreCase(citizenName)) {
+                r.setAmbassadorTo(""); save();
+                postEvent("EXPELLED", r.name() + " was declared persona non grata by " + pf.name() + " and travels home under protection.");
+                return null;
+            }
+        return "No ambassador accredited to your faction named " + citizenName + ".";
+    }
+
+    /** The pairing rule, live (SPEC §28.12): building + person = the instrument. */
+    public double embassyChannel(String fromFactionId, String toFactionId) {
+        boolean posted = false;
+        for (NpcRecord r : records.values())
+            if (fromFactionId.equals(r.ownerId()) && toFactionId.equals(r.ambassadorTo()) && r.state() == NpcState.ACTIVE) posted = true;
+        boolean embassy = false;
+        for (Map<String, Object> pr : town.projects)
+            if ("EMBASSY".equals(pr.get("template")) && "COMPLETE".equals(pr.get("state"))
+                    && fromFactionId.equals(String.valueOf(pr.get("faction-id")))) embassy = true;
+        return AmbassadorMath.channelStrength(posted, embassy, posted && embassy);
+    }
+
+    /** Leader permission for a foreign spouse's faction switch (SPEC §28.11 Q2). */
+    public String approveTransfer(Player actor, String citizenName) {
+        var pf = factions.factionOf(actor.getUniqueId());
+        if (pf == null) return "You are not in a faction.";
+        if (pf.leader() == null || !pf.leader().equals(actor.getUniqueId()))
+            return "Only the faction leader grants marriage-transfer permission.";
+        for (NpcRecord r : records.values()) {
+            if (!r.name().equalsIgnoreCase(citizenName)) continue;
+            String requester = town.marriageTransfers.get(r.id().toString());
+            if (requester == null) return r.name() + " has no pending marriage transfer.";
+            String birth = r.ownerId();
+            r.setOwnerType(OwnerType.FACTION);
+            r.setOwnerId(pf.id().toString());
+            r.setAmbassadorTo(birth); // accredited BACK to the homeland — the bridge
+            town.marriageTransfers.remove(r.id().toString());
+            save();
+            postEvent("TRANSFER", r.name() + " joined " + pf.name() + " by marriage and serves as ambassador to their homeland.");
+            return null;
+        }
+        return "No citizen named " + citizenName + ".";
+    }
+
+    /** The faction succession line (leader's house + officers) under the CURRENT government — recomputed live. */
+    public java.util.List<String> dynastyLine(String factionId) {
+        var fi = factions.byId(UUID.fromString(factionId));
+        if (fi == null) return java.util.List.of();
+        return lineFor(fi, fi.leader());
+    }
+
+    /** A player's OWN house order (any member — the bloodline is rank-free, Tyler 2026-11-27). */
+    public java.util.List<String> dynastyLineForPlayer(Player actor) {
+        var fi = factions.factionOf(actor.getUniqueId());
+        if (fi == null) return java.util.List.of();
+        return lineFor(fi, actor.getUniqueId());
+    }
+
+    private java.util.List<String> lineFor(FactionsHook.FactionInfo fi, UUID houseHead) {
+        java.util.List<DynastyMath.Candidate> cands = new java.util.ArrayList<>();
+        Set<String> heirIds = new java.util.HashSet<>();
+        String designated = houseHead == null ? null : town.heirs.get(houseHead.toString());
+        int birth = 0;
+        for (NpcRecord r : records.values()) {
+            if (!fi.id().toString().equals(r.ownerId()) || r.state() == NpcState.DEAD) continue;
+            boolean kin = r.playerLineage() && r.registeredLineage()
+                    && (r.parentB().equals("player:" + houseHead) || r.parentA().equals("player:" + houseHead));
+            if (r.id().toString().equals(designated)) heirIds.add(r.id().toString());
+            if (kin || r.role() == NpcRole.GUARD) cands.add(new DynastyMath.Candidate(r.id().toString(), kin, birth++,
+                    r.role() == NpcRole.GUARD ? 2 : 0, !r.faith().isBlank(), 0, r.level()));
+        }
+        return DynastyMath.lineOrder(fi.governmentId(), cands, designated,
+                plugin.getConfig().getDouble("dynasty.kin-bonus", 0.15),
+                plugin.getConfig().getDouble("dynasty.heir-bonus", 0.25), heirIds);
+    }
+
+    // ---- player-player marriage (Tyler 2026-11-27) ----
+
+    public String proposePlayer(Player actor, Player target) {
+        if (target == null) return "That player is not online.";
+        if (target.getUniqueId().equals(actor.getUniqueId())) return "You cannot marry yourself.";
+        if (town.playerMarriages.containsKey(actor.getUniqueId().toString())) return "You are already married.";
+        if (town.playerMarriages.containsKey(target.getUniqueId().toString())) return target.getName() + " is already married.";
+        town.pendingProposals.put(target.getUniqueId().toString(), actor.getUniqueId().toString());
+        save();
+        target.sendMessage("§e" + actor.getName() + " proposes marriage! §7Type /npc accept to accept (household faction: the proposer's), or ignore to decline.");
+        return null;
+    }
+
+    public String acceptProposal(Player actor) {
+        String proposerId = town.pendingProposals.remove(actor.getUniqueId().toString());
+        if (proposerId == null) return "You have no pending proposal.";
+        var pf = factions.factionOf(UUID.fromString(proposerId));
+        String household = pf == null ? "" : pf.id().toString();
+        town.playerMarriages.put(actor.getUniqueId().toString(), proposerId);
+        town.playerMarriages.put(proposerId, actor.getUniqueId().toString());
+        if (!household.isBlank()) {
+            town.householdFactions.put(actor.getUniqueId().toString(), household);
+            town.householdFactions.put(proposerId, household);
+        }
+        // Both players' lines record the marriage-in (loyalty membership while married).
+        save();
+        postEvent("MARRIAGE", actor.getName() + " and their spouse are wed — a joint household"
+                + (household.isBlank() ? "." : " under one faction's roof (a dynastic alliance if their factions differ)."));
+        return null;
+    }
+
+    /** Dissolution: either spouse may file. Children's dynasty flags are PERMANENT — you cannot un-birth a lineage. */
+    public String divorcePlayer(Player actor) {
+        String spouse = town.playerMarriages.remove(actor.getUniqueId().toString());
+        if (spouse == null) return "You are not married to a player.";
+        town.playerMarriages.remove(spouse);
+        town.householdFactions.remove(actor.getUniqueId().toString());
+        town.householdFactions.remove(spouse);
+        save();
+        postEvent("DISSOLUTION", actor.getName() + "'s marriage is dissolved. The children of the house keep their line and standing — permanently.");
+        return null;
+    }
+
+    public String playerSpouseName(UUID player) {
+        String s = town.playerMarriages.get(player.toString());
+        if (s == null) return "";
+        var op = plugin.getServer().getOfflinePlayer(UUID.fromString(s));
+        return op.getName() == null ? "" : op.getName();
+    }
+
+    // ---- fostering & hostages (SPEC §28.14) ----
+
+    private boolean isAdult(NpcRecord r) {
+        return GenerationMath.stageFor(r.ageDays(), plugin.getConfig().getInt("generations.child-days", 6),
+                plugin.getConfig().getInt("generations.elder-days", 60)) != GenerationMath.LifeStage.CHILD;
+    }
+
+
+    /** Offer a minor child of your line to a host faction's court (host leader accepts). */
+    public String fosterChild(Player actor, String childName, String hostFactionName) {
+        var host = (FactionsHook.FactionInfo) null;
+        for (var f : factions.allFactions()) if (f.name().equalsIgnoreCase(hostFactionName)) host = f;
+        if (host == null) return "No faction named " + hostFactionName + ".";
+        for (NpcRecord r : records.values()) {
+            if (!r.name().equalsIgnoreCase(childName)) continue;
+            boolean mine = r.parentA().equals("player:" + actor.getUniqueId()) || r.parentB().equals("player:" + actor.getUniqueId());
+            if (!mine) return childName + " is not your child.";
+            if (isAdult(r)) return childName + " is an adult — fosterage is for minor children.";
+            if (!r.fosterHost().isBlank()) return childName + " is already fostered.";
+            town.fosterRequests.put(r.id().toString(), host.id().toString());
+            save();
+            return null;
+        }
+        return "No citizen named " + childName + ".";
+    }
+
+    /** Host leader accepts a fosterage: the child becomes an honored guest — and a living peace guarantee. */
+    public String approveFoster(Player actor, String childName) {
+        var pf = factions.factionOf(actor.getUniqueId());
+        if (pf == null || pf.leader() == null || !pf.leader().equals(actor.getUniqueId()))
+            return "Only the host faction's leader accepts a fosterage.";
+        for (NpcRecord r : records.values()) {
+            if (!r.name().equalsIgnoreCase(childName)) continue;
+            String host = town.fosterRequests.get(r.id().toString());
+            if (host == null || !host.equals(pf.id().toString())) return childName + " has no fosterage request to your court.";
+            town.fosterRequests.remove(r.id().toString());
+            r.setFosterHost(pf.id().toString());
+            r.setFosterStatus(com.argutus.npcs.logic.FosterMath.FOSTERED);
+            save();
+            postEvent("FOSTERED", r.name() + " is fostered at the court of " + pf.name() + " — an honored guest, and a living peace guarantee.");
+            return null;
+        }
+        return "No citizen named " + childName + ".";
+    }
+
+    /** Daily: war converts wards to HOSTAGE (protected); adulthood returns them home. */
+    private void fosterDaily() {
+        for (NpcRecord r : records.values()) {
+            if (r.fosterHost().isBlank() || r.state() == NpcState.DEAD) continue;
+            if (isAdult(r)) {
+                String hostName = r.fosterHost();
+                r.setFosterHost(""); r.setFosterStatus("");
+                postEvent("FOSTER_RETURN", r.name() + " came of age and returned home from fosterage.");
+                continue;
+            }
+            boolean war = false;
+            try { war = factions.atWarBetween(UUID.fromString(r.ownerId()), UUID.fromString(r.fosterHost())); }
+            catch (Exception ignored) {}
+            String next = com.argutus.npcs.logic.FosterMath.statusFor(true, war);
+            if (!next.equals(r.fosterStatus())) {
+                r.setFosterStatus(next);
+                if (com.argutus.npcs.logic.FosterMath.HOSTAGE.equals(next))
+                    postEvent("HOSTAGE", r.name() + " — fostered abroad — is now a HOSTAGE of war: a protected class; harming them is an atrocity of the highest class.");
+                else postEvent("FOSTERED", r.name() + " is a fostered guest again — peace restored.");
+            }
+        }
+    }
+
+    /** The arms of a player's line (heraldry — identity only, no mechanics read them). */
+    @SuppressWarnings("unchecked")
+    public java.util.List<String> armsOf(Player actor) {
+        var lm = town.lines.get(DynastyMath.lineIdFor(actor.getUniqueId().toString()));
+        if (lm == null) return java.util.List.of();
+        Object a = lm.get("arms");
+        return a instanceof java.util.List ? (java.util.List<String>) a : java.util.List.of();
+    }
+
+    /** Births for player couples: NPC citizens of the HOUSEHOLD faction, dual-lineage, upbringing-boosted. */
+    private void playerCoupleBirths() {
+        Set<String> seen = new java.util.HashSet<>();
+        for (var e : town.playerMarriages.entrySet()) {
+            String a = e.getKey(), b = e.getValue();
+            String pair = a.compareTo(b) < 0 ? a + "|" + b : b + "|" + a;
+            if (!seen.add(pair)) continue;
+            String household = town.householdFactions.getOrDefault(a, "");
+            if (household.isBlank()) continue;
+            NpcRecord anchor = null;
+            for (NpcRecord r : records.values())
+                if (household.equals(r.ownerId()) && r.state() == NpcState.ACTIVE && !r.bedRef().isBlank()) { anchor = r; break; }
+            if (anchor == null) continue; // no housed household in that faction yet
+            boolean stable = dreadStacks(ownerKeyOf(anchor)) < plugin.getConfig().getInt("dread.threshold", 3);
+            if (!GenerationMath.birthChance(true, anchor.unpaidDays() == 0, stable, true,
+                    plugin.getConfig().getDouble("generations.birth-chance-per-day", 0.08), random.nextDouble())) continue;
+            var fa = factions.factionOf(UUID.fromString(a));
+            var fb = factions.factionOf(UUID.fromString(b));
+            String race = MarriageMath.childRace(fa == null || fa.compositionRace() == null ? "" : fa.compositionRace(),
+                    fb == null || fb.compositionRace() == null ? "" : fb.compositionRace(), random.nextDouble());
+            if (race.isBlank()) race = anchor.race();
+            NpcRecord child = new NpcRecord(UUID.randomUUID(), NpcKind.CITIZEN, NpcRole.RESIDENT,
+                    OwnerType.FACTION, household, Names.pickName(race, random.nextLong()));
+            child.setRace(race);
+            child.setParentA("player:" + a);
+            child.setParentB("player:" + b);
+            child.setPlayerLineage(true);
+            child.setLineId(DynastyMath.lineIdFor(a));
+            child.setAnchorRef(anchor.anchorRef());
+            child.setBedRef(anchor.bedRef());
+            child.setChestRef(anchor.chestRef());
+            child.setZoneRef(anchor.zoneRef());
+            child.setWage(plugin.getConfig().getDouble("citizens.daily-wage", 10));
+            child.setEducation(plugin.getConfig().getDouble("marriage.upbringing-education-start", 10));
+            child.setHealth(80);
+            records.put(child.id(), child);
+            spawn(child);
+            postEvent("BORN", child.name() + " was born to two players of the realm — of both their lines (dual dynasty).");
+        }
+    }
+
     // ------------------------------------------------------------ per-faction NPC toggle (Tyler 2026-11-27)
 
     public boolean npcsEnabled(String key) {
@@ -2185,6 +2629,7 @@ public final class NpcManager implements Listener {
         NpcRecord r = records.get(rid);
         if (r == null || r.state() == NpcState.PRISONER || r.state() == NpcState.DEAD
                 || r.state() == NpcState.QUIT || r.state() == NpcState.DISABLED) return;
+        if (isAmbassador(r)) return; // diplomatic immunity: never captured or held as a POW (SPEC §28.12)
         if (v.getHealth() - e.getFinalDamage() > 0) return; // not a defeating blow
         Player attacker = null;
         if (e.getDamager() instanceof Player p) attacker = p;
@@ -2266,6 +2711,7 @@ public final class NpcManager implements Listener {
         // Births: each pair rolls once (counted from the lexicographically smaller id).
         for (NpcRecord a : new ArrayList<>(records.values())) {
             if (a.partnerId().isBlank() || a.state() != NpcState.ACTIVE) continue;
+            if (a.partnerId().startsWith("player:")) { playerMarriageBirth(a); continue; }
             NpcRecord b = records.get(UUID.fromString(a.partnerId()));
             if (b == null || b.state() != NpcState.ACTIVE) continue;
             if (a.id().toString().compareTo(b.id().toString()) > 0) continue;
@@ -2721,6 +3167,12 @@ public final class NpcManager implements Listener {
                     entry.put("work", false); entry.put("thrall", false); entry.put("laborCredit", 0.0);
                     entry.put("jailDays", plugin.getConfig().getInt("prisoners.jail-days-per-theft", 2));
                     entry.put("domestic", true); entry.put("swapWith", ""); entry.put("swapBy", "");
+                    if (isAmbassador(r)) { // immunity: the host's remedy is EXPULSION, not a cell (SPEC §28.12)
+                        r.setAmbassadorTo("");
+                        town.crimeLog.add("AMBASSADOR_EXPELLED|" + r.name() + "|" + town.dayIndex);
+                        NpcEvents.emit(plugin, "crime", r.name(), "-", r.name() + " held diplomatic immunity — expelled (persona non grata) instead of jailed.");
+                        continue;
+                    }
                     town.prisoners.put(r.id().toString(), entry);
                     r.setState(NpcState.PRISONER);
                     town.crimeLog.add("THEFT|caught|" + r.name() + "|" + (long) value + "|" + key + "|" + town.dayIndex);

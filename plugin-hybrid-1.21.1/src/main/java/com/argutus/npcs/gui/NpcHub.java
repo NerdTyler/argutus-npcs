@@ -619,6 +619,16 @@ public final class NpcHub implements Listener {
         }
         if (title.endsWith("Family")) {
             if (name.contains("Memorials")) openMemorials(p);
+            else if (name.contains("Marry a citizen")) openMarry(p);
+            return;
+        }
+        if (title.endsWith("Marry")) {
+            if (name.startsWith("§ePropose: ")) {
+                String cname = name.substring("§ePropose: ".length()).trim();
+                String err = manager.marry(p, cname);
+                p.sendMessage(err == null ? "§aMarried! Your spouse keeps their life and work; children may follow." : "§c" + err);
+                if (err == null) openFamily(p); else openMarry(p);
+            }
             return;
         }
         if (title.endsWith("Requests & Shadow")) {
@@ -885,6 +895,47 @@ public final class NpcHub implements Listener {
                 "§7Children: " + children + " · Elders (retired, pensioned): " + elders,
                 "§7Children inherit trait/faith/ideology blends; the dead's purses go to children first"));
         i.setItem(46, item(Material.POPPY, "§eMemorials", "§7The dead and their purse waterfalls (also in Town & Roads)"));
+        {
+            var spouse = manager.spouseOf(p.getUniqueId());
+            var heir = manager.designatedHeirOf(p.getUniqueId());
+            i.setItem(47, item(Material.GOLDEN_APPLE, "§eYour household",
+                    "§7Spouse: " + (spouse == null ? "none" : spouse.name()),
+                    "§7Designated heir: " + (heir == null ? "none" : heir.name()),
+                    "§7Designate with /npc heir <name> — your lineage children are eligible"));
+            i.setItem(48, item(Material.RED_BED, "§eMarry a citizen", "§7Propose to any adult unmarried NPC — any role, any faction",
+                    "§7They keep their job and become an Ambassador"));
+            var myLine = manager.dynastyLineForPlayer(p);
+            java.util.List<String> lineLore = new java.util.ArrayList<>();
+            lineLore.add("§7Your house's order under your government's rules (live):");
+            int ln = 1;
+            for (String id : myLine) { if (ln > 5) break; var rr = manager.recordById(id); lineLore.add("§7" + (ln++) + ". §f" + (rr == null ? id : rr.name())); }
+            if (myLine.isEmpty()) lineLore.add("§7No line members yet — marry, and children follow.");
+            String spouseName = manager.playerSpouseName(p.getUniqueId());
+            if (!spouseName.isBlank()) lineLore.add("§7Married to player: §f" + spouseName);
+            i.setItem(49, item(Material.WRITABLE_BOOK, "§eDynasty & Line", lineLore.toArray(new String[0])));
+            int pending = manager.town().marriageTransfers.size();
+            i.setItem(50, item(Material.OAK_DOOR, "§eMarriage transfers", "§7Foreign spouses awaiting leader permission: §f" + pending,
+                    "§7/npc transfers approve <name> (leader)"));
+        }
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    /** Marriage proposals (INTERFACE LAW: the GUI door for /npc marry). */
+    public void openMarry(Player p) {
+        Inventory i = inv("Marry", 54);
+        int slot = 0;
+        for (NpcRecord r : visibleTo(p)) {
+            if (slot >= 45) break;
+            if (r.kind() != com.argutus.npcs.model.NpcKind.CITIZEN) continue;
+            if (!r.partnerId().isBlank() || manager.isChild(r) || manager.isElder(r)) continue;
+            if (r.state() != com.argutus.npcs.model.NpcState.ACTIVE) continue;
+            i.setItem(slot++, item(Material.PLAYER_HEAD, "§ePropose: " + r.name(),
+                    "§7" + r.race() + " · " + r.role() + " · health " + (long) r.health(),
+                    "§7Acceptance rises with a content, paid, healthy citizenry",
+                    "§fid:" + r.id()));
+        }
+        if (slot == 0) i.setItem(22, item(Material.PAPER, "§7No eligible citizens", "§7Adult unmarried citizens of your faction appear here."));
         i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
     }

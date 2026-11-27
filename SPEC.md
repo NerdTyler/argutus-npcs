@@ -2458,3 +2458,248 @@ commands) IN ADDITION, not instead. Controller parity rides on the
 GUI side. Every release report carries an interface-parity line per
 plugin; an exception is named explicitly as parity debt with the
 release that closes it — silence is not a waiver.
+
+### 28.11 Player-citizen marriage & heirs (Tyler 2026-11-27 — SHIPPED in v1.1.0)
+
+A player may MARRY an adult citizen: /npc marry <name> or the
+/npc Family panel's "Marry a citizen" proposals (Interface Law:
+both doors). The marriage links the citizen's household record
+(partnerId = "player:<uuid>"); the spouse keeps their citizen
+life — job, desk, wages — unless other systems move them
+(default, Q2). CHILDREN of the marriage are born through the
+existing generations machinery: the citizen parent contributes
+trait/faith/ideology inheritance; the player parent contributes
+RACE (MarriageMath.childRace — same race -> that race, mixed ->
+coin flip; v1 player-race source is the faction composition
+race, a RacesHook is the follow-on) and a LINEAGE record:
+parentB = "player:<uuid>" + playerLineage=true on the child —
+the flag Crown/succession layers read.
+INHERITANCE: the death-purse waterfall already puts children
+FIRST; player-marriage children are found by the same
+parentA/parentB lookup, so a citizen spouse's death pays their
+children before any state cut — verified identical routing, no
+special case. HEIRS: /npc heir <name> designates a lineage child
+as the player's heir (town store `heirs`, read API
+designatedHeirOf). FACTION SUCCESSION (Factions 1.4.0) reads a
+designated PLAYER heir through its own /f heir; a CITIZEN heir
+is the regency-with-a-face case for Phase 9/Crown (data shipped
+here; consumption there). PERSONAL ESTATE on succession/
+retirement events (personal purse share, personal plot,
+personal company shares, BLUEPRINT AUTHORSHIP — Core royalties
+follow the heir; plaque credit never changes) is specced for
+the Crown/Phase 9 consumers; the lineage + heir records they
+need exist from this release. FAITH: marriage is recognized
+per the faction's faith settlement (temple wedding = faith
+blessing input where Faith is present; civil record otherwise)
+— numbers only where systems already read them.
+ALL QUESTIONS SETTLED (Tyler 2026-11-27 16:43–16:52) — zero open
+flags in this chapter:
+Q1 SETTLED: marriageable = ANY adult NPC — any role (citizen,
+worker, desk staff, soldier), any faction including foreign.
+No standing gate, NO RANK GATE anywhere (16:51 ruling): a
+recruit can marry on day one; officers/leaders get no enhanced
+version of anything. The bloodline a private founds is
+identical in kind and value to a leader's.
+Q2 SETTLED + CORRECTED: the spouse keeps their job AND gains
+the Ambassador role (stacked, §28.12). A FOREIGN spouse
+SWITCHES factions — gated by FACTION PERMISSION (the receiving
+leader approves; a leader's own proposal is the permission;
+refusal leaves the marriage recorded as "married abroad", the
+spouse remains foreign, channel at envoy strength). On switch,
+their accreditation points BACK at their birth faction.
+Q3 SETTLED: children enter the line of succession PER
+GOVERNMENT TYPE (§28.13) with association by the player's name.
+Heirs (children in the active line) get the STRONGER heir tier;
+family loyalty is a mechanic (§28.13). Personal estate routes:
+household/spouse rules for household assets, the LINE for
+titles/standing/shares.
+Q4 SETTLED: plural marriage by the government×faith matrix
+(MarriageMath.spouseCap): faith doctrine (MONOGAMOUS default /
+PLURAL tenet choice, cap 4) filtered by civil ceiling —
+Theocracy: faith governs entirely; Republic/Collective:
+registered cap 1 (beyond it, faith-only unregistered marriages;
+their children hold DORMANT claims, §28.13); Fascist/Monarchy/
+Feudal: plural where faith allows; Warband/Junta/Oligarchy/
+Technocracy/Anarchist: civil silent, faith decides. The GUI
+shows the computation — never a surprise refusal.
+
+GOVERNING PRINCIPLE (Tyler 16:49, the capstone): MARRIAGE IS A
+PROGRESSION PATH, not diplomacy flavor. NPCs gained or born
+through marriage are mechanically BOOSTED over baseline
+citizens. Hiring gives you NUMBERS; marriage gives you QUALITY
+and a dynasty. SIZING TABLE (every marriage-derived bonus, one
+page, auditable):
+| Bonus | Value | Consumer |
+|---|---|---|
+| Ambassador role + accreditation | capability, no hire has it | diplomacy (§28.12) |
+| Kin bonus (Channel 1) | dynasty.kin-bonus 0.15, FLAT | succession, elections, appointments, pretenders |
+| Heir tier (Channel 1) | dynasty.heir-bonus 0.25, FLAT | same consumers, within-line position |
+| Upbringing weighting | education start 10, health 80 at birth | growth/trait rolls — children of a player's household land top-half by construction |
+| Family loyalty | hard exclusions + stay-bonus 0.35 | plots, espionage, migration (§28.13) |
+| Office benefits (Channel 2) | title steps × per-step, capped, LIVE only | household standing, marriage acceptance, appointments (§28.13) |
+BOUNDARY (house law): the boost is POLITICAL/PERSONAL, never
+industrial — worker rate caps (28% / 50% ceilings) stand for
+spouses and heirs alike. A boosted heir is a better officer,
+priest, ambassador, successor — not a faster pickaxe.
+TWO AXES, kept separate everywhere: BLOODLINE (fixed, equal,
+hereditary, everyone's) vs SUCCESSION STANDING (per government
+— a commoner's child stands exactly where that government's
+rules put a citizen of their station; the bloodline bonus
+applies in every association consumer but manufactures no
+throne claim the constitution doesn't give).
+
+### 28.12 Ambassadors & embassies (Tyler 2026-11-27 — SHIPPED in v1.1.0)
+
+AMBASSADOR is a roster role that STACKS on a citizen's existing
+job (they keep their post; the role is additional). Gained by
+marriage (§28.11) or by appointment (/npc ambassador appoint
+<citizen> <faction>, or the /npc Family panel; expulsion:
+/npc ambassador expel — GUI + text parity). ACCREDITATION: one
+ambassador per faction-pair per side (config per-pair-cap);
+postings beyond ambassadors.free-postings require a home
+ministry (an EMBASSY building in your own town, Town tier+).
+EMBASSY — a building type in the town catalog AND the
+player-designation spec sheets (footprint 9×7, required points:
+desk, banner, archive). Two forms, one type: FOREIGN EMBASSY
+(host-granted diplomatic tenancy; host consent is the gate —
+no consent, no embassy; the sender builds and staffs it) and
+HOME MINISTRY (your own diplomatic service's house). THE
+PAIRING RULE: full channel strength ONLY when an ambassador is
+resident at an accredited embassy; without the building the
+ambassador is an ENVOY-AT-LARGE (half strength, no early
+warning); an embassy without an ambassador is an empty office
+(zero effects). Building + person = the instrument.
+FUNCTIONS: relations drift, negotiation channel (terms bonus,
+faster Director cadence — Phase 9 lights the Director side),
+early warning (full pairing only), ceremony. IMMUNITY:
+accredited ambassadors cannot be jailed, sentenced, or held
+as POWs by the host (enforced in the capture + jail paths);
+the host's remedy is EXPULSION (persona non grata, protected
+transit home). Harming/killing an ambassador is a grievance of
+the highest diplomatic class (ledgered where the atrocity
+ledger reads it). Espionage by an ambassador voids immunity
+(Phase 9 hook). At WAR declaration, embassies evacuate
+automatically and mothball (never lootable). Companies get no
+embassies (statecraft); "consulate" is a flagged open question
+for a later Tyler call — not built.
+
+### 28.13 Dynasty, the LINE, succession & personal unions (Tyler 2026-11-27 — SHIPPED in v1.1.0)
+
+THE LINE: marriage (or a first child) FOUNDS a genetic line —
+a persistent record (founder, house name from the player name,
+generation count, seats/claims, grievances held, memorial of
+its dead, arms §28.15). Membership by BIRTH (automatic,
+permanent — divorce/death never remove the born) and by
+MARRIAGE-IN (spouses join for loyalty/grievance purposes while
+married). Systems read THE LINE, not scattered flags.
+BLOODLINE BONUS — SETTLED FIXED (Tyler 16:51): every member
+carries the same enhancement equally, founder and
+great-grandchild identical. NO compounding, NO dilution, NO
+descent scaling. Config carries two flat values (kin 0.15,
+heir 0.25) and nothing generation-shaped. Line prestige is a
+RECORD the gazette/dynasty view displays — it NEVER scales the
+member bonus numerically. Upbringing weighting is likewise
+FLAT across generations.
+CHANNEL 2 — OFFICE/TITLE BENEFITS (Tyler 16:52 correction):
+a parent's CURRENT title benefits their household while held —
+income into the household purse (generations economy),
+education priority for their children, appointment patronage
+weighting, social standing (marriage-market, ceremony,
+fostering desirability). Computed LIVE from titles held now;
+dismissal/retirement/death switches it off automatically;
+what already converted (education accrued, marriages made)
+stays converted. The family/dynasty view shows the channels
+as separate lines.
+FAMILY LOYALTY (mechanic): kin never join coups/plots against
+kin (hard exclusion); heirs never coup their own holder;
+family members vote as a loose bloc for kin candidates;
+espionage recruitment against one's own house takes the
+loyalty penalty (exposure = scandal class); migration keeps
+families together (large stay-bonus; splitting needs
+overwhelming pressure); harming a member charges grievance to
+the WHOLE HOUSE — heirs inherit grievances (feuds are data).
+LINE OF SUCCESSION, per government (DynastyMath.lineOrder —
+ONE candidate list, recomputed live; change the government,
+the same family re-orders): MONARCHY primogeniture (kin by
+birth order head the line); FEUDAL charter-web (high seat
+follows the leader's kin); FASCIST designation first, else
+kin are the default line; JUNTA council (ranked kin get the
+seniority bonus; unranked kin stand behind serving officers);
+WARBAND challenge (kin challenges RIGHTFUL, non-kin are
+upstarts; standing bonus, not a free win); THEOCRACY conclave
+(faithful kin get the sanctity bonus; non-adherent kin none —
+the faith outranks the blood); REPUBLIC/COLLECTIVE no
+hereditary office (name recognition in vote shares — fame, not
+a throne; they can lose elections like anyone); TECHNOCRACY
+candidacy score (bounded recognition; skills dominate);
+OLIGARCHY share weight (inherited shares usually decisive);
+ANARCHIST reputation only. Hereditary governments
+(Monarchy/Feudal/Oligarchy) take NO numeric kin bonus on top
+of position — never double-counted. Children of UNREGISTERED
+(faith-only) spouses carry the dynasty flag + kin bonus but
+stand OUTSIDE the registered line — they hold dormant claims.
+MULTI-FACTION STANDING (Refinement 6 law): standing is a LIST
+of per-faction records {factionId, basis, kin source, active}
+— a cross-faction child holds standing in BOTH parents'
+factions from birth: ACTIVE in the household faction, DORMANT
+in the other (activates on joining/migrating there, or when a
+crisis presses the claim). Single-faction modeling anywhere in
+succession code is a defect against this ruling.
+NPC HEIR SUCCESSION: when the line reaches a citizen child,
+they become leader as a CITIZEN LEADER under the Director
+with dynastic legitimacy (Crown smooth-succession input); a
+player returning after a COMPLETED dynastic succession faces
+politics, not a restore button.
+PERSONAL UNIONS (data now, Crown-line runtime — Gord's
+placement call, Tyler said "in the future"): one person FIRST
+in two factions' active lines at once forms a PERSONAL UNION
+— the junior becomes a Crown SUBJECT keeping its own
+government/constitution/Director/citizens (two kingdoms, one
+crown; no tribute between partners; mutual defense automatic;
+unions are per-generation and re-test at every succession).
+A union held a full generation at high legitimacy in both
+partners unlocks the UNITED KINGDOM decision — the only
+peaceful full-merge path in the game, and marriage is its
+road. Union trigger math ships here (UnionMath); union LIFE
+and integration live in Crown SPEC §C11, runtime in Crown's
+build or its first follow-on.
+
+### 28.14 Hostages & fostering (Tyler 2026-11-27 — player-side flows SHIPPED in v1.1.0; Director evaluation Phase 9)
+
+FOSTERAGE: by agreement (sender-side consent: the child's
+parent/line head; host leader accepts — /npc foster <child>
+<faction>, /npc foster approve <child>, Family panel shows
+pending), a minor child of a line lives at the host's court —
+honored guest, host pays upkeep, educated in the host's
+schools. While fostered the child is a LIVING PEACE GUARANTEE:
+the host holds leverage, the sender holds collateralized
+honor; the child gains cross-ties (faith/ideology drift inputs
+from the host environment, a standing bonus with the host for
+life, dormant claims there warm). AT ADULTHOOD: returns home
+by default, or stays by mutual agreement (joining the host —
+upbringing defection is legal and recorded; the LINE keeps the
+flag, the person changes flags). IF WAR COMES: the ward
+converts automatically to HOSTAGE status (protected class —
+held, never harmed; harming one is an atrocity of the highest
+class + house grievance + server-wide infamy). Host options:
+return under truce flag, hold as a peace-terms asset, exchange.
+Sender options: rescue raid (war rules), ransom, concessions.
+Peacetime hostage-taking outside fosterage does not exist.
+Reciprocity is custom, not requirement (receiving heirs is
+what great courts do — prestige notices the direction).
+
+### 28.15 Bloodline heraldry (Tyler 2026-11-27 — SHIPPED in v1.1.0)
+
+Every LINE has ARMS: a banner design stored on the line
+record (one source). A generated default derives from the
+house-name hash (HeraldryMath.defaultArms); founder-designed
+arms via the banner GUI are a follow-on (the record accepts
+any pattern stack). DISPLAY: /npc heraldry describes the arms;
+`/npc heraldry shield` paints them on a shield (vanilla
+banner-shield mechanics); arms fly at embassy postings and
+household plots where buildings carry the banner point.
+QUARTERING: when two lines unite, the heir's arms quarter
+both houses (HeraldryMath.quarter — originals never
+overwritten; the Annals record the quartering). Pure identity:
+NO mechanics read the arms — heraldry is how you RECOGNIZE a
+line at a glance.

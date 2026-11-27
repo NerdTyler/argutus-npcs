@@ -27,6 +27,7 @@ public final class BuildingValidator {
             case "SCHOOL" -> Set.of("classroom");
             case "TEMPLE", "SHRINE", "CATHEDRAL" -> Set.of("altar");
             case "PORT" -> Set.of("dock");
+            case "EMBASSY" -> Set.of("desk", "banner", "archive");
             default -> Set.of();
         };
     }

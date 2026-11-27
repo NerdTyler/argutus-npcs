@@ -21,7 +21,7 @@ public final class FaithHook {
     private boolean resolved;
     private boolean ok;
     private Object faithPlugin;
-    private Method mStateFaithOf, mFaithOfNpc, mMajorityFaithOf, mSynergyFlags,
+    private Method mMarriageDoctrinePlural, mStateFaithOf, mFaithOfNpc, mMajorityFaithOf, mSynergyFlags,
             mCensurePressure, mRecordPersecution, mPendingReleases, mSwitchShockUntil;
 
     public FaithHook(Logger logger) { this.logger = logger; }
@@ -45,6 +45,7 @@ public final class FaithHook {
             try { mRecordPersecution = c.getMethod("recordPersecution", String.class, UUID.class, double.class); } catch (NoSuchMethodException ignored) {}
             try { mPendingReleases = c.getMethod("pendingPrisonerReleases"); } catch (NoSuchMethodException ignored) {}
             try { mSwitchShockUntil = c.getMethod("switchShockUntil", UUID.class); } catch (NoSuchMethodException ignored) {}
+            try { mMarriageDoctrinePlural = c.getMethod("marriageDoctrinePlural", String.class); } catch (NoSuchMethodException ignored) {}
             ok = true;
             logger.info("ArgutusFaith hook live: state faiths, citizen faith and persecution ledger connected.");
             return true;
@@ -59,6 +60,12 @@ public final class FaithHook {
     private Object call(Method m, Object... args) {
         if (!resolve() || m == null) return null;
         try { return m.invoke(faithPlugin, args); } catch (Exception e) { return null; }
+    }
+
+    /** Marriage doctrine of a religion: true = plural permitted (Tyler 2026-11-27). Absent Faith/older builds = monogamous. */
+    public boolean marriageDoctrinePlural(String religionId) {
+        Object r = call(mMarriageDoctrinePlural, religionId);
+        return Boolean.TRUE.equals(r);
     }
 
     public String stateFaithOf(UUID factionId) {

@@ -183,6 +183,24 @@ performance:
   ai-tick-interval-ticks: 20       # NPC brain runs at most once per second, staggered
   inactive-radius-blocks: 48       # beyond nearest player, NPCs idle (no pathfinding)
 
+ambassadors:
+  per-pair-cap: 1            # one ambassador per faction-pair per side
+  free-postings: 1           # foreign postings without a home ministry (EMBASSY in own town)
+  ministry-cap: 6            # postings with a home ministry at Town tier+
+
+dynasty:
+  kin-bonus: 0.15            # THE kin bonus — one value, every consumer (succession, elections, appointments)
+  heir-bonus: 0.25           # the HEIR tier — stronger than kin, still one flat value
+  # BLOODLINE LAW (Tyler 2026-11-27): the bonus is FIXED and EQUAL for every
+  # member of the line, every generation. No compounding, no dilution — there
+  # is deliberately nothing generation-shaped in this config.
+
+marriage:
+  enabled: true
+  plural-cap: 4              # spouses under a PLURAL faith doctrine (before the civil ceiling filter)
+  upbringing-education-start: 10  # children born into a player household start here (upbringing boost — flat, every generation)
+  base-acceptance: 0.55      # proposal acceptance before condition modifiers
+
 education:
   daily-gain: 2.0            # education points/day for a schooled child (temple school: half)
   rate-bonus-per-tier: 0.03  # work-rate bonus per schooling tier (inside the 50% cap)

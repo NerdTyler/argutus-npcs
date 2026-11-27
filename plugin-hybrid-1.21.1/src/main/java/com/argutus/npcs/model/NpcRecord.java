@@ -16,7 +16,7 @@ public final class NpcRecord {
     // stored here as the NPC-side record; ArgutusFaith's own store is authoritative when present.
     private int ageDays; private long createdDay; private double health;
     private String faith; private String ideology; private String parentA; private String parentB;
-    private String partnerId; private boolean sick; private double education;
+    private String partnerId; private boolean sick; private double education; private boolean playerLineage; private String ambassadorTo; private boolean marriageRegistered; private boolean registeredLineage; private String lineId; private String marriedLineId; private String fosterHost; private String fosterStatus;
 
     public NpcRecord(UUID id, NpcKind kind, NpcRole role, OwnerType ownerType, String ownerId, String name){
         this.id=id; this.kind=kind; this.role=role; this.ownerType=ownerType; this.ownerId=ownerId; this.name=name;
@@ -24,7 +24,7 @@ public final class NpcRecord {
         this.wage=0; this.unpaidDays=0; this.state=NpcState.ACTIVE; this.purseBalance=0;
         this.entityRef=""; this.anchorRef=""; this.zoneRef=""; this.chestRef="";
         this.ageDays=20; this.createdDay=-1; this.health=75.0;
-        this.faith=""; this.ideology=""; this.parentA=""; this.parentB=""; this.partnerId=""; this.sick=false; this.education=0;
+        this.faith=""; this.ideology=""; this.parentA=""; this.parentB=""; this.partnerId=""; this.sick=false; this.education=0; this.playerLineage=false; this.ambassadorTo=""; this.marriageRegistered=true; this.registeredLineage=true; this.lineId=""; this.marriedLineId=""; this.fosterHost=""; this.fosterStatus="";
     }
     public Map<String,Object> toMap(){
         Map<String,Object> m=new LinkedHashMap<>();
@@ -36,7 +36,7 @@ public final class NpcRecord {
         m.put("entity",entityRef); m.put("anchor",anchorRef); m.put("zone",zoneRef); m.put("chest",chestRef);
         m.put("age-days",ageDays); m.put("created-day",createdDay); m.put("health",health);
         m.put("faith",faith); m.put("ideology",ideology); m.put("parent-a",parentA); m.put("parent-b",parentB);
-        m.put("partner",partnerId); m.put("sick",sick); m.put("education",education); return m;
+        m.put("partner",partnerId); m.put("sick",sick); m.put("education",education); m.put("playerLineage",playerLineage); m.put("ambassadorTo",ambassadorTo); m.put("marriageRegistered",marriageRegistered); m.put("registeredLineage",registeredLineage); m.put("lineId",lineId); m.put("marriedLineId",marriedLineId); m.put("fosterHost",fosterHost); m.put("fosterStatus",fosterStatus); return m;
     }
     public static NpcRecord fromMap(Map<String,Object> m){
         NpcRecord r=new NpcRecord(UUID.fromString((String)m.get("id")),
@@ -54,7 +54,7 @@ public final class NpcRecord {
         r.health=((Number)m.getOrDefault("health",75.0)).doubleValue();
         r.faith=(String)m.getOrDefault("faith",""); r.ideology=(String)m.getOrDefault("ideology","");
         r.parentA=(String)m.getOrDefault("parent-a",""); r.parentB=(String)m.getOrDefault("parent-b","");
-        r.partnerId=(String)m.getOrDefault("partner",""); r.sick=Boolean.TRUE.equals(m.get("sick")); r.education=m.get("education") instanceof Number n?n.doubleValue():0; return r;
+        r.partnerId=(String)m.getOrDefault("partner",""); r.sick=Boolean.TRUE.equals(m.get("sick")); r.education=m.get("education") instanceof Number n?n.doubleValue():0; r.playerLineage=Boolean.TRUE.equals(m.get("playerLineage")); r.ambassadorTo=(String)m.getOrDefault("ambassadorTo",""); r.marriageRegistered=!Boolean.FALSE.equals(m.get("marriageRegistered")); r.registeredLineage=!Boolean.FALSE.equals(m.get("registeredLineage")); r.lineId=(String)m.getOrDefault("lineId",""); r.marriedLineId=(String)m.getOrDefault("marriedLineId",""); r.fosterHost=(String)m.getOrDefault("fosterHost",""); r.fosterStatus=(String)m.getOrDefault("fosterStatus",""); return r;
     }
     public UUID id(){return id;} public NpcKind kind(){return kind;} public NpcRole role(){return role;}
     public void setKind(NpcKind v){kind=v;} public void setRole(NpcRole v){role=v;}
@@ -84,4 +84,12 @@ public final class NpcRecord {
     public String partnerId(){return partnerId;} public void setPartnerId(String v){partnerId=v==null?"":v;}
     public boolean sick(){return sick;} public void setSick(boolean v){sick=v;}
     public double education(){return education;} public void setEducation(double v){education=v;}
+    public boolean playerLineage(){return playerLineage;} public void setPlayerLineage(boolean v){playerLineage=v;}
+    public String ambassadorTo(){return ambassadorTo;} public void setAmbassadorTo(String v){ambassadorTo=v==null?"":v;}
+    public boolean marriageRegistered(){return marriageRegistered;} public void setMarriageRegistered(boolean v){marriageRegistered=v;}
+    public boolean registeredLineage(){return registeredLineage;} public void setRegisteredLineage(boolean v){registeredLineage=v;}
+    public String lineId(){return lineId;} public void setLineId(String v){lineId=v==null?"":v;}
+    public String marriedLineId(){return marriedLineId;} public void setMarriedLineId(String v){marriedLineId=v==null?"":v;}
+    public String fosterHost(){return fosterHost;} public void setFosterHost(String v){fosterHost=v==null?"":v;}
+    public String fosterStatus(){return fosterStatus;} public void setFosterStatus(String v){fosterStatus=v==null?"":v;}
 }

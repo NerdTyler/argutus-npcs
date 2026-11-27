@@ -94,6 +94,101 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                         + ", prisoners: " + manager.town().prisoners.size()
                         + ", day: " + manager.town().dayIndex + ", " + manager.seasonLine());
             }
+            case "marry" -> {
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                if (args.length < 2) { sender.sendMessage("Usage: /npc marry <citizen name>"); break; }
+                String err = manager.marry(p, String.join(" ", java.util.Arrays.copyOfRange(args, 1, args.length)));
+                sender.sendMessage(err == null ? "§aMarried!" : "§c" + err);
+            }
+            case "heir" -> {
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                if (args.length < 2) { sender.sendMessage("Usage: /npc heir <citizen name>"); break; }
+                String err = manager.designateHeir(p, String.join(" ", java.util.Arrays.copyOfRange(args, 1, args.length)));
+                sender.sendMessage(err == null ? "§aHeir designated." : "§c" + err);
+            }
+            case "ambassador" -> {
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                if (args.length >= 4 && args[1].equalsIgnoreCase("appoint")) {
+                    String err = manager.appointAmbassador(p, args[2], String.join(" ", java.util.Arrays.copyOfRange(args, 3, args.length)));
+                    sender.sendMessage(err == null ? "§aAmbassador appointed." : "§c" + err);
+                } else if (args.length >= 3 && args[1].equalsIgnoreCase("expel")) {
+                    String err = manager.expelAmbassador(p, String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length)));
+                    sender.sendMessage(err == null ? "§aAmbassador expelled." : "§c" + err);
+                } else sender.sendMessage("Usage: /npc ambassador appoint <citizen> <faction> | expel <citizen>");
+            }
+            case "transfers" -> {
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                if (args.length >= 3 && args[1].equalsIgnoreCase("approve")) {
+                    String err = manager.approveTransfer(p, String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length)));
+                    sender.sendMessage(err == null ? "§aTransfer approved." : "§c" + err);
+                } else {
+                    var t = manager.town().marriageTransfers;
+                    sender.sendMessage(t.isEmpty() ? "No pending marriage transfers." : "Pending marriage transfers: " + t.size() + " — approve with /npc transfers approve <citizen name> (leader).");
+                }
+            }
+            case "propose" -> {
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                if (args.length < 2) { sender.sendMessage("Usage: /npc propose <player>"); break; }
+                String err = manager.proposePlayer(p, manager.plugin().getServer().getPlayerExact(args[1]));
+                sender.sendMessage(err == null ? "§aProposal sent." : "§c" + err);
+            }
+            case "accept" -> {
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                String err = manager.acceptProposal(p);
+                sender.sendMessage(err == null ? "§aMarried!" : "§c" + err);
+            }
+            case "divorce" -> {
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                String err = manager.divorcePlayer(p);
+                sender.sendMessage(err == null ? "§aMarriage dissolved (the children's line is permanent)." : "§c" + err);
+            }
+            case "foster" -> {
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                if (args.length >= 3 && args[1].equalsIgnoreCase("approve")) {
+                    String err = manager.approveFoster(p, String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length)));
+                    sender.sendMessage(err == null ? "§aFosterage accepted — the ward is your honored guest." : "§c" + err);
+                } else if (args.length >= 4) {
+                    String err = manager.fosterChild(p, args[2], String.join(" ", java.util.Arrays.copyOfRange(args, 3, args.length)));
+                    sender.sendMessage(err == null ? "§aFosterage offered." : "§c" + err);
+                } else sender.sendMessage("Usage: /npc foster <child> <host faction> | /npc foster approve <child>");
+            }
+            case "heraldry" -> {
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                var arms = manager.armsOf(p);
+                if (arms.isEmpty()) { sender.sendMessage("Your line has no arms yet — marry or have a child to found the line."); break; }
+                sender.sendMessage("§eArms of your line: §f" + com.argutus.npcs.logic.HeraldryMath.describe(arms) + " §7" + arms);
+                if (args.length >= 2 && args[1].equalsIgnoreCase("shield")) {
+                    try {
+                        var shield = new org.bukkit.inventory.ItemStack(org.bukkit.Material.SHIELD);
+                        var meta = (org.bukkit.inventory.meta.BlockStateMeta) shield.getItemMeta();
+                        var banner = (org.bukkit.block.Banner) meta.getBlockState();
+                        banner.setBaseColor(org.bukkit.DyeColor.valueOf(arms.get(0)));
+                        for (int i = 1; i < arms.size(); i++) {
+                            String[] parts = arms.get(i).split(":");
+                            banner.addPattern(new org.bukkit.block.banner.Pattern(
+                                    org.bukkit.DyeColor.valueOf(parts[0]),
+                                    org.bukkit.block.banner.PatternType.valueOf(parts[1])));
+                        }
+                        banner.update(true);
+                        meta.setBlockState(banner);
+                        meta.setDisplayName("§eShield of the Line");
+                        shield.setItemMeta(meta);
+                        p.getInventory().addItem(shield);
+                        sender.sendMessage("§aYour arms are on a shield.");
+                    } catch (Exception e) { sender.sendMessage("§cCould not paint the shield: " + e.getMessage()); }
+                }
+            }
+            case "dynasty" -> {
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                var line = manager.dynastyLineForPlayer(p);
+                if (line.isEmpty()) { sender.sendMessage("Your house has no line members in your faction yet."); break; }
+                sender.sendMessage("§eYour house's order under your government's succession rules:");
+                int n = 1;
+                for (String id : line) {
+                    var r = manager.recordById(id);
+                    sender.sendMessage("§7" + (n++) + ". §f" + (r == null ? id : r.name()) + (r != null && r.playerLineage() ? " §e(of your line)" : ""));
+                }
+            }
             default -> help(sender);
         }
         return true;
@@ -106,6 +201,10 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
         s.sendMessage("/npc list — your NPCs at a glance");
         s.sendMessage("/npc transport|prisoners|family|requests|health — the v1.1 panels (also in the hub)");
         s.sendMessage("/npc season — current season state");
+        s.sendMessage("/npc marry <citizen> — marry any adult NPC (they keep their job + become Ambassador); /npc heir <child> — designate your heir");
+        s.sendMessage("/npc ambassador appoint <citizen> <faction> | expel <citizen> — the diplomatic service; /npc transfers — foreign-spouse approvals");
+        s.sendMessage("/npc propose <player> · /npc accept · /npc divorce — player-player marriage; /npc dynasty — your house's line");
+        s.sendMessage("/npc foster <child> <faction> · /npc foster approve <child> — fosterage; /npc heraldry [shield] — your line's arms");
         s.sendMessage("/npc road a|b — mark a road between two points (faction)");
         s.sendMessage("/npc info — counts; /npc daily — admin: run the 04:00 processing now");
     }
@@ -113,7 +212,8 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         if (args.length == 1) return List.of("help", "hire", "list", "road", "info", "daily", "gazette",
-                "transport", "prisoners", "family", "requests", "health", "season");
+                "transport", "prisoners", "family", "requests", "health", "season",
+                "marry", "heir", "ambassador", "transfers", "propose", "accept", "divorce", "dynasty", "foster", "heraldry");
         if (args.length == 2 && args[0].equalsIgnoreCase("hire")) {
             List<String> out = new ArrayList<>();
             for (NpcRole r : NpcRole.values()) out.add(r.name().toLowerCase());

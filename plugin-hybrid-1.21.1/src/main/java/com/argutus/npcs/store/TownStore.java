@@ -42,6 +42,13 @@ public final class TownStore {
     public final List<Map<String, Object>> infRequests = new ArrayList<>();            // infrastructure requests (SPEC 24.8)
     public final List<String> crimeLog = new ArrayList<>();                            // "date|factionId|text" capped
     public final Map<String, String> warPolicy = new LinkedHashMap<>();                // factionId -> KILL|CAPTURE
+    public final Map<String, String> heirs = new LinkedHashMap<>();                     // playerUuid -> designated heir npcId (marriage system)
+    public final Map<String, String> playerMarriages = new LinkedHashMap<>();         // playerUuid -> spouse playerUuid (player-player marriage)
+    public final Map<String, String> householdFactions = new LinkedHashMap<>();       // playerUuid -> household factionId (children's citizenship)
+    public final Map<String, String> pendingProposals = new LinkedHashMap<>();        // targetPlayerUuid -> proposerPlayerUuid
+    public final Map<String, String> marriageTransfers = new LinkedHashMap<>();       // npcId -> requesting playerUuid (foreign-spouse faction switch awaiting leader permission)
+    public final Map<String, String> fosterRequests = new LinkedHashMap<>();          // npcId -> hostFactionId (fosterage awaiting host leader acceptance)
+    public final Map<String, Map<String, Object>> lines = new LinkedHashMap<>();      // lineId -> the LINE (bloodline record: founder, house, generation, prestige, grievances)
     public final Map<String, Map<String, Object>> npcFlags = new LinkedHashMap<>();    // factionKey -> {faction, enabled, lastToggleDay, windDownUntil, departed} (per-faction NPC toggle)
     public long dayIndex = 0;                                                          // increments once per daily processing
 
@@ -63,6 +70,20 @@ public final class TownStore {
         for (Map<?, ?> m : y.getMapList("inf-requests")) infRequests.add(cast(m));
         crimeLog.addAll(y.getStringList("crime-log"));
         for (Map<?, ?> m : y.getMapList("npc-flags")) { Map<String, Object> pm = cast(m); npcFlags.put(String.valueOf(pm.get("faction")), pm); }
+        var hs = y.getConfigurationSection("heirs");
+        if (hs != null) for (String k : hs.getKeys(false)) heirs.put(k, hs.getString(k, ""));
+        var pm = y.getConfigurationSection("playerMarriages");
+        if (pm != null) for (String k : pm.getKeys(false)) playerMarriages.put(k, pm.getString(k, ""));
+        var hf = y.getConfigurationSection("householdFactions");
+        if (hf != null) for (String k : hf.getKeys(false)) householdFactions.put(k, hf.getString(k, ""));
+        var pp = y.getConfigurationSection("pendingProposals");
+        if (pp != null) for (String k : pp.getKeys(false)) pendingProposals.put(k, pp.getString(k, ""));
+        var mt = y.getConfigurationSection("marriageTransfers");
+        if (mt != null) for (String k : mt.getKeys(false)) marriageTransfers.put(k, mt.getString(k, ""));
+        var fr = y.getConfigurationSection("fosterRequests");
+        if (fr != null) for (String k : fr.getKeys(false)) fosterRequests.put(k, fr.getString(k, ""));
+        var ls = y.getConfigurationSection("lines");
+        if (ls != null) for (String k : ls.getKeys(false)) { Map<String, Object> lm = new LinkedHashMap<>(); var sub = ls.getConfigurationSection(k); if (sub != null) for (String f : sub.getKeys(false)) lm.put(f, sub.get(f)); lines.put(k, lm); }
         var wp = y.getConfigurationSection("war-policy");
         if (wp != null) for (String k : wp.getKeys(false)) warPolicy.put(k, wp.getString(k, "KILL"));
         for (Map<?, ?> m : y.getMapList("stores")) {
@@ -125,6 +146,13 @@ public final class TownStore {
         y.set("crime-log", crimeLog.size() > 200 ? crimeLog.subList(crimeLog.size() - 200, crimeLog.size()) : crimeLog);
         for (var e : warPolicy.entrySet()) y.set("war-policy." + e.getKey(), e.getValue());
         y.set("npc-flags", new ArrayList<>(npcFlags.values()));
+        for (var e : heirs.entrySet()) y.set("heirs." + e.getKey(), e.getValue());
+        for (var e : playerMarriages.entrySet()) y.set("playerMarriages." + e.getKey(), e.getValue());
+        for (var e : householdFactions.entrySet()) y.set("householdFactions." + e.getKey(), e.getValue());
+        for (var e : pendingProposals.entrySet()) y.set("pendingProposals." + e.getKey(), e.getValue());
+        for (var e : marriageTransfers.entrySet()) y.set("marriageTransfers." + e.getKey(), e.getValue());
+        for (var e : fosterRequests.entrySet()) y.set("fosterRequests." + e.getKey(), e.getValue());
+        for (var e : lines.entrySet()) for (var f : e.getValue().entrySet()) y.set("lines." + e.getKey() + "." + f.getKey(), f.getValue());
         y.set("stores", new ArrayList<>(stores.values()));
         y.set("projects", projects);
         y.set("roads", roads);
