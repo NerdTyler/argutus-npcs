@@ -1,4 +1,4 @@
-# ArgutusNpcs 1.0.0 - an addon for ArgutusFactions. Every number from SPEC.md lives here.
+# ArgutusNpcs 1.1.0 - an addon for ArgutusFactions. Every number from SPEC.md lives here.
 # Modules ship ENABLED (Tyler's order for the 1.0.0 deployment); set false to disable a module.
 modules:
   citizens:
@@ -182,3 +182,77 @@ economy:
 performance:
   ai-tick-interval-ticks: 20       # NPC brain runs at most once per second, staggered
   inactive-radius-blocks: 48       # beyond nearest player, NPCs idle (no pathfinding)
+
+education:
+  daily-gain: 2.0            # education points/day for a schooled child (temple school: half)
+  rate-bonus-per-tier: 0.03  # work-rate bonus per schooling tier (inside the 50% cap)
+
+shocks:
+  daily-chance: 0.02         # per faction town per day; 0 disables shocks entirely
+  max-citizen-deaths: 1      # hard cap on citizen deaths from any single shock
+
+npcs:
+  default-enabled: true     # per-faction NPC toggle default (Tyler 2026-11-27)
+  toggle-cooldown-days: 3   # anti-flap: days between toggles per faction
+  winddown-days: 3          # citizens emigrate over this many daily cycles when toggled off
+
+generations:
+  enabled: true
+  child-days: 6                    # days as a child (dependent: eats, no work, no desk)
+  elder-days: 60                   # age in days at which a citizen becomes an elder and retires
+  life-expectancy-days: 90         # base; health moves it (HealthMath)
+  birth-chance-per-day: 0.08       # per eligible housed+fed+stable adult pair
+  child-food-fraction: 0.5         # children eat this fraction of the adult food draw
+  child-tier-weight: 0.5           # children count this much toward population tiers (labor/desks: adults only)
+  pension-fraction-of-wage: 0.4    # elders draw this share of their old wage as a pension (transfer)
+
+seasons:
+  enabled: false                   # TYLER (2026-11-27): built and integrated, but NOT enabled yet.
+                                   # Flip this one key to true to turn seasons on. While false, every
+                                   # seasonal multiplier is exactly 1.0 and no seasonal state advances.
+  days-per-season: 7               # SPRING -> SUMMER -> AUTUMN -> WINTER cycle length
+
+health:
+  drift-per-day: 4                 # health points a citizen drifts toward their baseline each day
+  work-rate-cap-up: 0.10           # health can add at most this much work rate (through ModifierStack caps)
+  work-rate-cap-down: -0.15        # ...and subtract at most this much
+  lifespan-per-health-point: 0.4   # days of life expectancy per health point above/below 50
+
+plague:
+  base-seed-chance: 0.01           # daily outbreak seed roll per town before vectors/propensity
+  vector-bonus-per-arrival: 0.01   # arriving caravans/migrants raise today's seed chance
+  care-cost-per-sick-per-day: 3    # treasury spend per sick citizen when care priority is on
+  quarantine-spread-multiplier: 0.25
+
+prisoners:
+  capture-chance-guard: 0.5        # when a faction's war policy is CAPTURE, a defeated guard is taken this often
+  capture-chance-civilian: 0.7     # civilians are easier to take alive
+  ransom-base: 150                 # ransom = base + per-level x NPC level (a transfer, holder <- origin owner)
+  ransom-per-level: 15
+  escape-chance-per-day: 0.03      # modified by guard coverage; thralls escape less
+  work-rate-fraction: 0.5          # a working prisoner's rate relative to their normal (already-capped) rate
+  jail-days-per-theft: 2           # domestic jail sentence for a caught thief
+
+crime:
+  theft-base-chance: 0.02          # daily, for a crime-prone citizen in hardship
+  smuggler-fine-multiplier: 3      # caught smuggling: fine = toll x this, to the route owner
+  fine-multiplier: 2.0             # caught thief fine = stolen value x this (to the owner)
+
+transport:
+  ship-build-blocks-per-hour: 60   # ship commissioning consumes its bill at this rate
+  toll-player-cooldown-seconds: 60 # a player pays a given route's toll post at most this often
+
+requests:
+  citizen-request-chance-per-day: 0.10  # a citizen with a healthy purse posts a want this often
+  citizen-request-max-reward: 80        # purse-scale cap (SPEC 24.3)
+  citizen-request-expiry-days: 3
+  shadow-scam-fraction: 0.5             # a scammed shadow-board delivery pays only this share
+
+festivals:
+  market-day: SATURDAY             # weekly market day (FestivalCalendar)
+  signature-day: SUNDAY            # per-government signature observances land on this weekday
+
+veterans:
+  aura-min-age-days: 45            # citizens this old are veterans: nameplate title + training aura
+  aura-percent: 5                  # training aura for younger household members (cap +10%)
+  ancient-at-days: 120

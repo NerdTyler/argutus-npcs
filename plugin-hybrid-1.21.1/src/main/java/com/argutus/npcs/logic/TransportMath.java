@@ -12,9 +12,15 @@ import java.util.Map;
  *
  *   mode    build cost   mob-engagement   fare cap   maintenance
  *   ROAD      1.0x          1.0x            1.0x        1.0x
+ *   SHIP      1.5x          0.5x            1.25x       1.5x
  *   BRIDGE    2.0x          0.7x            1.5x        1.25x
  *   TUNNEL    3.0x          0.35x           2.0x        1.5x
  *   SUBWAY    6.0x          0.1x            3.0x        2.5x
+ *
+ * SHIP (v1.1) sits between road and bridge per segment: open water is
+ * cheap to cross but the ship itself is a capital asset (ShipMath),
+ * and its maintenance runs tunnel-grade. Port fees are tolls with
+ * Mode.SHIP — same family, same caps and relations.
  *
  * A ROUTE is a list of segments; each segment has its own mode, and
  * costs/safety/fares aggregate per segment (a bridge inside a road
@@ -26,23 +32,23 @@ import java.util.Map;
 public final class TransportMath {
     private TransportMath() {}
 
-    public enum Mode { ROAD, BRIDGE, TUNNEL, SUBWAY }
+    public enum Mode { ROAD, SHIP, BRIDGE, TUNNEL, SUBWAY }
 
     public static double buildCostMultiplier(Mode m) {
-        return switch (m) { case ROAD -> 1.0; case BRIDGE -> 2.0; case TUNNEL -> 3.0; case SUBWAY -> 6.0; };
+        return switch (m) { case ROAD -> 1.0; case SHIP -> 1.5; case BRIDGE -> 2.0; case TUNNEL -> 3.0; case SUBWAY -> 6.0; };
     }
 
     /** Relative hostile-mob engagement chance for travelers/caravans (lower = safer). */
     public static double safetyFactor(Mode m) {
-        return switch (m) { case ROAD -> 1.0; case BRIDGE -> 0.7; case TUNNEL -> 0.35; case SUBWAY -> 0.1; };
+        return switch (m) { case ROAD -> 1.0; case SHIP -> 0.5; case BRIDGE -> 0.7; case TUNNEL -> 0.35; case SUBWAY -> 0.1; };
     }
 
     public static double fareCapMultiplier(Mode m) {
-        return switch (m) { case ROAD -> 1.0; case BRIDGE -> 1.5; case TUNNEL -> 2.0; case SUBWAY -> 3.0; };
+        return switch (m) { case ROAD -> 1.0; case SHIP -> 1.25; case BRIDGE -> 1.5; case TUNNEL -> 2.0; case SUBWAY -> 3.0; };
     }
 
     public static double maintenanceMultiplier(Mode m) {
-        return switch (m) { case ROAD -> 1.0; case BRIDGE -> 1.25; case TUNNEL -> 1.5; case SUBWAY -> 2.5; };
+        return switch (m) { case ROAD -> 1.0; case SHIP -> 1.5; case BRIDGE -> 1.25; case TUNNEL -> 1.5; case SUBWAY -> 2.5; };
     }
 
     /** Segment quality grade 0..3 from decay stage and upkeep state (3 = pristine). */
@@ -92,7 +98,7 @@ public final class TransportMath {
      * Higher score = preferred route.
      */
     public static double routeScore(Mode mode, double fare) {
-        double pref = switch (mode) { case SUBWAY -> 3.0; case TUNNEL -> 2.0; case BRIDGE -> 1.5; case ROAD -> 1.0; };
+        double pref = switch (mode) { case SUBWAY -> 3.0; case TUNNEL -> 2.0; case BRIDGE -> 1.5; case SHIP -> 1.25; case ROAD -> 1.0; };
         return pref * 1000.0 - Math.max(0, fare);
     }
 

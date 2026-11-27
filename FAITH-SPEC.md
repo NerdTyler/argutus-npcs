@@ -134,7 +134,9 @@ diplomacy — declaring on a faction holding your faith's holy site,
 or persecuting your co-religionists (an atrocity against citizens
 OF YOUR FAITH counts double grievance), is cheaper; crusade-style
 calls let co-religionist factions (including NPC factions) join as
-allies at a discount (ties to the §25.9 alliance system).
+allies at a discount (ties to the §25.9 alliance system). This is
+now a formal WAR TYPE with its own casus belli, goals and peace
+terms — see **§F11**.
 
 ## F5. Faith × ideology
 
@@ -287,3 +289,202 @@ faith-over-ruler constraint, (3) full temple sovereignty synergies.
 Fascist state religion is an INSTRUMENT row in the §F4 government
 table — the hierarchy line ("who can overrule whom") is drawn in
 the table itself.
+
+## F11. Religious warfare — a formal WAR TYPE (Tyler, 2026-11-27)
+
+Religious war is a distinct **war type** in the Factions war
+system, declared and fought alongside (and sometimes stacked with)
+the existing war types. It is NOT a flavor of territorial war: its
+casus belli, its war goals, its scoring and its peace terms are
+all faith-shaped. Design only — Faith runtime is Phase 10, and the
+Factions-side implementation belongs to the Faith phase build.
+**Hook points (Factions war system):** the war-declaration flow
+(grounds picker + evidence), the war registry (a war carries a
+TYPE set, §F11.6), war-score accrual, the peace-terms GUI, the
+atrocity ledger (§13.1 of the NPC SPEC), the prisoner system
+(v1.1 POW), and the alliance/join-war mechanics (§25.9).
+
+### F11.1 Casus belli — faith-specific, evidenced
+
+A religious CB exists only when the war registry can point at
+evidence, shown in the declaration GUI like every other ground:
+
+- **Persecution of co-religionists.** Atrocities against citizens
+  OF YOUR FAITH by the target faction. The double-grievance rule
+  (§F4) becomes a formal CB when the target's faith-ledger against
+  your faith crosses a config threshold (atrocity points within a
+  config window). Evidence: the atrocity ledger filtered by victim
+  faith.
+- **Seizure or desecration of temples / holy sites.** A target
+  that holds, rededicated by force, damaged or destroyed a temple
+  of your faith — or holds a HOLY SITE — grants a standing CB to
+  every faction of that faith. **Holy sites (definition):** a
+  religion's FOUNDING TEMPLE (the temple at which it was founded;
+  for a Theocracy-founded faith, its seat temple) and its
+  highest-tier CATHEDRAL(S) are registered as that faith's holy
+  sites in the Faith registry at founding/raising; the registry is
+  public (holy sites are famous places, not secrets).
+- **Apostasy enforcement.** A faction that switched AWAY from a
+  faith it previously shared with you, inside the §F9 switching
+  cooldown window, may be declared on by factions of the abandoned
+  faith to restore it. The CB lapses with the cooldown. Evidence:
+  the target's settlement history (§F9).
+- **Heresy suppression.** A parent faith holds a standing CB
+  against its own SCHISM branch when the branch holds temples
+  (contested-temple condition, §F4) — the parent may declare to
+  suppress the heresy. The branch holds the mirror CB only while
+  it is the one being persecuted (atrocity evidence), not for
+  existing.
+- **The cult-state CB.** Every real faith holds a standing,
+  cheaper CB against a Fascist CULT OF THE STATE (§F10) — no
+  further evidence needed; the cult's existence is the evidence.
+
+### F11.2 Who may declare — the gate
+
+The declaring faction's **state faith** must match the CB's faith,
+OR the faction must be a **Theocracy** of that faith, OR the faith
+must be the faction's **majority citizen faith** AND the faction
+is a Theocracy or has that faith as state faith — there is no
+fourth door: a faithless state may not borrow its citizens'
+religion as a sword (its citizens' persecution still accrues
+grievance and may be answered by co-religionist states). A faction
+with NO state faith and no faith majority may never declare a
+religious war.
+
+- **Theocracy discount:** Theocracies declare religious wars at
+  reduced cost (config multiplier on the Factions war-declaration
+  cost) — defending the faith is their state's founding purpose.
+- **Call to the Faithful:** a Theocracy (or any declarer, at full
+  cost — config) may issue a CALL TO THE FAITHFUL at declaration:
+  every faction whose state faith (or Theocracy faith) matches may
+  JOIN as a belligerent at a discount (the §25.9 alliance join
+  mechanics, discounted join cost), gaining the SAME war goals.
+  Player and NPC factions both receive the call (NPC acceptance by
+  director diplomacy scoring, §F11.5).
+- **Non-co-religionists may NOT join** a religious war as
+  belligerents. They may participate only as mercenaries or as
+  ordinary allies under the normal Factions alliance rules — with
+  no religious war goals and no claim on religious peace terms.
+
+### F11.3 War goals and scoring — religious, not annexationist
+
+The attacker's goals are limited to:
+
+- **Control / rededication** of contested temples and holy sites
+  of the faith (the site's religious administration transfers;
+  the building is rededicated, never required to be demolished).
+- **Liberation of co-religionist population centers:** claims
+  whose citizen majority is the attacker's faith transfer
+  RELIGIOUS ADMINISTRATION (temple rights, priest desks, faith
+  drift direction). The LAND itself changes hands only if the
+  peace settlement also satisfies the Factions territorial war
+  rules (§F11.6) — a religious war alone does not annex soil.
+- **A religious settlement on the loser** (§F11.4).
+
+**War score** accrues from: holding/rededicating temples and holy
+sites, defending co-religionist-majority claims, and the normal
+Factions battle results. It does NOT accrue from civilian kills.
+Killing the faithful of ANY faith during a religious war accrues
+atrocity on the normal ledger (§13.1) — and killing YOUR OWN
+faith's civilians in the enemy's land (your co-religionists, the
+very people the war claims to defend) is the **worst ledger
+class**: full atrocity, extra infamy multiplier (config), and it
+feeds the ENEMY's persecution CB. A religious war fought by
+massacring the faithful is self-defeating by construction.
+
+**Morale of the faithful (no new buffs):** while their temple
+claim is besieged in a religious war, faithful citizens strike at
+ZERO (they will not strike against a state defending their
+temple) and faith guards use the EXISTING defensive numbers
+(claim-bound leash, war-only engagement, §4/§13.1) — flavor
+through existing numbers only. The defender's faithful generate
+NO Dread for defending temples (Dread is for purges, not piety).
+
+### F11.4 Peace terms — the religious settlement
+
+The peace GUI gains a religious-settlement block (available when
+any belligerent war type is religious), chosen per the normal
+peace rules and war-score entitlement:
+
+- **Temple handover / rededication:** named temples or holy sites
+  transfer religious administration to the winner's faith.
+- **Holy-site custodianship:** a holy site's custodianship passes
+  to the winner's faith (the site stays famous; its priests
+  change). Custodianship of a founding temple is the deepest cut
+  a faith can suffer short of extinction.
+- **Forced religious freedom:** the loser adopts NO state faith
+  and may not persecute any faith for a config term (a settlement
+  lock in the §F9 switching machinery — the loser cannot re-adopt
+  or switch state faith until the term lapses).
+- **Forced conversion of the state faith (the nuclear option):**
+  the loser adopts the winner's faith as state faith. Requires
+  OVERWHELMING war score (config threshold, higher than any
+  territorial term) — and the §F9 switching consequences apply IN
+  FULL: temple rededications, abandoned-faithful backlash, the
+  loyalist remnant (now with a foreign sponsor — the remnant may
+  receive the OLD faith's factions' support, contracts and calls).
+  A forced conversion plants the next war inside the peace.
+- **Reparations to the faith:** money paid not to the winning
+  faction but to the TEMPLES/treasuries of the faith's factions
+  (split by the Faith registry), funding rebuilding of
+  desecrated sites.
+- **Prisoner release:** on any religious peace, co-religionist
+  prisoners are freed FIRST (before any ransom accounting in the
+  v1.1 POW system); a settlement may also mandate general release.
+
+### F11.5 NPC factions and Directors
+
+- NPC factions evaluate religious CBs through the same director
+  diplomacy/war scoring as other wars, with the Phase 9 handicaps
+  intact: an NPC faction may ANSWER a call to the faithful and
+  fight beside a player declarer, but it may NOT declare an
+  offensive religious war against a PLAYER faction on its own
+  initiative (defensive and NPC-vs-NPC religious wars are
+  unrestricted). An NPC Theocracy is the most likely NPC declarer
+  against other NPC factions — the faith map churns without ever
+  aiming itself at the players.
+- **Player-faction Directors NEVER declare religious wars** —
+  "declare a religious war" joins the §25.7 NEVER list explicitly.
+  A Director may surface an available religious CB in its advisor
+  briefing (evidence + projected cost), and may administer an
+  ongoing religious war's standing orders like any war — the
+  decision to declare is the leader's alone, always.
+
+### F11.6 Interaction with other war types — stacked wars
+
+A war carries a SET of types. A religious CB and a territorial CB
+may be prosecuted in the SAME war (declare with both, pay both
+costs, both evidence blocks shown): war goals then include the
+territorial goals, and land annexation at peace is limited to
+(the territorial goals) ∪ (holy sites + co-religionist-majority
+claims tied to the religious goals). A purely religious war that
+tries to annex beyond its goals at the peace table is refused by
+the peace GUI — the terms must match the types declared. Wars of
+other types gain NO religious terms unless a religious type is
+added by a co-religionist belligerent joining with its own
+declaration (and its own goals).
+
+### F11.7 GUI
+
+- The Factions war-declaration flow gains the **war-type
+  picker**: each available type lists its grounds with LIVE
+  evidence (faith-ledger totals, holy-site registry entries,
+  settlement-history lines), costs (incl. the Theocracy discount
+  and call-to-the-faithful cost), and the goals that type unlocks
+  — the standing informed-confirm discipline: nobody declares a
+  holy war by misclick.
+- The **/faith panel** shows: active religious wars (belligerents,
+  goals, score), open calls to the faithful with join buttons,
+  your faith's holy sites and who currently holds them, and your
+  available religious CBs with their evidence.
+
+### F11.8 Tests (for the Faith phase build)
+
+Pure-logic candidates, named now: CB evidence evaluation per
+ground (threshold/window logic), declaration-gate matrix
+(state faith / Theocracy / majority — and the faithless refusal),
+join eligibility (co-religionist only), war-score source
+filtering (civilian kills contribute nothing and flag atrocity),
+peace-term entitlement (forced conversion's overwhelming-score
+threshold; annexation limited to declared goal sets), and the
+cult-state standing CB.

@@ -7,8 +7,10 @@ import com.argutus.npcs.logic.PopulationTiers;
 import com.argutus.npcs.model.NpcKind;
 import com.argutus.npcs.model.NpcRecord;
 import com.argutus.npcs.model.NpcRole;
+import com.argutus.npcs.hook.FactionsHook;
 import com.argutus.npcs.model.OwnerType;
 import org.bukkit.Bukkit;
+import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
@@ -51,7 +53,7 @@ public final class NpcHub implements Listener {
     }
 
     public void openHub(Player p) {
-        Inventory i = inv("Hub", 27);
+        Inventory i = inv("Hub", 36);
         i.setItem(10, item(Material.IRON_PICKAXE, "§eMy Workers", "§7Hire, assign and manage workers"));
         i.setItem(12, item(Material.EMERALD, "§eCitizens", "§7Residents and service desks"));
         i.setItem(14, item(Material.WRITTEN_BOOK, "§eHire", "§7Bring in a new citizen or worker"));
@@ -60,6 +62,21 @@ public final class NpcHub implements Listener {
         i.setItem(21, item(Material.NAME_TAG, "§eStanding", "§7Infamy, outlaws, Dread, pull score"));
         i.setItem(23, item(Material.BRICKS, "§eTown & Roads", "§7Tier, projects, approvals, memorials"));
         i.setItem(25, item(Material.CHEST, "§eStores", "§7Designate material/food chests, plots, beds"));
+        i.setItem(27, item(Material.COMPASS, "§eTransport & Tolls", "§7Routes, bridges, tunnels, subways, ships"));
+        i.setItem(28, item(Material.IRON_BARS, "§ePrisoners", "§7War captives: ransom, exchange, work, release"));
+        i.setItem(29, item(Material.PLAYER_HEAD, "§eFamily", "§7Households, children, elders, heirs"));
+        i.setItem(30, item(Material.WRITABLE_BOOK, "§eRequests & Shadow", "§7Citizen wants, shadow board, infrastructure requests"));
+        i.setItem(31, item(Material.SPLASH_POTION, "§eHealth & Plague", "§7Town health, outbreaks, quarantine, care"));
+        i.setItem(32, item(Material.CLOCK, "§eSeason", "§7" + manager.seasonLine()));
+        {
+            var tf = factionOf(p);
+            String tstate = tf == null ? "NPCs: (no faction)" : manager.toggleStateLine(NpcManager.factionKey(tf.id()));
+            i.setItem(33, item(Material.LEVER, "§e" + tstate,
+                    "§7Leader only. Turning OFF winds citizens down over days:",
+                    "§7wages paid out, debts stay on the ledger, Dread is NOT forgiven.",
+                    "§7Click to toggle (cooldown applies)."));
+        }
+        i.setItem(34, item(Material.BRICKS, "§eDesignate building", "§7Use YOUR OWN build as a school/prison/temple/... (checklist-gated)"));
         p.openInventory(i);
     }
 
@@ -174,6 +191,9 @@ public final class NpcHub implements Listener {
                     "§7Unpaid days: " + r.unpaidDays()));
         }
         i.setItem(49, item(Material.GOLD_INGOT, "§eTotal daily wages: " + (long) total));
+        var pf = factionOf(p);
+        String warn = manager.foodWarning(pf);
+        if (warn != null) i.setItem(45, item(Material.WHEAT, "§c" + warn));
         p.openInventory(i);
     }
 
@@ -208,6 +228,13 @@ public final class NpcHub implements Listener {
                                 ? "§7Bounty: " + (long) (double) manager.town().bounties.get(e.getKey()) : "§7No funded bounty"));
             }
         }
+        long thefts = manager.town().crimeLog.stream().filter(l -> l.startsWith("THEFT|")).count();
+        long caught = manager.town().crimeLog.stream().filter(l -> l.startsWith("THEFT|caught")).count();
+        long smuggled = manager.town().crimeLog.stream().filter(l -> l.startsWith("SMUGGLE|")).count();
+        i.setItem(22, item(Material.COAL, "§eCrime (server log)",
+                "§7Thefts: " + thefts + " (caught " + caught + ")",
+                "§7Smuggling incidents: " + smuggled,
+                "§7Shadow-board postings: " + manager.town().shadowBoard.size()));
         i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
     }
@@ -311,12 +338,31 @@ public final class NpcHub implements Listener {
         p.openInventory(i);
     }
 
+    public void openStoresPublic(Player p) { openStores(p); }
+
+    /** Designate-your-own-build panel (INTERFACE LAW: the GUI door for /npc designate). */
+    public void openDesignate(Player p) {
+        Inventory i = inv("Designate Building", 27);
+        String[] types = {"SCHOOL", "PRISON", "JAIL", "TEMPLE", "SHRINE", "CATHEDRAL", "PORT", "WAREHOUSE"};
+        Material[] mats = {Material.BOOK, Material.IRON_BARS, Material.IRON_DOOR, Material.BEACON,
+                Material.STONE_BRICKS, Material.QUARTZ_BLOCK, Material.OAK_BOAT, Material.BARREL};
+        for (int t = 0; t < types.length; t++) {
+            var req = com.argutus.npcs.logic.BuildingValidator.requiredPoints(types[t]);
+            i.setItem(t, item(mats[t], "§eDesignate: " + types[t],
+                    "§7Stand inside your build. Required points: " + (req.isEmpty() ? "none" : String.join(", ", req)),
+                    "§7Set points with /npc point <name>. Checklist must be green."));
+        }
+        i.setItem(22, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
     private void openStores(Player p) {
         Inventory i = inv("Stores", 27);
         i.setItem(10, item(Material.CHEST, "§eMaterial chest", "§7Look at a chest and click — building + worker output"));
         i.setItem(12, item(Material.BREAD, "§eFood chest", "§7Look at a chest and click — daily food draw"));
         i.setItem(14, item(Material.GRASS_BLOCK, "§eMark build plot here", "§7Town projects start at your position"));
         i.setItem(16, item(Material.LEVER, "§eToggle cancel mode", "§7stay = cancelled projects remain; dismantle = blocks removed"));
+        i.setItem(18, item(Material.IRON_BARS, "§ePrison point here", "§7Captured prisoners are held at your position (stockade)"));
         i.setItem(22, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
     }
@@ -340,6 +386,19 @@ public final class NpcHub implements Listener {
             else if (name.contains("Standing")) openStanding(p);
             else if (name.contains("Town & Roads")) openTown(p);
             else if (name.contains("Stores")) openStores(p);
+            else if (name.contains("Transport & Tolls")) openTransport(p);
+            else if (name.contains("Prisoners")) openPrisoners(p);
+            else if (name.contains("Family")) openFamily(p);
+            else if (name.contains("Requests & Shadow")) openRequests(p);
+            else if (name.contains("Health & Plague")) openHealth(p);
+            else if (name.contains("Season")) p.sendMessage("§e" + manager.seasonLine());
+            else if (name.startsWith("§eNPCs: ")) {
+                String err = manager.toggleNpcs(p);
+                var tf = factionOf(p);
+                p.sendMessage(err == null ? "§a" + (tf == null ? "Toggled." : manager.toggleStateLine(NpcManager.factionKey(tf.id()))) : "§c" + err);
+                openHub(p);
+            }
+            else if (name.contains("Designate building")) openDesignate(p);
             return;
         }
         if (title.contains("Gazette")) {
@@ -422,6 +481,186 @@ public final class NpcHub implements Listener {
             else if (name.contains("Departures")) openDepartures(p);
             return;
         }
+
+        if (title.endsWith("Designate Building")) {
+            if (name.startsWith("§eDesignate: ")) {
+                String type = name.substring("§eDesignate: ".length()).trim();
+                String err = manager.designateBuilding(p, type);
+                p.sendMessage(err == null ? "§aDesignated! The building is in service — plaque credits you as builder." : "§c" + err);
+                if (err == null) openHub(p); else openDesignate(p);
+            }
+            return;
+        }
+        if (title.endsWith("Transport & Tolls")) {
+            var f = factionOf(p);
+            if (name.contains("Mark point A")) { markA.put(p.getUniqueId(), p.getLocation()); p.sendMessage("§aPoint A marked."); openTransport(p); }
+            else if (name.contains("Mark point B")) { markB.put(p.getUniqueId(), p.getLocation()); p.sendMessage("§aPoint B marked."); openTransport(p); }
+            else if (name.contains("Build PORT")) {
+                if (f == null) { p.sendMessage("§cPorts belong to factions."); return; }
+                var store = manager.town().storeFor(NpcManager.factionKey(f.id()));
+                manager.build().startProject(f, "PORT", p.getLocation(), store.getOrDefault("cancelMode", "stay"));
+                p.sendMessage("§aPORT project queued — builders raise it from the material chest.");
+                openTransport(p);
+            } else if (name.startsWith("§eBuild: ") || name.contains("Build: Sea route")) {
+                if (f == null) { p.sendMessage("§cRoads and routes belong to factions."); return; }
+                Location a = markA.get(p.getUniqueId()), b = markB.get(p.getUniqueId());
+                if (a == null || b == null) { p.sendMessage("§cMark A and B first."); return; }
+                Object proj = null;
+                if (name.contains("Road")) proj = manager.build().startRoad(f, a, b);
+                else if (name.contains("Bridge")) proj = manager.build().startBridge(f, a, b, com.argutus.npcs.logic.TransportMath.BridgeTier.WOOD);
+                else if (name.contains("Tunnel")) proj = manager.build().startTunnel(f, a, b, false);
+                else if (name.contains("Subway")) proj = manager.build().startTunnel(f, a, b, true);
+                else if (name.contains("Sea route")) {
+                    if (manager.build().completedCount(f.id(), "PORT") < 1) { p.sendMessage("§cBuild a PORT first (button above)."); return; }
+                    var route = manager.build().createSeaRoute(f, a, b);
+                    p.sendMessage(route == null ? "§cCould not chart that route." : "§aSea route charted — commission a ship to open it.");
+                    openTransport(p);
+                    return;
+                }
+                p.sendMessage(proj == null ? "§cCould not start that project." : "§aProject started — builders will work from the material chest.");
+                openTransport(p);
+            } else if (name.startsWith("§eRequest: ")) {
+                if (f == null) return;
+                Location a = markA.get(p.getUniqueId()), b = markB.get(p.getUniqueId());
+                var ownerB = b == null ? null : manager.factions().claimOwnerAt(b);
+                if (ownerB == null || a == null) { p.sendMessage("§cMark B must be on another faction's claim."); return; }
+                String type = name.contains("Commission") ? "COMMISSION" : name.contains("Extension") ? "EXTENSION" : "TRANSIT";
+                double offer = name.contains("Commission") ? 100 : name.contains("Extension") ? 150 : 50;
+                String err = manager.createInfraRequest(p, type, ownerB.id(), offer,
+                        BuildEngine.locRef(a), BuildEngine.locRef(b), "ROAD");
+                p.sendMessage(err == null ? "§aRequest sent to " + ownerB.name() + " (offer escrowed)." : "§c" + err);
+                openTransport(p);
+            } else if (name.contains("route —")) {
+                String id = idFromLore(clicked);
+                if (id != null) { selectedRoute.put(p.getUniqueId(), id); openTransport(p); }
+            } else if (name.contains("Cycle toll")) {
+                String id = selectedRoute.get(p.getUniqueId());
+                for (var route : manager.town().routes) if (String.valueOf(route.get("id")).equals(id)) {
+                    String err = manager.cycleToll(p, route);
+                    p.sendMessage(err == null ? "§aToll updated." : "§c" + err);
+                }
+                openTransport(p);
+            } else if (name.contains("Convert to Subway")) {
+                String id = selectedRoute.get(p.getUniqueId());
+                for (var route : manager.town().routes) if (String.valueOf(route.get("id")).equals(id)) {
+                    String err = manager.convertRoute(p, route);
+                    p.sendMessage(err == null ? "§aConversion started — the tunnel stays open while builders work." : "§c" + err);
+                }
+                openTransport(p);
+            } else if (name.contains("Commission ship:")) {
+                String id = selectedRoute.get(p.getUniqueId());
+                int tier = name.contains("Sloop") ? 0 : name.contains("Schooner") ? 1 : 2;
+                for (var route : manager.town().routes) if (String.valueOf(route.get("id")).equals(id)) {
+                    Location port = BuildEngine.parseLoc(String.valueOf(route.get("from")));
+                    if (f != null && port != null) {
+                        manager.build().startShipBuild(f, port, id, f.name() + " Ship", tier);
+                        p.sendMessage("§aShip laid down — builders consume the bill from the material chest.");
+                    }
+                }
+                openTransport(p);
+            } else if (name.contains("Blockade this route") || name.contains("Lift blockade")) {
+                String id = selectedRoute.get(p.getUniqueId());
+                for (var route : manager.town().routes) if (String.valueOf(route.get("id")).equals(id)) {
+                    String err = manager.blockadeRoute(p, route);
+                    p.sendMessage(err == null ? "§aDone." : "§c" + err);
+                }
+                openTransport(p);
+            }
+            return;
+        }
+        if (title.endsWith("Prisoners")) {
+            if (name.contains("War policy:")) { manager.setWarPolicy(p); p.sendMessage("§eWar policy: " + manager.warPolicyOf(p)); openPrisoners(p); return; }
+            if (name.contains("Raise a JAIL")) {
+                var f = factionOf(p);
+                if (f == null) { p.sendMessage("§cJails belong to factions."); return; }
+                var store = manager.town().storeFor(NpcManager.factionKey(f.id()));
+                manager.build().startProject(f, "JAIL", p.getLocation(), store.getOrDefault("cancelMode", "stay"));
+                p.sendMessage("§aJAIL project queued.");
+                openPrisoners(p);
+                return;
+            }
+            String id = idFromLore(clicked);
+            if (id != null) {
+                // Swap flow: if a swap is armed and this is a foreign prisoner, propose it.
+                String armed = swapArm.get(p.getUniqueId());
+                if (armed != null && !armed.equals(id)) {
+                    NpcRecord mine = null, theirs = null;
+                    for (NpcRecord r : manager.records()) {
+                        if (r.id().toString().equals(armed)) mine = r;
+                        if (r.id().toString().equals(id)) theirs = r;
+                    }
+                    if (mine != null && theirs != null) {
+                        String err = manager.proposeSwap(p, mine, theirs);
+                        p.sendMessage(err == null ? "§aSwap proposed." : "§c" + err);
+                    }
+                    swapArm.remove(p.getUniqueId());
+                    openPrisoners(p);
+                    return;
+                }
+                for (NpcRecord r : manager.records()) if (r.id().toString().equals(id)) { openPrisonerDetail(p, r); return; }
+            }
+            return;
+        }
+        if (title.endsWith("Prisoner Detail")) {
+            NpcRecord r = null;
+            for (NpcRecord rec : manager.records()) if (rec.id().equals(selectedNpc.get(p.getUniqueId()))) r = rec;
+            if (r == null) { openPrisoners(p); return; }
+            if (name.contains("Toggle work")) { String err = manager.togglePrisonerWork(p, r); p.sendMessage(err == null ? "§aWork assignment toggled." : "§c" + err); }
+            else if (name.contains("Release (goodwill)")) { String err = manager.releasePrisonerBy(p, r); p.sendMessage(err == null ? "§aReleased." : "§c" + err); openPrisoners(p); return; }
+            else if (name.contains("EXECUTE")) { String err = manager.executePrisoner(p, r); executeArm.remove(p.getUniqueId()); p.sendMessage(err == null ? "§cDone. The ledger remembers." : "§c" + err); openPrisoners(p); return; }
+            else if (name.contains("Execute prisoner")) { executeArm.put(p.getUniqueId(), r.id().toString()); openPrisonerDetail(p, r); return; }
+            else if (name.contains("Make thrall")) { String err = manager.makeThrall(p, r); p.sendMessage(err == null ? "§aThrall taken." : "§c" + err); }
+            else if (name.contains("Propose swap")) { swapArm.put(p.getUniqueId(), r.id().toString()); p.sendMessage("§eNow click one of THEIR prisoners in the list."); openPrisoners(p); return; }
+            else if (name.contains("Accept swap")) { String err = manager.acceptSwap(p, r); p.sendMessage(err == null ? "§aExchange completed." : "§c" + err); openPrisoners(p); return; }
+            else if (name.contains("Pay ransom")) { String err = manager.payRansom(p, r); p.sendMessage(err == null ? "§aRansomed — they walk home." : "§c" + err); openPrisoners(p); return; }
+            else return;
+            openPrisonerDetail(p, r);
+            return;
+        }
+        if (title.endsWith("Family")) {
+            if (name.contains("Memorials")) openMemorials(p);
+            return;
+        }
+        if (title.endsWith("Requests & Shadow")) {
+            if (name.contains("Approve request")) {
+                String err = manager.resolveInfraRequest(p, selectedInfra.get(p.getUniqueId()), true);
+                p.sendMessage(err == null ? "§aApproved." : "§c" + err);
+                selectedInfra.remove(p.getUniqueId());
+                openRequests(p);
+                return;
+            }
+            if (name.contains("Deny request")) {
+                String err = manager.resolveInfraRequest(p, selectedInfra.get(p.getUniqueId()), false);
+                p.sendMessage(err == null ? "§aDenied — escrow refunded." : "§c" + err);
+                selectedInfra.remove(p.getUniqueId());
+                openRequests(p);
+                return;
+            }
+            String id = idFromLore(clicked);
+            if (id != null) {
+                if (clicked.getType() == Material.MAP) { selectedInfra.put(p.getUniqueId(), id); openRequests(p); return; }
+                boolean shadow = clicked.getType() == Material.COAL;
+                String err = manager.claimRequest(p, id, shadow);
+                p.sendMessage(err == null ? "§aDelivered — reward paid." : "§e" + err);
+                openRequests(p);
+            }
+            return;
+        }
+        if (title.endsWith("Health & Plague")) {
+            var f = factionOf(p);
+            String key = f != null ? NpcManager.factionKey(f.id()) : NpcManager.playerKey(p.getUniqueId());
+            Map<String, Object> st = manager.town().plague.get(key);
+            if (st != null && name.contains("Quarantine:")) {
+                st.put("quarantine", !Boolean.TRUE.equals(st.get("quarantine")));
+                manager.save();
+                openHealth(p);
+            } else if (st != null && name.contains("Care priority:")) {
+                st.put("care", !Boolean.TRUE.equals(st.get("care")));
+                manager.save();
+                openHealth(p);
+            }
+            return;
+        }
         if (title.endsWith("Stores")) {
             var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
             String key = f != null ? NpcManager.factionKey(f.id()) : NpcManager.playerKey(p.getUniqueId());
@@ -436,6 +675,9 @@ public final class NpcHub implements Listener {
                 store.put("plot", BuildEngine.locRef(p.getLocation()));
                 p.sendMessage("§aBuild plot marked here. Projects auto-start when tier + materials allow.");
                 if (f != null) manager.build().checkAutoStart(f, manager.tierOf(f.id()), manager.industriesOfFaction(f.id()));
+            } else if (name.contains("Prison point")) {
+                store.put("prison", BuildEngine.locRef(p.getLocation()));
+                p.sendMessage("§aPrison point set — captives will be held here.");
             } else if (name.contains("Toggle cancel mode")) {
                 String cur = store.getOrDefault("cancelMode", "stay");
                 store.put("cancelMode", cur.equals("stay") ? "dismantle" : "stay");
@@ -446,4 +688,279 @@ public final class NpcHub implements Listener {
             return;
         }
     }
+
+    // ------------------------------------------------------------ v1.1 panels
+
+    private final Map<UUID, Location> markA = new HashMap<>();
+    private final Map<UUID, Location> markB = new HashMap<>();
+    private final Map<UUID, String> selectedRoute = new HashMap<>();
+    private final Map<UUID, String> swapArm = new HashMap<>();
+    private final Map<UUID, String> executeArm = new HashMap<>();
+    private final Map<UUID, String> selectedInfra = new HashMap<>();
+
+    private FactionsHook.FactionInfo factionOf(Player p) {
+        return manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+    }
+
+    private static String idFromLore(ItemStack it) {
+        if (it == null || !it.hasItemMeta() || it.getItemMeta().getLore() == null) return null;
+        for (String line : it.getItemMeta().getLore()) if (line.startsWith("§8id:")) return line.substring(5);
+        return null;
+    }
+
+    // ------------------------------------------------------------ transport
+
+    public void openTransport(Player p) {
+        Inventory i = inv("Transport & Tolls", 54);
+        var f = factionOf(p);
+        i.setItem(0, item(Material.COMPASS, "§eMark point A", "§7Sets A at your position"));
+        i.setItem(1, item(Material.COMPASS, "§eMark point B", "§7Sets B at your position"));
+        Location a = markA.get(p.getUniqueId()), b = markB.get(p.getUniqueId());
+        i.setItem(2, item(Material.PAPER, "§eMarks",
+                "§7A: " + (a == null ? "not set" : a.getBlockX() + "," + a.getBlockZ()),
+                "§7B: " + (b == null ? "not set" : b.getBlockX() + "," + b.getBlockZ())));
+        if (f != null && a != null && b != null) {
+            i.setItem(3, item(Material.DIRT_PATH, "§eBuild: Road", "§7Surface road A → B (builders lay it)"));
+            i.setItem(4, item(Material.OAK_PLANKS, "§eBuild: Bridge", "§7Wooden bridge A → B with pylons"));
+            i.setItem(5, item(Material.STONE, "§eBuild: Tunnel", "§7Real excavation; stops on lava/water"));
+            i.setItem(6, item(Material.RAIL, "§eBuild: Subway", "§7Tunnel + rails (the upgrade path)"));
+            i.setItem(7, item(Material.OAK_BOAT, "§eBuild: Sea route", "§7Needs a PORT at both ends; commission a ship after"));
+            var ownerB = manager.factions().claimOwnerAt(b);
+            if (ownerB != null && !ownerB.id().equals(f.id())) {
+                i.setItem(8, item(Material.WRITABLE_BOOK, "§eRequest: Commission (100)",
+                        "§7Ask " + ownerB.name() + " to let you build on their land"));
+                i.setItem(9, item(Material.WRITABLE_BOOK, "§eRequest: Extension (150)",
+                        "§7Pay " + ownerB.name() + " to extend their network to you"));
+                i.setItem(10, item(Material.WRITABLE_BOOK, "§eRequest: Transit (50)",
+                        "§7Ask " + ownerB.name() + " for ally toll rates on their routes"));
+            }
+        }
+        if (f != null) {
+            i.setItem(11, item(Material.BRICKS, "§eBuild PORT here", "§7Ports anchor sea routes (town building set)"));
+            int slot = 18;
+            for (Map<String, Object> route : manager.town().routes) {
+                if (slot >= 45) break;
+                String mode = String.valueOf(route.get("mode"));
+                Material icon = switch (mode) {
+                    case "BRIDGE" -> Material.OAK_PLANKS; case "TUNNEL" -> Material.STONE;
+                    case "SUBWAY" -> Material.RAIL; case "SHIP" -> Material.OAK_BOAT; default -> Material.DIRT_PATH;
+                };
+                int grade = Math.max(0, 3 - ((Number) route.getOrDefault("decayStage", 0)).intValue());
+                double toll = ((Number) route.getOrDefault("tollRate", -1.0)).doubleValue();
+                boolean mine = f.id().toString().equals(String.valueOf(route.get("faction-id")));
+                i.setItem(slot++, item(icon, "§e" + mode + " route — " + route.get("faction-name"),
+                        "§7State: " + route.get("state") + " · Grade: " + grade + "/3",
+                        "§7Toll: " + (toll < 0 ? "default (half cap)" : String.valueOf((long) toll)) + (mine ? " (yours)" : ""),
+                        "§8id:" + route.get("id"),
+                        "§7Click to select for actions"));
+            }
+            String sel = selectedRoute.get(p.getUniqueId());
+            if (sel != null) {
+                for (Map<String, Object> route : manager.town().routes) {
+                    if (!sel.equals(String.valueOf(route.get("id")))) continue;
+                    boolean mine = f.id().toString().equals(String.valueOf(route.get("faction-id")));
+                    if (mine) {
+                        i.setItem(45, item(Material.GOLD_INGOT, "§eCycle toll", "§7Step the toll: default → 0 → 25% → 50% → 75% → cap"));
+                        if ("TUNNEL".equals(String.valueOf(route.get("mode")))) {
+                            i.setItem(46, item(Material.RAIL, "§eConvert to Subway", "§7Upgrade: pay the difference bill (rails + finishing)"));
+                        }
+                        if ("NEEDS_SHIP".equals(String.valueOf(route.get("state")))) {
+                            i.setItem(47, item(Material.OAK_BOAT, "§eCommission ship: Sloop", "§7Tier 0 — bill from the material chest"));
+                            i.setItem(48, item(Material.OAK_BOAT, "§eCommission ship: Schooner", "§7Tier 1 — bigger hull, more cargo"));
+                            i.setItem(50, item(Material.OAK_BOAT, "§eCommission ship: Galleon", "§7Tier 2 — the big one"));
+                        }
+                        if ("BLOCKADED".equals(String.valueOf(route.get("state")))) {
+                            i.setItem(51, item(Material.SHIELD, "§eLift blockade (yours)", "§7Reopen your route"));
+                        }
+                    } else if ("SHIP".equals(String.valueOf(route.get("mode")))) {
+                        i.setItem(45, item(Material.TNT, "§eBlockade this route", "§7War act: their caravans don't sail (needs declared war)"));
+                    }
+                }
+            }
+        }
+        i.setItem(53, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    // ------------------------------------------------------------ prisoners
+
+    public void openPrisoners(Player p) {
+        Inventory i = inv("Prisoners", 54);
+        i.setItem(0, item(Material.IRON_SWORD, "§eWar policy: " + manager.warPolicyOf(p),
+                "§7Click to toggle CAPTURE / KILL for your faction's war takings"));
+        i.setItem(1, item(Material.BRICKS, "§eRaise a JAIL here", "§7Town building: cells for domestic sentences (stockade point in Stores)"));
+        int slot = 9;
+        for (NpcRecord r : manager.records()) {
+            Map<String, Object> entry = manager.town().prisoners.get(r.id().toString());
+            if (entry == null) continue;
+            boolean held = manager.isHolder(p, entry);
+            boolean mine = manager.isOriginSide(p, r);
+            if (!held && !mine) continue;
+            if (slot >= 45) break;
+            i.setItem(slot++, item(Material.IRON_BARS, "§e" + r.name(),
+                    "§7" + (held ? "Held by you" : "Yours, held abroad") + " · " + r.role()
+                            + (Boolean.TRUE.equals(entry.get("thrall")) ? " · THRALL" : "")
+                            + (Boolean.TRUE.equals(entry.get("domestic")) ? " · domestic jail" : ""),
+                    "§7Ransom: " + (long) manager.ransomPrice(r, entry) + " · Labor credit: "
+                            + (long) ((Number) entry.getOrDefault("laborCredit", 0.0)).doubleValue(),
+                    "§8id:" + r.id(),
+                    "§7Click for actions"));
+        }
+        if (slot == 9) i.setItem(22, item(Material.PAPER, "§7No prisoners", "§7Captures happen in declared wars (policy: CAPTURE)"));
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    private void openPrisonerDetail(Player p, NpcRecord r) {
+        Map<String, Object> entry = manager.town().prisoners.get(r.id().toString());
+        if (entry == null) { openPrisoners(p); return; }
+        selectedNpc.put(p.getUniqueId(), r.id());
+        Inventory i = inv("Prisoner Detail", 27);
+        boolean held = manager.isHolder(p, entry);
+        boolean mine = manager.isOriginSide(p, r);
+        i.setItem(4, item(Material.IRON_BARS, "§e" + r.name(),
+                "§7Role " + r.role() + " · level " + r.level() + " · health " + (long) r.health(),
+                "§7Faith: " + (manager.faithOfRecord(r).isBlank() ? "none" : manager.faithOfRecord(r)),
+                "§7Ransom: " + (long) manager.ransomPrice(r, entry)));
+        int slot = 9;
+        if (held) {
+            i.setItem(slot++, item(Material.IRON_PICKAXE, "§eToggle work", "§7Working prisoners earn labor credit against ransom"));
+            i.setItem(slot++, item(Material.LANTERN, "§eRelease (goodwill)", "§7Frees them; eases one grievance"));
+            String armed = executeArm.get(p.getUniqueId());
+            i.setItem(slot++, item(Material.WITHER_SKELETON_SKULL,
+                    r.id().toString().equals(armed) ? "§cEXECUTE — click again to confirm" : "§cExecute prisoner",
+                    "§7The worst atrocity class: +2 infamy, full reparation"));
+            var hf = factionOf(p);
+            if (hf != null && "warband".equalsIgnoreCase(hf.governmentId()) && !Boolean.TRUE.equals(entry.get("thrall"))) {
+                i.setItem(slot++, item(Material.IRON_BARS, "§eMake thrall", "§7Warband law: no ransom, harder escape"));
+            }
+            String swap = swapArm.get(p.getUniqueId());
+            if (swap == null) {
+                i.setItem(slot++, item(Material.COMPARATOR, "§ePropose swap", "§7Then click one of THEIR prisoners in the list"));
+            }
+            for (Map<String, Object> other : manager.town().prisoners.values()) {
+                if (r.id().toString().equals(String.valueOf(other.get("swapWith")))) {
+                    i.setItem(slot++, item(Material.EMERALD, "§eAccept swap", "§7A holder proposed exchanging for this prisoner"));
+                }
+            }
+        }
+        if (mine && !held) {
+            i.setItem(slot++, item(Material.GOLD_INGOT, "§ePay ransom " + (long) manager.ransomPrice(r, entry),
+                    "§7Transfer to the holder; they walk home"));
+        }
+        i.setItem(22, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    // ------------------------------------------------------------ family
+
+    public void openFamily(Player p) {
+        Inventory i = inv("Family", 54);
+        int slot = 0;
+        Set<String> shown = new HashSet<>();
+        for (NpcRecord r : visibleTo(p)) {
+            if (slot >= 45) break;
+            String partner = r.partnerId();
+            if (partner.isBlank() || shown.contains(r.id().toString())) continue;
+            NpcRecord b = null;
+            for (NpcRecord o : manager.records()) if (o.id().toString().equals(partner)) b = o;
+            if (b == null) continue;
+            shown.add(r.id().toString());
+            shown.add(b.id().toString());
+            int kids = 0;
+            for (NpcRecord o : manager.records()) {
+                if (r.id().toString().equals(o.parentA()) || r.id().toString().equals(o.parentB())) kids++;
+            }
+            i.setItem(slot++, item(Material.PLAYER_HEAD, "§e" + r.name() + " & " + b.name(),
+                    "§7Children: " + kids,
+                    "§7Ages " + r.ageDays() + " / " + b.ageDays() + " days · health "
+                            + (long) r.health() + " / " + (long) b.health()));
+        }
+        int elders = 0, children = 0;
+        for (NpcRecord r : visibleTo(p)) {
+            if (manager.isChild(r)) children++;
+            if (manager.isElder(r)) elders++;
+        }
+        i.setItem(45, item(Material.PAPER, "§eHousehold summary",
+                "§7Children: " + children + " · Elders (retired, pensioned): " + elders,
+                "§7Children inherit trait/faith/ideology blends; the dead's purses go to children first"));
+        i.setItem(46, item(Material.POPPY, "§eMemorials", "§7The dead and their purse waterfalls (also in Town & Roads)"));
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    // ------------------------------------------------------------ requests & shadow board
+
+    public void openRequests(Player p) {
+        Inventory i = inv("Requests & Shadow", 54);
+        int slot = 0;
+        for (Map<String, Object> q : manager.town().citizenRequests) {
+            if (slot >= 21) break;
+            i.setItem(slot++, item(Material.WRITABLE_BOOK, "§e" + q.get("name") + " wants " + q.get("item"),
+                    "§7Deliver " + q.get("qty") + " x " + q.get("item") + " from your inventory",
+                    "§7Reward " + (long) ((Number) q.getOrDefault("reward", 0.0)).doubleValue() + " (escrowed from their purse)",
+                    "§8id:" + q.get("id")));
+        }
+        for (Map<String, Object> q : manager.town().shadowBoard) {
+            if (slot >= 21) break;
+            i.setItem(slot++, item(Material.COAL, "§8Anonymous wants " + q.get("item"),
+                    "§7Deliver " + q.get("qty") + " x " + q.get("item"),
+                    "§cNo escrow protection: the poster may short-pay (scam risk)",
+                    "§7Posted reward " + (long) ((Number) q.getOrDefault("reward", 0.0)).doubleValue(),
+                    "§8id:" + q.get("id")));
+        }
+        int islot = 27;
+        var f = factionOf(p);
+        for (Map<String, Object> q : manager.town().infRequests) {
+            if (islot >= 45) break;
+            boolean incoming = f != null && f.id().toString().equals(String.valueOf(q.get("target")));
+            boolean outgoing = f != null && f.id().toString().equals(String.valueOf(q.get("requester")));
+            if (!incoming && !outgoing) continue;
+            i.setItem(islot++, item(Material.MAP, "§e" + q.get("type") + " — " + q.get("state"),
+                    "§7" + (incoming ? "Incoming (click to select, then decide below)" : "Outgoing"),
+                    "§7Offer: " + (long) ((Number) q.getOrDefault("offer", 0.0)).doubleValue(),
+                    "§8id:" + q.get("id")));
+        }
+        String sel = selectedInfra.get(p.getUniqueId());
+        if (sel != null && f != null) {
+            i.setItem(45, item(Material.EMERALD, "§eApprove request", "§7Offer transfers; COMMISSION/EXTENSION builds start"));
+            i.setItem(46, item(Material.BARRIER, "§eDeny request", "§7Escrow refunds to the requester"));
+        }
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    // ------------------------------------------------------------ health & plague
+
+    public void openHealth(Player p) {
+        Inventory i = inv("Health & Plague", 54);
+        var f = factionOf(p);
+        String key = f != null ? NpcManager.factionKey(f.id()) : NpcManager.playerKey(p.getUniqueId());
+        List<NpcRecord> group = new ArrayList<>();
+        for (NpcRecord r : visibleTo(p)) if (key.equals(manager.ownerKeyOf(r))) group.add(r);
+        double avg = group.stream().mapToDouble(NpcRecord::health).average().orElse(0);
+        long sick = group.stream().filter(NpcRecord::sick).count();
+        long healers = group.stream().filter(r -> r.role() == NpcRole.HEALER).count();
+        long priests = group.stream().filter(r -> r.role() == NpcRole.PRIEST).count();
+        Map<String, Object> st = manager.town().plague.get(key);
+        boolean active = st != null && Boolean.TRUE.equals(st.get("active"));
+        i.setItem(4, item(Material.SPLASH_POTION, "§eTown health",
+                "§7Average health: " + (long) avg + " / 100",
+                "§7Sick: " + sick + " · Healers: " + healers + " · Priests: " + priests,
+                active ? "§cPLAGUE ACTIVE in your town" : "§7No active outbreak",
+                "§7Government baseline shapes health (see the guide)"));
+        if (active) {
+            boolean quar = Boolean.TRUE.equals(st.get("quarantine"));
+            boolean care = Boolean.TRUE.equals(st.get("care"));
+            i.setItem(11, item(Material.IRON_BARS, "§eQuarantine: " + (quar ? "ON" : "OFF"),
+                    "§7Slows spread x0.25; closes transit/migration while on"));
+            i.setItem(13, item(Material.GOLD_INGOT, "§eCare priority: " + (care ? "ON" : "OFF"),
+                    "§7Treasury pays per sick citizen per day; outcomes improve"));
+        }
+        String warn = manager.foodWarning(f);
+        if (warn != null) i.setItem(22, item(Material.WHEAT, "§c" + warn));
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
 }

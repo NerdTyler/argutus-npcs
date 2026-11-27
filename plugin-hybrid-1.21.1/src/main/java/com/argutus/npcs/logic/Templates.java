@@ -22,7 +22,16 @@ public final class Templates {
             case "MARKET_STALL" -> new int[]{3, 3, 2};
             case "WATCHTOWER" -> new int[]{3, 3, 6};
             case "WAREHOUSE" -> new int[]{7, 7, 4};
-            case "TOWN_HALL", "MARKET_HALL" -> new int[]{9, 7, 4};
+            case "TOWN_HALL", "MARKET_HALL", "PORT" -> new int[]{9, 7, 4};
+            // v1.1 catalog (Tyler 2026-11-27): SCHOOL (education), SHRINE/CATHEDRAL
+            // (churches — TEMPLE already above; Faith registers holy-site tiers),
+            // PRISON (Justice facility blueprint; JAIL above serves small holding).
+            case "SCHOOL" -> new int[]{11, 7, 5};
+            case "SHRINE" -> new int[]{5, 5, 4};
+            case "CATHEDRAL" -> new int[]{17, 13, 10};
+            case "PRISON" -> new int[]{13, 9, 6};
+            case "JAIL", "STATION" -> new int[]{7, 7, 4};
+            case "LIGHTHOUSE" -> new int[]{3, 3, 9};
             case "MONUMENT", "KEEP", "COURTHOUSE", "TEMPLE", "GRANARY", "ARENA", "BARRACKS", "MANOR", "INFRASTRUCTURE_HUB" ->
                     new int[]{7, 7, 5};
             default -> new int[]{6, 6, 3}; // shops and workshops

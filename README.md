@@ -19,6 +19,26 @@ Without ArgutusFactions the addon still loads and player-owned
 workers run; every faction-dependent system stays off with a clear
 console message (see SPEC §1.1 for the full dependency matrix).
 
+## Status (2026-11-27): v1.1.0 "Generations" — IMPLEMENTED
+
+Everything in v1.0.0, plus (SPEC §28): **Generations & families**
+(households, children, aging, elders/pensions, children as first
+heirs), **Seasons** (fully integrated — farming, caravans, fares,
+migration, festivals — but shipped **disabled**: `seasons.enabled:
+false`; flip that one key to turn it on), **Health & plague** (a
+per-government health table, HEALER desk, quarantine + care
+responses), **Prisoners & ransom** (war capture, ransom/exchange/
+work/release/escape, execution as the worst atrocity), **Crime &
+smuggling** (theft, toll evasion, shadow-board black market),
+**Ports & ships** (fifth transport mode; freight, migration and
+trade by sea — player passage is freight-only in 1.1), the Phase 8
+runtime (citizen requests, festivals, caravans, veterans, the full
+transport network with tolls/upgrades/requests), the **ArgutusFaith
+core runtime** (separate addon jar, repo `argutus-faith`) and
+**religious war** in ArgutusFactions 1.3.0. Phase 9/10 runtime
+(NPC factions, Director, ideology distributions) remains specced
+only (SPEC §25/§26).
+
 ## Status (2026-11-27): v1.0.0 — IMPLEMENTED
 
 - Full design + implementation record in [SPEC.md](SPEC.md).
@@ -36,8 +56,8 @@ console message (see SPEC §1.1 for the full dependency matrix).
 
 ## Builds
 
-- `plugin-vanilla-build/` — Paper 26.3 (JDK 25), version `1.0.0`
-- `plugin-hybrid-1.21.1/` — MC 1.21.1 / Youer (JDK 21 target), version `1.0.0-hybrid1`
+- `plugin-vanilla-build/` — Paper 26.3 (JDK 25), version `1.1.0`
+- `plugin-hybrid-1.21.1/` — MC 1.21.1 / Youer (JDK 21 target), version `1.1.0-hybrid1`
 
 Build (per variant, from its directory):
 
@@ -54,15 +74,14 @@ The unit tests per variant cover the pure logic (economy, trait
 stack, town planner, atrocity, Dread, death waterfall, migration,
 transport ladder/tolls/upgrades).
 
-## Roadmap — v1.1 "Alive" (SPEC §24)
+## Roadmap — beyond v1.1
 
-Approved 2026-11-27. **Already in 1.0.0:** the on-demand **Gazette**
-(`/npc gazette`, `/gazette` — never auto-posted, never bridged) and
+Shipped in 1.0.0 and still here: the on-demand **Gazette** (`/npc
+gazette`, `/gazette` — never auto-posted, never bridged) and
 **Barks** (local in-game flavor speech keyed to real NPC state,
-structurally excluded from the bridge). Specced with tested pure
-logic, runtime in 1.1: citizen purse-funded requests, per-government
-festivals, escorted caravans, the four-mode **transport network**
-(roads / bridges / tunnels / subways) with first-class tolls, route
-expansions + upgrades (incl. tunnel→subway conversion),
-infrastructure requests (commission / extension / transit), and
-veterans with the memorial wall.
+structurally excluded from the bridge). Next candidates, all
+specced: Phase 9 NPC factions + the Faction Director (SPEC §25),
+Phase 10 ideology distributions (SPEC §26), Faith prophets/schisms
+in full (FAITH-SPEC), physical player sailing on ship routes, and
+enabling Seasons (one config flip — the system is live-tested
+logic, just switched off).

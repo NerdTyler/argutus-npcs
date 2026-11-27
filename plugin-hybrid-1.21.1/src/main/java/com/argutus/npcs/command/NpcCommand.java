@@ -77,12 +77,22 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                 manager.runDaily(today);
                 sender.sendMessage("Daily NPC processing run for " + today + ".");
             }
+            case "transport" -> { if (sender instanceof Player p) hub.openTransport(p); else sender.sendMessage("Players only."); }
+            case "prisoners" -> { if (sender instanceof Player p) hub.openPrisoners(p); else sender.sendMessage("Players only."); }
+            case "family" -> { if (sender instanceof Player p) hub.openFamily(p); else sender.sendMessage("Players only."); }
+            case "requests" -> { if (sender instanceof Player p) hub.openRequests(p); else sender.sendMessage("Players only."); }
+            case "health" -> { if (sender instanceof Player p) hub.openHealth(p); else sender.sendMessage("Players only."); }
+            case "season" -> sender.sendMessage(manager.seasonLine());
             case "info" -> {
                 sender.sendMessage("ArgutusNpcs " + manager.plugin().getDescription().getVersion()
                         + " — records: " + manager.records().size()
                         + ", NPC companies: " + manager.town().npcCompanies.size()
                         + ", projects: " + manager.town().projects.size()
-                        + ", roads: " + manager.town().roads.size());
+                        + ", roads: " + manager.town().roads.size()
+                        + ", routes: " + manager.town().routes.size()
+                        + ", ships: " + manager.town().ships.size()
+                        + ", prisoners: " + manager.town().prisoners.size()
+                        + ", day: " + manager.town().dayIndex + ", " + manager.seasonLine());
             }
             default -> help(sender);
         }
@@ -94,13 +104,16 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
         s.sendMessage("/npc — open the GUI hub (hire, payroll, standing, town, stores)");
         s.sendMessage("/npc hire <role> — hire directly (farmer, woodcutter, fisher, miner, digger, guard, hauler, builder, resident, banker, broker, shopkeeper)");
         s.sendMessage("/npc list — your NPCs at a glance");
+        s.sendMessage("/npc transport|prisoners|family|requests|health — the v1.1 panels (also in the hub)");
+        s.sendMessage("/npc season — current season state");
         s.sendMessage("/npc road a|b — mark a road between two points (faction)");
         s.sendMessage("/npc info — counts; /npc daily — admin: run the 04:00 processing now");
     }
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (args.length == 1) return List.of("help", "hire", "list", "road", "info", "daily", "gazette");
+        if (args.length == 1) return List.of("help", "hire", "list", "road", "info", "daily", "gazette",
+                "transport", "prisoners", "family", "requests", "health", "season");
         if (args.length == 2 && args[0].equalsIgnoreCase("hire")) {
             List<String> out = new ArrayList<>();
             for (NpcRole r : NpcRole.values()) out.add(r.name().toLowerCase());

@@ -30,6 +30,28 @@ class TransportTest {
         assertEquals(2.5, TransportMath.maintenanceMultiplier(subway), 0.001);
     }
 
+    @Test void shipJoinsTheLadder() {
+        var ship = TransportMath.Mode.SHIP;
+        // cost ladder with ship slotted in: ROAD 1.0 < SHIP 1.5 < BRIDGE 2.0 < TUNNEL 3.0 < SUBWAY 6.0
+        assertEquals(1.5, TransportMath.buildCostMultiplier(ship), 0.001);
+        assertTrue(TransportMath.buildCostMultiplier(TransportMath.Mode.ROAD) < TransportMath.buildCostMultiplier(ship));
+        assertTrue(TransportMath.buildCostMultiplier(ship) < TransportMath.buildCostMultiplier(TransportMath.Mode.BRIDGE));
+        // safety ladder: SUBWAY 0.1 < TUNNEL 0.35 < SHIP 0.5 < BRIDGE 0.7 < ROAD 1.0
+        assertEquals(0.5, TransportMath.safetyFactor(ship), 0.001);
+        assertTrue(TransportMath.safetyFactor(TransportMath.Mode.TUNNEL) < TransportMath.safetyFactor(ship));
+        assertTrue(TransportMath.safetyFactor(ship) < TransportMath.safetyFactor(TransportMath.Mode.BRIDGE));
+        // fare cap 1.25x, maintenance 1.5x (tunnel-grade upkeep on a wooden asset)
+        assertEquals(1.25, TransportMath.fareCapMultiplier(ship), 0.001);
+        assertEquals(1.5, TransportMath.maintenanceMultiplier(ship), 0.001);
+        assertEquals(12.5, TransportMath.maxFare(ship, 10, 3), 0.001);
+        // toll() handles SHIP through the shared family (port fees)
+        assertEquals(12.5, TransportMath.toll(999, ship, 10, 3, TransportMath.Relation.NEUTRAL), 0.001);
+        assertEquals(0, TransportMath.toll(10, ship, 10, 3, TransportMath.Relation.MEMBER), 0.001);
+        // routing preference: ship sits between road and bridge at equal fare
+        assertTrue(TransportMath.routeScore(ship, 10) > TransportMath.routeScore(TransportMath.Mode.ROAD, 10));
+        assertTrue(TransportMath.routeScore(TransportMath.Mode.BRIDGE, 10) > TransportMath.routeScore(ship, 10));
+    }
+
     @Test void fareCapsPerModeAndGrade() {
         double base = 10;
         assertEquals(10, TransportMath.maxFare(TransportMath.Mode.ROAD, base, 3), 0.001);

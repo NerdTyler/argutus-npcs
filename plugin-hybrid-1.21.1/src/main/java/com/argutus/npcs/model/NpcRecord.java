@@ -12,12 +12,19 @@ public final class NpcRecord {
     private String homeClaim; private String bedRef; private double wage;
     private int unpaidDays; private NpcState state; private double purseBalance;
     private String entityRef; private String anchorRef; private String zoneRef; private String chestRef;
+    // v1.1: generations / health / faith data fields (SPEC SS28). Faith and ideology are
+    // stored here as the NPC-side record; ArgutusFaith's own store is authoritative when present.
+    private int ageDays; private long createdDay; private double health;
+    private String faith; private String ideology; private String parentA; private String parentB;
+    private String partnerId; private boolean sick; private double education;
 
     public NpcRecord(UUID id, NpcKind kind, NpcRole role, OwnerType ownerType, String ownerId, String name){
         this.id=id; this.kind=kind; this.role=role; this.ownerType=ownerType; this.ownerId=ownerId; this.name=name;
         this.race="HUMAN"; this.trait="NONE"; this.level=1; this.xp=0; this.homeClaim=""; this.bedRef="";
         this.wage=0; this.unpaidDays=0; this.state=NpcState.ACTIVE; this.purseBalance=0;
         this.entityRef=""; this.anchorRef=""; this.zoneRef=""; this.chestRef="";
+        this.ageDays=20; this.createdDay=-1; this.health=75.0;
+        this.faith=""; this.ideology=""; this.parentA=""; this.parentB=""; this.partnerId=""; this.sick=false; this.education=0;
     }
     public Map<String,Object> toMap(){
         Map<String,Object> m=new LinkedHashMap<>();
@@ -26,7 +33,10 @@ public final class NpcRecord {
         m.put("race",race); m.put("trait",trait); m.put("level",level); m.put("xp",xp);
         m.put("home-claim",homeClaim); m.put("bed",bedRef); m.put("wage",wage);
         m.put("unpaid-days",unpaidDays); m.put("state",state.name()); m.put("purse",purseBalance);
-        m.put("entity",entityRef); m.put("anchor",anchorRef); m.put("zone",zoneRef); m.put("chest",chestRef); return m;
+        m.put("entity",entityRef); m.put("anchor",anchorRef); m.put("zone",zoneRef); m.put("chest",chestRef);
+        m.put("age-days",ageDays); m.put("created-day",createdDay); m.put("health",health);
+        m.put("faith",faith); m.put("ideology",ideology); m.put("parent-a",parentA); m.put("parent-b",parentB);
+        m.put("partner",partnerId); m.put("sick",sick); m.put("education",education); return m;
     }
     public static NpcRecord fromMap(Map<String,Object> m){
         NpcRecord r=new NpcRecord(UUID.fromString((String)m.get("id")),
@@ -39,7 +49,12 @@ public final class NpcRecord {
         r.state=NpcState.valueOf((String)m.getOrDefault("state","ACTIVE"));
         r.purseBalance=((Number)m.getOrDefault("purse",0)).doubleValue();
         r.entityRef=(String)m.getOrDefault("entity",""); r.anchorRef=(String)m.getOrDefault("anchor","");
-        r.zoneRef=(String)m.getOrDefault("zone",""); r.chestRef=(String)m.getOrDefault("chest",""); return r;
+        r.zoneRef=(String)m.getOrDefault("zone",""); r.chestRef=(String)m.getOrDefault("chest","");
+        r.ageDays=((Number)m.getOrDefault("age-days",20)).intValue(); r.createdDay=((Number)m.getOrDefault("created-day",-1)).longValue();
+        r.health=((Number)m.getOrDefault("health",75.0)).doubleValue();
+        r.faith=(String)m.getOrDefault("faith",""); r.ideology=(String)m.getOrDefault("ideology","");
+        r.parentA=(String)m.getOrDefault("parent-a",""); r.parentB=(String)m.getOrDefault("parent-b","");
+        r.partnerId=(String)m.getOrDefault("partner",""); r.sick=Boolean.TRUE.equals(m.get("sick")); r.education=m.get("education") instanceof Number n?n.doubleValue():0; return r;
     }
     public UUID id(){return id;} public NpcKind kind(){return kind;} public NpcRole role(){return role;}
     public void setKind(NpcKind v){kind=v;} public void setRole(NpcRole v){role=v;}
@@ -59,4 +74,14 @@ public final class NpcRecord {
     public String anchorRef(){return anchorRef;} public void setAnchorRef(String v){anchorRef=v==null?"":v;}
     public String zoneRef(){return zoneRef;} public void setZoneRef(String v){zoneRef=v==null?"":v;}
     public String chestRef(){return chestRef;} public void setChestRef(String v){chestRef=v==null?"":v;}
+    public int ageDays(){return ageDays;} public void setAgeDays(int v){ageDays=v;}
+    public long createdDay(){return createdDay;} public void setCreatedDay(long v){createdDay=v;}
+    public double health(){return health;} public void setHealth(double v){health=v;}
+    public String faith(){return faith;} public void setFaith(String v){faith=v==null?"":v;}
+    public String ideology(){return ideology;} public void setIdeology(String v){ideology=v==null?"":v;}
+    public String parentA(){return parentA;} public void setParentA(String v){parentA=v==null?"":v;}
+    public String parentB(){return parentB;} public void setParentB(String v){parentB=v==null?"":v;}
+    public String partnerId(){return partnerId;} public void setPartnerId(String v){partnerId=v==null?"":v;}
+    public boolean sick(){return sick;} public void setSick(boolean v){sick=v;}
+    public double education(){return education;} public void setEducation(double v){education=v;}
 }

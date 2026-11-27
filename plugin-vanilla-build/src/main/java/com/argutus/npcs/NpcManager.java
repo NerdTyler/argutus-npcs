@@ -3,6 +3,7 @@ package com.argutus.npcs;
 import com.argutus.npcs.build.BuildEngine;
 import com.argutus.npcs.hook.CompaniesHook;
 import com.argutus.npcs.hook.FactionsHook;
+import com.argutus.npcs.hook.FaithHook;
 import com.argutus.npcs.hook.NpcEvents;
 import com.argutus.npcs.logic.*;
 import com.argutus.npcs.model.*;
@@ -55,6 +56,7 @@ public final class NpcManager implements Listener {
     final TownStore town;
     private final FactionsHook factions;
     private final CompaniesHook companies;
+    private final FaithHook faith;
     private final BuildEngine build;
     private Economy economy;
     private NamespacedKey pdcKey;
@@ -64,20 +66,35 @@ public final class NpcManager implements Listener {
     private final Map<UUID, Long> nextActionAt = new HashMap<>();
     private final Map<UUID, PopulationTiers.Tier> factionTiers = new HashMap<>();
     private final Random random = new Random();
+    // v1.1 state
+    private int arrivalsToday = 0;      // caravan/migrant arrivals (plague vectors), consumed by runDaily
+    private String festivalToday = "";  // set by the festivals pass, shown in the hub/gazette
 
-    public NpcManager(JavaPlugin plugin, FactionsHook factions, CompaniesHook companies) {
+    public NpcManager(JavaPlugin plugin, FactionsHook factions, CompaniesHook companies, FaithHook faith) {
         this.plugin = plugin;
         this.factions = factions;
         this.companies = companies;
+        this.faith = faith;
         this.store = new NpcStore(plugin.getDataFolder());
         this.town = new TownStore(plugin.getDataFolder());
         this.build = new BuildEngine(plugin, town, factions, companies);
+    }
+
+    // ------------------------------------------------------------ v1.1 life stages
+    public boolean isChild(NpcRecord r) {
+        return plugin.getConfig().getBoolean("generations.enabled", true)
+                && r.ageDays() >= 0 && r.ageDays() < plugin.getConfig().getInt("generations.child-days", 6);
+    }
+
+    public boolean isElder(NpcRecord r) {
+        return r.ageDays() >= plugin.getConfig().getInt("generations.elder-days", 60);
     }
 
     public BuildEngine build() { return build; }
     public JavaPlugin plugin() { return plugin; }
     public FactionsHook factions() { return factions; }
     public CompaniesHook companies() { return companies; }
+    public FaithHook faith() { return faith; }
     public TownStore town() { return town; }
     public Collection<NpcRecord> records() { return records.values(); }
     public PopulationTiers.Tier tierOf(UUID factionId) { return factionTiers.getOrDefault(factionId, PopulationTiers.Tier.NONE); }
@@ -180,6 +197,11 @@ public final class NpcManager implements Listener {
         return anchor == null ? null : factions.claimOwnerAt(anchor);
     }
 
+    /** Theater/gazette event post (bridge + town log via NpcEvents sink). */
+    public void postEvent(String type, String detail) {
+        com.argutus.npcs.hook.NpcEvents.emit(plugin, type.toLowerCase(), "-", "-", detail);
+    }
+
     public ModifierStack.Result modifiersFor(NpcRecord r) {
         var f = factionContext(r);
         List<Modifiers> layers = new ArrayList<>();
@@ -217,6 +239,28 @@ public final class NpcManager implements Listener {
         // Outlaw owners: their own people fear them — strikes move 1.5x faster.
         if (r.ownerType() == OwnerType.PLAYER && isOutlaw(UUID.fromString(r.ownerId()))) {
             strike = Math.min(2.0, strike * plugin.getConfig().getDouble("atrocity.outlaw-own-npc-strike-mult", 1.5));
+        }
+        // v1.1 Education: moves a worker WITHIN the cap, never through it.
+        rate = Math.max(0.0, Math.min(0.50, rate * (1.0 + EducationMath.rateBonus(r.education(),
+                plugin.getConfig().getDouble("education.rate-bonus-per-tier", 0.03)))));
+        // v1.1 Health: through the same capped stack (HealthMath clamps its own band).
+        rate = Math.max(0.0, Math.min(0.50, rate * (1.0 + HealthMath.workRateModifier(r.health()))));
+        // v1.1 Seasons: winter field farming nearly stops (flag off -> multiplier is exactly 1.0).
+        if (r.role() == NpcRole.FARMER) {
+            rate = Math.max(0.0, Math.min(0.50, rate
+                    * SeasonMath.farmingMultiplier(currentSeason(), seasonsEnabled())));
+        }
+        // v1.1 Veterans: a veteran in the same household gives a small training aura (cap +10%).
+        if (r.ageDays() < plugin.getConfig().getInt("veterans.aura-min-age-days", 45)) {
+            for (NpcRecord o : records.values()) {
+                if (o != r && o.ownerType() == r.ownerType() && o.ownerId().equals(r.ownerId())
+                        && o.ageDays() >= plugin.getConfig().getInt("veterans.aura-min-age-days", 45)
+                        && o.state() != NpcState.DEAD && o.state() != NpcState.QUIT) {
+                    rate = Math.min(0.50, rate * (1.0 + Math.min(0.10,
+                            plugin.getConfig().getDouble("veterans.aura-percent", 5) / 100.0)));
+                    break;
+                }
+            }
         }
         return new ModifierStack.Result(rate, res.dailyWage(), res.foodMult(), res.taxMult(), strike, hireFee, res.xpMult(), res.workerCapBonus());
     }
@@ -433,8 +477,11 @@ public final class NpcManager implements Listener {
         }
         long seed = random.nextLong();
         String race = Names.pickRace(seed);
+        int startAge = 20 + random.nextInt(15);
         NpcRecord r = new NpcRecord(UUID.randomUUID(), kind, role, ownerType, ownerId, Names.pickName(race, seed));
         r.setRace(race);
+        r.setAgeDays(startAge);
+        r.setCreatedDay(town.dayIndex);
         r.setTrait(Names.pickTrait(seed).name());
         Location loc = player.getLocation();
         r.setAnchorRef(BuildEngine.locRef(loc));
@@ -526,9 +573,12 @@ public final class NpcManager implements Listener {
         Villager v = (Villager) loc.getWorld().spawnEntity(loc, EntityType.VILLAGER);
         v.setPersistent(true);
         v.setRemoveWhenFarAway(false);
-        v.setAdult();
+        if (isChild(r)) v.setBaby(); else v.setAdult();
         v.setProfession(professionFor(r.role()));
-        v.setCustomName("§e" + r.name() + " §7— " + prettyRole(r) + ownerSuffix(r));
+        String title = FestivalCalendar.veteranTitle(Math.max(0, r.ageDays()),
+                plugin.getConfig().getInt("generations.elder-days", 60),
+                plugin.getConfig().getInt("veterans.ancient-at-days", 120));
+        v.setCustomName("§e" + r.name() + (title.isBlank() ? "" : " §6" + title) + " §7— " + prettyRole(r) + ownerSuffix(r));
         v.setCustomNameVisible(true);
         v.getPersistentDataContainer().set(pdcKey, PersistentDataType.STRING, r.id().toString());
         ItemStack tool = toolFor(r.role());
@@ -549,6 +599,8 @@ public final class NpcManager implements Listener {
                 case BANKER -> "Banker";
                 case BROKER -> "Broker";
                 case SHOPKEEPER -> "Shopkeeper";
+                case HEALER -> "Healer";
+                case PRIEST -> "Priest";
                 default -> "Citizen";
             };
         }
@@ -577,6 +629,7 @@ public final class NpcManager implements Listener {
             case MINER, DIGGER -> Villager.Profession.MASON;
             case GUARD -> Villager.Profession.WEAPONSMITH;
             case BANKER, BROKER -> Villager.Profession.LIBRARIAN;
+            case HEALER, PRIEST -> Villager.Profession.CLERIC;
             case SHOPKEEPER, HAULER -> Villager.Profession.BUTCHER;
             case BUILDER -> Villager.Profession.TOOLSMITH;
             default -> Villager.Profession.NONE;
@@ -621,7 +674,25 @@ public final class NpcManager implements Listener {
             }
             // Death-purse waterfall runs for EVERY death (killer gets nothing from the purse).
             runDeathWaterfall(r, ownKill);
-            if (killer != null && civilian) {
+            // v1.1 Faith interlock (FAITH-SPEC §F11): killing a civilian of your own faction's
+            // state faith is the worst ledger class — always an atrocity (war exemption does
+            // not apply) and it feeds ArgutusFaith's persecution ledger toward a religious CB.
+            boolean faithHandled = false;
+            if (killer != null && civilian && !ownKill) {
+                String victimFaith = faith.available() ? faith.faithOfNpc(r.id(), r.faith()) : r.faith();
+                var kf = factions.available() ? factions.factionOf(killer.getUniqueId()) : null;
+                if (victimFaith != null && !victimFaith.isBlank() && kf != null && faith.available()) {
+                    String killerStateFaith = faith.stateFaithOf(kf.id());
+                    if (!killerStateFaith.isBlank() && killerStateFaith.equals(victimFaith)) {
+                        recordAtrocity(killer, r);
+                        faith.recordPersecution(victimFaith, kf.id(), 2.0);
+                        faithHandled = true;
+                    }
+                }
+            }
+            if (faithHandled) {
+                // recordAtrocity already emitted the theater line.
+            } else if (killer != null && civilian) {
                 if (ownKill) {
                     recordDread(r);
                 } else {
@@ -634,6 +705,10 @@ public final class NpcManager implements Listener {
                     if (AtrocityMath.isAtrocity(false, sameOwner, ownerOutlaw,
                             plugin.getConfig().getBoolean("atrocity.war-exemption", false), atWar)) {
                         recordAtrocity(killer, r);
+                        String vf = faith.available() ? faith.faithOfNpc(r.id(), r.faith()) : r.faith();
+                        if (vf != null && !vf.isBlank() && killerFaction != null) {
+                            faith.recordPersecution(vf, killerFaction.id(), 1.0);
+                        }
                     } else {
                         NpcEvents.emit(plugin, "died", r.name(), killer.getName(),
                                 r.name() + " was killed by " + killer.getName() + ". Estate settled by the death waterfall.");
@@ -669,10 +744,16 @@ public final class NpcManager implements Listener {
             case FACTION -> "FACTION:" + r.ownerId();
             case COMPANY -> null; // a company with no crew left has no household fallback here
         };
+        // v1.1 Generations: living children are the FIRST heirs (SPEC §28.1).
+        List<String> children = new ArrayList<>();
+        for (NpcRecord o : records.values()) {
+            if (o != r && (r.id().toString().equals(o.parentA()) || r.id().toString().equals(o.parentB()))
+                    && o.state() != NpcState.DEAD && o.state() != NpcState.QUIT) children.add("NPC:" + o.id());
+        }
         var result = DeathPurse.distribute(purse, f == null ? null : f.governmentId(), f != null,
                 plugin.getConfig().getDouble("death.funeral-cost", 10), dreadKill,
                 plugin.getConfig().getDouble("death.dread-funeral-multiplier", 2.0),
-                crew, citizens, ownerKey);
+                children, crew, citizens, ownerKey);
         if (result.estate() > 0 && f != null) factions.treasuryDeposit(f.id(), result.estate());
         StringBuilder ledger = new StringBuilder();
         for (var share : result.household()) {
@@ -734,7 +815,8 @@ public final class NpcManager implements Listener {
         e.setCancelled(true);
         Player p = e.getPlayer();
         // Outlaws are refused at every service desk (atrocity escalation).
-        boolean desk = r.role() == NpcRole.BANKER || r.role() == NpcRole.BROKER || r.role() == NpcRole.SHOPKEEPER;
+        boolean desk = r.role() == NpcRole.BANKER || r.role() == NpcRole.BROKER || r.role() == NpcRole.SHOPKEEPER
+                || r.role() == NpcRole.PRIEST;
         if (desk && isOutlaw(p.getUniqueId())) {
             p.sendMessage("§c" + r.name() + " refuses to serve an outlaw. (Infamy " + infamyOf(p.getUniqueId()) + ")");
             return;
@@ -752,6 +834,20 @@ public final class NpcManager implements Listener {
             case SHOPKEEPER -> {
                 p.sendMessage("§e" + r.name() + " §7the Shopkeeper opens the market for you.");
                 Bukkit.dispatchCommand(p, "market");
+            }
+            case PRIEST -> {
+                if (faith.available()) {
+                    p.sendMessage("§e" + r.name() + " §7the Priest opens the faith panel for you.");
+                    Bukkit.dispatchCommand(p, "faith");
+                } else {
+                    p.sendMessage("§e" + r.name() + " §7the Priest tends the altar. (ArgutusFaith is not installed - the desk keeps the rites.)");
+                }
+            }
+            case HEALER -> {
+                int sick = 0;
+                for (NpcRecord o : records.values()) if (o.sick() && o.state() != NpcState.DEAD && o.state() != NpcState.QUIT) sick++;
+                p.sendMessage("§e" + r.name() + " §7the Healer reports: " + sick + " sick in the area. "
+                        + "Health and plague are managed in /npc (Health & Plague).");
             }
             default -> p.sendMessage("§e" + r.name() + " §7(" + r.race() + ", " + r.trait() + ", level " + r.level()
                     + ") — " + r.kind().name().toLowerCase() + ", purse " + (long) r.purseBalance()
@@ -1073,13 +1169,47 @@ public final class NpcManager implements Listener {
     /** Test/admin entry point (also used by /npc admin daily). */
     public void runDaily(String today) {
         plugin.getLogger().info("ArgutusNpcs daily processing for " + today);
+        town.dayIndex++;
+        int arrivals = arrivalsToday;
+        arrivalsToday = 0;
         dailyStandingMaintenance();
         processMigrationArrivals();
-        Map<UUID, int[]> factionQualifying = new HashMap<>(); // factionId -> [qualifying citizens]
+        Map<UUID, double[]> factionQualifying = new HashMap<>(); // factionId -> [weighted qualifying citizens]
         // 1) Wages, food, spending per NPC.
         for (NpcRecord r : new ArrayList<>(records.values())) {
             if (r.state() == NpcState.DEAD || r.state() == NpcState.QUIT || r.state() == NpcState.DISABLED) continue;
             var mods = modifiersFor(r);
+            // v1.1 aging: everyone ages a day; past life expectancy the reaper rolls daily.
+            r.setAgeDays(r.ageDays() + 1);
+            if (r.ageDays() > GenerationMath.lifeExpectancyDays(
+                    plugin.getConfig().getDouble("generations.life-expectancy-days", 90), r.health())
+                    && random.nextDouble() < 0.25) {
+                dieNaturally(r, "died of old age at " + r.ageDays() + " days");
+                continue;
+            }
+            // Prisoners draw no wages and strike nothing; the prisoner pass owns them.
+            if (r.state() == NpcState.PRISONER) continue;
+            // Children: fed from the stores at a fraction, no wage, no admin fee, no strikes.
+            if (isChild(r)) {
+                drawFood(r, mods);
+                if (r.ownerType() == OwnerType.FACTION && !r.bedRef().isBlank()) {
+                    factionQualifying.computeIfAbsent(UUID.fromString(r.ownerId()), k -> new double[1])[0]
+                            += plugin.getConfig().getDouble("generations.child-tier-weight", 0.5);
+                }
+                continue;
+            }
+            // Elders retire: pension transfer instead of a wage; no strike track.
+            if (isElder(r)) {
+                if (r.role() != NpcRole.RESIDENT) setRoleInternal(r, NpcRole.RESIDENT);
+                double pension = GenerationMath.pensionAmount(mods.dailyWage(),
+                        plugin.getConfig().getDouble("generations.pension-fraction-of-wage", 0.4));
+                if (ownerWithdraw(r, pension)) r.setPurseBalance(r.purseBalance() + pension);
+                drawFood(r, mods);
+                if (r.ownerType() == OwnerType.FACTION && !r.bedRef().isBlank()) {
+                    factionQualifying.computeIfAbsent(UUID.fromString(r.ownerId()), k -> new double[1])[0] += 1.0;
+                }
+                continue;
+            }
             double wage = Math.round(mods.dailyWage() * 100.0) / 100.0;
             boolean paid = ownerWithdraw(r, wage);
             boolean fed = drawFood(r, mods);
@@ -1097,7 +1227,7 @@ public final class NpcManager implements Listener {
                 r.setPurseBalance(Math.max(0, r.purseBalance() - spend));
                 ownerDeposit(r.ownerType(), r.ownerId(), split.services());
                 if (r.ownerType() == OwnerType.FACTION && !r.bedRef().isBlank()) {
-                    factionQualifying.computeIfAbsent(UUID.fromString(r.ownerId()), k -> new int[1])[0]++;
+                    factionQualifying.computeIfAbsent(UUID.fromString(r.ownerId()), k -> new double[1])[0] += 1.0;
                 }
             } else {
                 int unpaid = r.unpaidDays() + 1;
@@ -1152,7 +1282,7 @@ public final class NpcManager implements Listener {
             for (UUID fid : factionIds) {
                 var f = factions.byId(fid);
                 if (f == null) continue;
-                int qualifying = factionQualifying.getOrDefault(fid, new int[1])[0];
+                int qualifying = (int) Math.floor(factionQualifying.getOrDefault(fid, new double[1])[0]);
                 PopulationTiers.Tier tier = PopulationTiers.tierFor(qualifying,
                         plugin.getConfig().getInt("population.hamlet-at", 5),
                         plugin.getConfig().getInt("population.town-at", 10),
@@ -1170,6 +1300,16 @@ public final class NpcManager implements Listener {
         }
         runNpcCompanyDirectors();
         build.dailyRoads();
+        build.dailyRoutes();
+        // v1.1 passes (SPEC §28): families, health & plague, prisoners, crime,
+        // requests & shadow board, festivals, caravans.
+        generationsPass();
+        healthAndPlaguePass(arrivals);
+        prisonerDaily();
+        crimeDaily();
+        requestsDaily();
+        festivalsDaily(today);
+        caravansDaily();
         save();
     }
 
@@ -1177,6 +1317,7 @@ public final class NpcManager implements Listener {
         double units = (r.kind() == NpcKind.WORKER
                 ? plugin.getConfig().getDouble("workers.food-units-per-day", 2)
                 : plugin.getConfig().getDouble("citizens.food-units-per-day", 2)) * mods.foodMult();
+        if (isChild(r)) units *= plugin.getConfig().getDouble("generations.child-food-fraction", 0.5);
         int items = (int) Math.ceil(units);
         Map<String, String> store = town.storeFor(ownerKeyOf(r));
         Inventory inv = BuildEngine.chestInventoryAt(store.getOrDefault("food", ""));
@@ -1419,6 +1560,7 @@ public final class NpcManager implements Listener {
             town.migrations.remove(e.getKey());
             if (r == null || r.state() == NpcState.DEAD || r.state() == NpcState.QUIT) continue;
             r.setState(NpcState.ACTIVE);
+            arrivalsToday++;
             spawn(r);
             var dest = factions.byId(UUID.fromString(String.valueOf(e.getValue().get("dest-faction"))));
             NpcEvents.citizenJoined(plugin, r.name(), "-", r.name() + " arrived in " + (dest == null ? "their new home" : dest.name()) + " (migrant).");
@@ -1449,11 +1591,18 @@ public final class NpcManager implements Listener {
 
     /** Recalculate and cache a faction's population tier from housed+fed+paid citizens (approximation outside the daily run: housed+paid). */
     public void recalcTier(FactionsHook.FactionInfo f) {
-        int q = 0;
+        double qw = 0;
         for (NpcRecord r : records.values()) {
             if (r.ownerType() == OwnerType.FACTION && r.ownerId().equals(f.id().toString())
-                    && r.kind() == NpcKind.CITIZEN && !r.bedRef().isBlank() && r.state() == NpcState.ACTIVE) q++;
+                    && r.kind() == NpcKind.CITIZEN && !r.bedRef().isBlank() && r.state() == NpcState.ACTIVE) {
+                qw += GenerationMath.populationTierWeight(
+                        GenerationMath.stageFor(r.ageDays(),
+                                plugin.getConfig().getInt("generations.child-days", 6),
+                                plugin.getConfig().getInt("generations.elder-days", 60)),
+                        plugin.getConfig().getDouble("generations.child-tier-weight", 0.5));
+            }
         }
+        int q = (int) Math.floor(qw);
         factionTiers.put(f.id(), PopulationTiers.tierFor(q,
                 plugin.getConfig().getInt("population.hamlet-at", 5),
                 plugin.getConfig().getInt("population.town-at", 10),
@@ -1744,4 +1893,1228 @@ public final class NpcManager implements Listener {
             }
         }
     }
+
+    // ============================================================ v1.1 (SPEC §28)
+
+    // ------------------------------------------------------------ seasons
+
+    public boolean seasonsEnabled() {
+        return plugin.getConfig().getBoolean("seasons.enabled", false);
+    }
+
+    public SeasonMath.Season currentSeason() {
+        return SeasonMath.seasonForDay(town.dayIndex,
+                plugin.getConfig().getInt("seasons.days-per-season", 7));
+    }
+
+    // ------------------------------------------------------------ education + shocks (Tyler 2026-11-27)
+
+    /** Children in a town with a SCHOOL (or TEMPLE school) and a TEACHER accrue education. */
+    private void schoolingDaily() {
+        Set<String> schoolTowns = new HashSet<>(), templeTowns = new HashSet<>();
+        for (var entry : townProjectsByOwner()) {
+            // completed project types per owner key are tracked via build.completedCount by faction id; approximate per owner below
+        }
+        Map<String, Boolean> teacherByOwner = new HashMap<>();
+        for (NpcRecord r : records.values())
+            if (r.role() == NpcRole.TEACHER && r.state() == NpcState.ACTIVE)
+                teacherByOwner.put(r.ownerType() + ":" + r.ownerId(), true);
+        for (NpcRecord r : records.values()) {
+            if (r.ownerType() != OwnerType.FACTION) continue;
+            var fac = factions.byId(UUID.fromString(r.ownerId()));
+            if (fac == null) continue;
+            boolean teacher = teacherByOwner.getOrDefault("FACTION:" + r.ownerId(), false);
+            if (!teacher) continue;
+            boolean school = build.completedCount(fac.id(), "SCHOOL") > 0;
+            boolean temple = build.completedCount(fac.id(), "TEMPLE") > 0 || build.completedCount(fac.id(), "SHRINE") > 0;
+            double gain = EducationMath.dailyGain(school, temple, true,
+                    plugin.getConfig().getDouble("education.daily-gain", EducationMath.DEFAULT_DAILY_GAIN));
+            if (gain <= 0) continue;
+            if (GenerationMath.stageFor(r.ageDays(), plugin.getConfig().getInt("generations.child-days", 6),
+                    plugin.getConfig().getInt("generations.elder-days", 60)) == GenerationMath.LifeStage.CHILD) {
+                r.setEducation(Math.min(100, r.education() + gain));
+            }
+        }
+    }
+
+    private List<Map.Entry<String, List<Map<String, Object>>>> townProjectsByOwner() { return List.of(); }
+
+    /** Shocks: rare state-level events per faction town (never world griefing, never player damage). */
+    private void shocksDaily() {
+        double chance = plugin.getConfig().getDouble("shocks.daily-chance", 0.02);
+        if (chance <= 0) return;
+        int deathCap = plugin.getConfig().getInt("shocks.max-citizen-deaths", 1);
+        Set<String> seen = new HashSet<>();
+        for (NpcRecord anchor : new ArrayList<>(records.values())) {
+            if (anchor.ownerType() != OwnerType.FACTION) continue;
+            String key = factionKey(UUID.fromString(anchor.ownerId()));
+            if (!seen.add(key)) continue;
+            var fac = factions.byId(UUID.fromString(anchor.ownerId()));
+            if (fac == null) continue;
+            ShockMath.Shock shock = ShockMath.roll(random, chance);
+            if (shock == ShockMath.Shock.NONE) continue;
+            String townName = fac.name();
+            switch (shock) {
+                case MINE_COLLAPSE -> {
+                    int hurt = 0;
+                    for (NpcRecord r : records.values())
+                        if (key.equals(ownerKeyOf(r)) && (r.role() == NpcRole.MINER || r.role() == NpcRole.DIGGER) && hurt < 2) {
+                            r.setHealth(Math.max(5, r.health() - 25)); hurt++;
+                        }
+                    postEvent("SHOCK", "Mine collapse in " + townName + " — miners injured. Reserves and care decide how bad this gets.");
+                }
+                case WAREHOUSE_FIRE -> postEvent("SHOCK", "Warehouse fire in " + townName + " — stock lost; builders assess the damage.");
+                case HARVEST_BLIGHT -> {
+                    var st = town.plague.computeIfAbsent(key, k -> new LinkedHashMap<>());
+                    st.put("shockFoodDebt", ((Number) st.getOrDefault("shockFoodDebt", 0)).intValue()
+                            + ShockMath.foodLoss(40, 0.25));
+                    postEvent("SHOCK", "Harvest blight strikes " + townName + " — food stocks suffer. Relief purchases soften it.");
+                }
+                case FLOOD -> {
+                    for (var route : town.routes) if (key.equals(String.valueOf(route.get("owner")))) {
+                        route.put("condition", Math.max(10, ((Number) route.getOrDefault("condition", 100)).intValue() - ShockMath.floodRouteDamage()));
+                        break;
+                    }
+                    postEvent("SHOCK", "Flood damage on a route out of " + townName + " — repair crews wanted.");
+                }
+                case CARAVAN_WRECK -> {
+                    var it = town.caravans.iterator();
+                    if (it.hasNext()) { it.next(); it.remove(); postEvent("SHOCK", "A caravan out of " + townName + " was wrecked — goods lost."); }
+                }
+                case WELL_CONTAMINATION -> {
+                    for (NpcRecord r : records.values())
+                        if (key.equals(ownerKeyOf(r))) r.setHealth(Math.max(5, r.health() + ShockMath.wellHealthHit()));
+                    postEvent("SHOCK", "Well contamination in " + townName + " — citizens sicken. Healers and clean water, quickly.");
+                }
+                default -> { }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ player-designated buildings (Tyler 2026-11-27)
+
+    /** Set a functional point (cells/guard/classroom/altar/dock/...) at the player's feet for designation checks. */
+    public void setPoint(Player actor, String name) {
+        var f = factions.factionOf(actor.getUniqueId());
+        String key = f != null ? factionKey(f.id()) : playerKey(actor.getUniqueId());
+        var store = town.storeFor(key);
+        store.put("point:" + name.toLowerCase(), BuildEngine.locRef(actor.getLocation()));
+        save();
+    }
+
+    /**
+     * Designate the player's own hand-built structure as a building type.
+     * Validation is functional only (BuildingValidator); on a pass the
+     * building enters service exactly like a catalog building (a COMPLETE
+     * project record with designated=true + builder credit on the plaque).
+     */
+    public String designateBuilding(Player actor, String type) {
+        type = type.toUpperCase();
+        var f = factions.factionOf(actor.getUniqueId());
+        if (f == null) return "Designation is for faction buildings.";
+        // FactionsHook exposes the leader only (officer list is a named API gap,
+        // same class as the Companies tier gap in 1.0.0) — designation is leader-gated for now.
+        if (!BuildingValidator.mayDesignate(f.leader().equals(actor.getUniqueId()), false, false))
+            return "Faction leader rights required to designate (members: ask your leader).";
+        var owner = factions.claimOwnerAt(actor.getLocation());
+        boolean inOwn = owner != null && owner.id().equals(f.id());
+        int[] fp = com.argutus.npcs.logic.Templates.footprint(type);
+        int area = fp[0] * fp[1];
+        String key = factionKey(f.id());
+        var store = town.storeFor(key);
+        java.util.Set<String> points = new java.util.HashSet<>();
+        Map<String, Integer> counts = new java.util.HashMap<>();
+        var world = actor.getWorld();
+        var origin = actor.getLocation();
+        // Scan the footprint box: functional points inside + capacity blocks.
+        for (var e : store.entrySet()) {
+            if (!e.getKey().startsWith("point:")) continue;
+            var loc = BuildEngine.parseLoc(e.getValue());
+            if (loc != null && loc.getWorld() == world
+                    && Math.abs(loc.getBlockX() - origin.getBlockX()) <= fp[0]
+                    && Math.abs(loc.getBlockZ() - origin.getBlockZ()) <= fp[1]
+                    && Math.abs(loc.getBlockY() - origin.getBlockY()) <= 12)
+                points.add(e.getKey().substring("point:".length()));
+        }
+        int beds = 0, bars = 0, desks = 0;
+        for (int dx = -fp[0] / 2; dx <= fp[0] / 2; dx++)
+            for (int dz = -fp[1] / 2; dz <= fp[1] / 2; dz++)
+                for (int dy = -2; dy <= fp[2] + 4; dy++) {
+                    var b = world.getBlockAt(origin.getBlockX() + dx, origin.getBlockY() + dy, origin.getBlockZ() + dz);
+                    String bn = b.getType().name();
+                    if (bn.endsWith("_BED")) beds++;
+                    else if (bn.equals("IRON_BARS")) bars++;
+                    else if (bn.equals("LECTERN")) desks++;
+                }
+        counts.put("beds", beds);
+        counts.put("cells", bars / 6);
+        counts.put("desks", desks);
+        counts.put("seats", desks);
+        var check = BuildingValidator.validate(type, area, points, inOwn);
+        if (!check.pass()) return "Checklist not green: " + String.join("; ", check.failures());
+        int capacity = BuildingValidator.capacityFrom(type, counts);
+        Map<String, Object> proj = new LinkedHashMap<>();
+        proj.put("faction-id", f.id().toString());
+        proj.put("template", type);
+        proj.put("state", "COMPLETE");
+        proj.put("designated", true);
+        proj.put("builder", actor.getName());
+        proj.put("capacity", capacity);
+        if (type.equals("PRISON") || type.equals("JAIL"))
+            proj.put("security", BuildingValidator.prisonSecurity(0.7, counts.get("cells") > 1, points.contains("guard")));
+        proj.put("origin", BuildEngine.locRef(origin));
+        town.projects.add(proj);
+        save();
+        postEvent("DESIGNATED", actor.getName() + " designated a " + type + " in " + f.name()
+                + " (capacity " + capacity + ") — built by " + actor.getName() + ".");
+        return null;
+    }
+
+    // ------------------------------------------------------------ per-faction NPC toggle (Tyler 2026-11-27)
+
+    public boolean npcsEnabled(String key) {
+        var flag = town.npcFlags.get(key);
+        if (flag == null) return plugin.getConfig().getBoolean("npcs.default-enabled", true);
+        return !Boolean.FALSE.equals(flag.get("enabled"));
+    }
+
+    public String toggleStateLine(String key) {
+        var flag = town.npcFlags.get(key);
+        if (npcsEnabled(key)) return "NPCs: ON";
+        int departed = flag == null ? 0 : ((Number) flag.getOrDefault("departed", 0)).intValue();
+        return "NPCs: OFF \u2014 citizens departed (" + departed + "), tiers frozen";
+    }
+
+    public String toggleNpcs(Player actor) {
+        var f = factions.factionOf(actor.getUniqueId());
+        if (f == null) return "NPC toggles are per-faction.";
+        if (!f.leader().equals(actor.getUniqueId())) return "Only the faction leader may toggle NPCs.";
+        String key = factionKey(f.id());
+        var flag = town.npcFlags.computeIfAbsent(key, k -> { Map<String, Object> m = new LinkedHashMap<>(); m.put("faction", k); return m; });
+        long last = ((Number) flag.getOrDefault("lastToggleDay", -1)).longValue();
+        int cooldown = plugin.getConfig().getInt("npcs.toggle-cooldown-days", 3);
+        if (!ToggleMath.canToggle(last, town.dayIndex, cooldown))
+            return "Toggle cooldown: " + cooldown + " days between changes (anti-flap).";
+        boolean now = !npcsEnabled(key);
+        flag.put("enabled", now);
+        flag.put("lastToggleDay", town.dayIndex);
+        if (!now) {
+            flag.put("windDownUntil", town.dayIndex + Math.max(1, plugin.getConfig().getInt("npcs.winddown-days", 3)));
+            flag.putIfAbsent("departed", 0);
+            postEvent("NPC_TOGGLE", f.name() + " turned NPCs OFF \u2014 citizens emigrate over the coming days; wages paid out, debts stay on the ledger, Dread is NOT forgiven.");
+        } else {
+            postEvent("NPC_TOGGLE", f.name() + " turned NPCs ON \u2014 hiring and migration eligibility resume.");
+        }
+        save();
+        return null;
+    }
+
+    private void windDownPass() {
+        for (var entry : new ArrayList<>(town.npcFlags.entrySet())) {
+            String key = entry.getKey();
+            if (npcsEnabled(key)) continue;
+            var flag = entry.getValue();
+            long until = ((Number) flag.getOrDefault("windDownUntil", 0)).longValue();
+            int daysLeft = (int) Math.max(0, until - town.dayIndex);
+            List<NpcRecord> mine = new ArrayList<>();
+            for (NpcRecord r : records.values())
+                if (r.ownerType() == OwnerType.FACTION && key.equals(ownerKeyOf(r)) && r.state() != NpcState.PRISONER) mine.add(r);
+            if (mine.isEmpty()) continue;
+            int batch = ToggleMath.windDownBatch(mine.size(), daysLeft);
+            var fac = factions.byId(java.util.UUID.fromString(key.substring("faction:".length())));
+            for (int i = 0; i < Math.min(batch, mine.size()); i++) {
+                NpcRecord r = mine.get(i);
+                despawn(r);
+                records.remove(r.id());
+                flag.put("departed", ((Number) flag.getOrDefault("departed", 0)).intValue() + 1);
+                postEvent("MIGRATION", r.name() + " emigrated from " + (fac == null ? "their faction" : fac.name()) + " (NPCs off; purse, household and faith intact).");
+            }
+        }
+    }
+
+    public String seasonLine() {
+        if (!seasonsEnabled()) return "Seasons: not yet enabled (seasons.enabled: false in config).";
+        return "Season: " + currentSeason() + " (day " + town.dayIndex + ")"
+                + (festivalToday.isBlank() ? "" : " · Today: " + festivalToday);
+    }
+
+    public String festivalToday() { return festivalToday; }
+
+    /** Days of food in the faction food chest vs days until winter (payroll warning; null = no warning). */
+    public String foodWarning(FactionsHook.FactionInfo f) {
+        if (!seasonsEnabled() || f == null) return null;
+        Inventory inv = BuildEngine.chestInventoryAt(town.storeFor(factionKey(f.id())).getOrDefault("food", ""));
+        if (inv == null) return null;
+        int food = 0;
+        for (ItemStack it : inv.getContents()) if (it != null && it.getType().isEdible()) food += it.getAmount();
+        long mouths = records.values().stream().filter(r -> r.ownerType() == OwnerType.FACTION
+                && r.ownerId().equals(f.id().toString()) && r.state() != NpcState.DEAD && r.state() != NpcState.QUIT).count();
+        int daysOfFood = (int) (food / Math.max(1.0, mouths * 2.0));
+        int dps = plugin.getConfig().getInt("seasons.days-per-season", 7);
+        long cycle = 4L * dps;
+        long pos = Math.floorMod(town.dayIndex, cycle);
+        int daysUntilWinter = pos >= 3L * dps ? 0 : (int) (3L * dps - pos);
+        if (SeasonMath.foodRunsOutBeforeWinter(daysOfFood, daysUntilWinter)) {
+            return "AUTUMN WARNING: " + daysOfFood + " days of food vs winter in " + daysUntilWinter
+                    + " days - shortfall " + SeasonMath.foodShortfallDays(daysOfFood, daysUntilWinter) + " days.";
+        }
+        if (SeasonMath.foodCritical(daysOfFood, 3)) return "Food critical: " + daysOfFood + " days left.";
+        return null;
+    }
+
+    // ------------------------------------------------------------ natural death
+
+    /** Age/plague death: the normal pipeline (waterfall + memorial), no killer, no atrocity. */
+    public void dieNaturally(NpcRecord r, String cause) {
+        town.prisoners.remove(r.id().toString());
+        despawn(r);
+        r.setState(NpcState.DEAD);
+        runDeathWaterfall(r, false);
+        NpcEvents.died(plugin, r.name(), r.name() + " " + cause + ". Estate settled by the death waterfall (see /npc memorials).");
+        save();
+    }
+
+    // ------------------------------------------------------------ prisoners: capture
+
+    /** War capture (SPEC §28.4): a defeating blow in declared war may take the victim alive. */
+    @EventHandler
+    public void onLethalDamage(org.bukkit.event.entity.EntityDamageByEntityEvent e) {
+        if (!(e.getEntity() instanceof Villager v)) return;
+        UUID rid = entityToRecord.get(v.getUniqueId());
+        if (rid == null) return;
+        NpcRecord r = records.get(rid);
+        if (r == null || r.state() == NpcState.PRISONER || r.state() == NpcState.DEAD
+                || r.state() == NpcState.QUIT || r.state() == NpcState.DISABLED) return;
+        if (v.getHealth() - e.getFinalDamage() > 0) return; // not a defeating blow
+        Player attacker = null;
+        if (e.getDamager() instanceof Player p) attacker = p;
+        else if (e.getDamager() instanceof org.bukkit.entity.Projectile proj
+                && proj.getShooter() instanceof Player p) attacker = p;
+        if (attacker == null) return;
+        var victimFaction = factionContext(r);
+        var attackerFaction = factions.available() ? factions.factionOf(attacker.getUniqueId()) : null;
+        boolean atWar = victimFaction != null && attackerFaction != null
+                && factions.atWarBetween(victimFaction.id(), attackerFaction.id());
+        if (!atWar) return;
+        String holderKey = attackerFaction != null ? factionKey(attackerFaction.id()) : playerKey(attacker.getUniqueId());
+        String policy = town.warPolicy.getOrDefault(holderKey,
+                plugin.getConfig().getString("prisoners.default-policy", "capture"));
+        if (!"capture".equalsIgnoreCase(policy)) return;
+        double chance = r.role() == NpcRole.GUARD
+                ? plugin.getConfig().getDouble("prisoners.capture-chance-guard", 0.5)
+                : plugin.getConfig().getDouble("prisoners.capture-chance-civilian", 0.7);
+        if (!CaptureMath.captureRoll(true, true, chance, random.nextDouble())) return;
+        e.setCancelled(true);
+        v.setHealth(Math.max(1.0, v.getMaxHealth() * 0.25));
+        capturePrisoner(r, attacker, attackerFaction);
+    }
+
+    public void capturePrisoner(NpcRecord r, Player captor, FactionsHook.FactionInfo captorFaction) {
+        OwnerType holderType = captorFaction != null ? OwnerType.FACTION : OwnerType.PLAYER;
+        String holderId = captorFaction != null ? captorFaction.id().toString() : captor.getUniqueId().toString();
+        String holderKey = captorFaction != null ? factionKey(captorFaction.id()) : playerKey(captor.getUniqueId());
+        Location prison = BuildEngine.parseLoc(town.storeFor(holderKey).getOrDefault("prison", ""));
+        if (prison == null) prison = captor.getLocation();
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("npc", r.id().toString());
+        entry.put("holderType", holderType.name());
+        entry.put("holderId", holderId);
+        entry.put("originType", r.ownerType().name());
+        entry.put("originId", r.ownerId());
+        entry.put("originAnchor", r.anchorRef());
+        entry.put("since", town.dayIndex);
+        entry.put("work", false);
+        entry.put("thrall", false);
+        entry.put("laborCredit", 0.0);
+        entry.put("jailDays", 0);
+        entry.put("domestic", false);
+        entry.put("swapWith", "");
+        entry.put("swapBy", "");
+        town.prisoners.put(r.id().toString(), entry);
+        r.setState(NpcState.PRISONER);
+        r.setAnchorRef(BuildEngine.locRef(prison));
+        despawn(r);
+        spawn(r);
+        NpcEvents.emit(plugin, "captured", r.name(), captor.getName(),
+                r.name() + " was CAPTURED by " + captor.getName()
+                        + (captorFaction != null ? " (" + captorFaction.name() + ")" : "")
+                        + " in the war - held for ransom (see /npc prisoners).");
+        save();
+    }
+
+    // ------------------------------------------------------------ generations pass
+
+    private void generationsPass() {
+        if (!plugin.getConfig().getBoolean("generations.enabled", true)) return;
+        int childDays = plugin.getConfig().getInt("generations.child-days", 6);
+        int elderDays = plugin.getConfig().getInt("generations.elder-days", 60);
+        // Pairing: unpaired housed adults of the same owner pair up (one partner each).
+        Map<String, List<NpcRecord>> adults = new HashMap<>();
+        for (NpcRecord r : records.values()) {
+            if (r.kind() != NpcKind.CITIZEN || r.state() != NpcState.ACTIVE || r.bedRef().isBlank()) continue;
+            if (GenerationMath.stageFor(r.ageDays(), childDays, elderDays) != GenerationMath.LifeStage.ADULT) continue;
+            adults.computeIfAbsent(ownerKeyOf(r), k -> new ArrayList<>()).add(r);
+        }
+        for (List<NpcRecord> group : adults.values()) {
+            List<NpcRecord> free = new ArrayList<>();
+            for (NpcRecord r : group) if (r.partnerId().isBlank()) free.add(r);
+            for (int i = 0; i + 1 < free.size(); i += 2) {
+                free.get(i).setPartnerId(free.get(i + 1).id().toString());
+                free.get(i + 1).setPartnerId(free.get(i).id().toString());
+            }
+        }
+        // Births: each pair rolls once (counted from the lexicographically smaller id).
+        for (NpcRecord a : new ArrayList<>(records.values())) {
+            if (a.partnerId().isBlank() || a.state() != NpcState.ACTIVE) continue;
+            NpcRecord b = records.get(UUID.fromString(a.partnerId()));
+            if (b == null || b.state() != NpcState.ACTIVE) continue;
+            if (a.id().toString().compareTo(b.id().toString()) > 0) continue;
+            boolean housed = !a.bedRef().isBlank() && !b.bedRef().isBlank();
+            boolean fed = a.unpaidDays() == 0 && b.unpaidDays() == 0 && !a.sick() && !b.sick();
+            boolean stable = dreadStacks(ownerKeyOf(a)) < plugin.getConfig().getInt("dread.threshold", 3);
+            if (!GenerationMath.birthChance(housed, fed, stable, true,
+                    plugin.getConfig().getDouble("generations.birth-chance-per-day", 0.08), random.nextDouble())) continue;
+            long seed = random.nextLong();
+            String race = random.nextBoolean() ? a.race() : b.race();
+            NpcRecord child = new NpcRecord(UUID.randomUUID(), NpcKind.CITIZEN, NpcRole.RESIDENT,
+                    a.ownerType(), a.ownerId(), Names.pickName(race, seed));
+            child.setRace(race);
+            child.setTrait(GenerationMath.inheritTrait(Traits.byName(a.trait()), Traits.byName(b.trait()), random.nextDouble()).name());
+            child.setFaith(GenerationMath.inheritFaith(faithOfRecord(a), faithOfRecord(b), random.nextDouble()));
+            child.setIdeology(GenerationMath.inheritFaith(a.ideology(), b.ideology(), random.nextDouble()));
+            child.setAgeDays(0);
+            child.setCreatedDay(town.dayIndex);
+            child.setHealth(Math.max(10, (a.health() + b.health()) / 2.0));
+            child.setParentA(a.id().toString());
+            child.setParentB(b.id().toString());
+            child.setAnchorRef(a.anchorRef());
+            child.setBedRef(a.bedRef());
+            child.setChestRef(a.chestRef());
+            child.setZoneRef(a.zoneRef());
+            child.setWage(plugin.getConfig().getDouble("citizens.daily-wage", 10));
+            records.put(child.id(), child);
+            spawn(child);
+            town.events.add(System.currentTimeMillis() + "|born|" + child.name() + "|-|"
+                    + child.name() + " was born to " + a.name() + " and " + b.name() + ".");
+            plugin.getLogger().info("Birth: " + child.name() + " (" + race + ") to " + a.name() + " & " + b.name());
+        }
+    }
+
+    public String faithOfRecord(NpcRecord r) {
+        return faith.available() ? faith.faithOfNpc(r.id(), r.faith()) : r.faith();
+    }
+
+    // ------------------------------------------------------------ health & plague pass
+
+    private Map<String, List<NpcRecord>> livingByOwner() {
+        Map<String, List<NpcRecord>> byOwner = new HashMap<>();
+        for (NpcRecord r : records.values()) {
+            if (r.state() == NpcState.DEAD || r.state() == NpcState.QUIT || r.state() == NpcState.DISABLED) continue;
+            byOwner.computeIfAbsent(ownerKeyOf(r), k -> new ArrayList<>()).add(r);
+        }
+        return byOwner;
+    }
+
+    private void healthAndPlaguePass(int arrivals) {
+        Map<String, List<NpcRecord>> byOwner = livingByOwner();
+        // Health drift for everyone not imprisoned.
+        for (var e : byOwner.entrySet()) {
+            List<NpcRecord> group = e.getValue();
+            double crowding = Math.min(1.0, group.size() / 20.0);
+            for (NpcRecord r : group) {
+                if (r.state() == NpcState.PRISONER) continue;
+                var f = factionContext(r);
+                String gov = f == null ? null : f.governmentId();
+                double baseline;
+                if (gov == null) baseline = 65;
+                else if ("oligarchy".equalsIgnoreCase(gov)) baseline = HealthMath.effectiveBaseline(gov, r.purseBalance(), 500);
+                else baseline = HealthMath.baselineFor(gov, r.role() == NpcRole.GUARD,
+                        f != null && "scholarly".equalsIgnoreCase(f.doctrineId()));
+                double danger = switch (r.role()) {
+                    case MINER, DIGGER -> 0.8;
+                    case GUARD -> 0.7;
+                    case FARMER, WOODCUTTER -> 0.3;
+                    default -> 0.15;
+                };
+                r.setHealth(HealthMath.drift(r.health(), baseline, 0.5, crowding, danger,
+                        Math.min(1.0, r.ageDays() / 90.0), 1));
+            }
+        }
+        // Plague per town (owner group of 3+).
+        for (var e : byOwner.entrySet()) {
+            String key = e.getKey();
+            List<NpcRecord> group = e.getValue().stream().filter(r -> r.state() != NpcState.PRISONER).toList();
+            if (group.size() < 3) continue;
+            var f = factionContext(group.get(0));
+            String gov = f == null ? null : f.governmentId();
+            double quality = gov == null ? 0.4 : HealthMath.healthcareQuality(gov);
+            double propensity = gov == null ? 1.0 : HealthMath.plaguePropensity(gov);
+            double crowding = Math.min(1.0, group.size() / 20.0);
+            Map<String, Object> st = town.plague.computeIfAbsent(key, k -> {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("faction", k);
+                m.put("active", false); m.put("quarantine", false); m.put("care", false); m.put("cleanDays", 0);
+                return m;
+            });
+            boolean active = Boolean.TRUE.equals(st.get("active"));
+            if (!active) {
+                if (PlagueMath.seedChance(plugin.getConfig().getDouble("plague.base-seed-chance", 0.01),
+                        arrivals, crowding, propensity, random.nextDouble())) {
+                    NpcRecord zero = group.get(random.nextInt(group.size()));
+                    zero.setSick(true);
+                    zero.setHealth(Math.max(5, zero.health() - 20));
+                    st.put("active", true);
+                    st.put("cleanDays", 0);
+                    String where = f == null ? "a household" : f.name();
+                    NpcEvents.emit(plugin, "plague", zero.name(), "-",
+                            "PLAGUE outbreak in " + where + " - " + zero.name() + " has fallen sick. "
+                                    + "Responses in /npc (Health & Plague): quarantine, care priority, healers.");
+                    plugin.getLogger().warning("Plague outbreak seeded in " + where + " (patient zero " + zero.name() + ")");
+                }
+                continue;
+            }
+            // Active outbreak: outcomes, then spread.
+            List<NpcRecord> sick = group.stream().filter(NpcRecord::sick).toList();
+            boolean careOn = Boolean.TRUE.equals(st.get("care"));
+            boolean carePaid = false;
+            if (careOn && !sick.isEmpty()) {
+                double cost = PlagueMath.careCostPerDay(sick.size(),
+                        plugin.getConfig().getDouble("plague.care-cost-per-sick-per-day", 3));
+                carePaid = ownerWithdraw(group.get(0).ownerType(), group.get(0).ownerId(), cost);
+            }
+            long healers = group.stream().filter(r -> r.role() == NpcRole.HEALER).count();
+            long priests = group.stream().filter(r -> r.role() == NpcRole.PRIEST).count();
+            double healerCov = carePaid ? 1.0 : Math.min(1.0, healers / (double) Math.max(1, sick.size()));
+            double priestCov = Math.min(1.0, priests / (double) Math.max(1, sick.size()));
+            var outcome = PlagueMath.dailyOutcome(quality, healerCov, priestCov);
+            for (NpcRecord r : new ArrayList<>(sick)) {
+                double roll = random.nextDouble();
+                if (roll < outcome.mortalityPerDay()) {
+                    r.setSick(false);
+                    dieNaturally(r, "died of plague");
+                } else if (roll < outcome.mortalityPerDay() + outcome.recoveryPerDay()) {
+                    r.setSick(false);
+                    r.setHealth(Math.min(100, r.health() + 10));
+                }
+            }
+            int stillSick = (int) group.stream().filter(NpcRecord::sick).count();
+            if (stillSick > 0) {
+                double effCrowding = crowding * (Boolean.TRUE.equals(st.get("quarantine"))
+                        ? PlagueMath.quarantineSpreadMultiplier() : 1.0);
+                int fresh = PlagueMath.spreadDaily(stillSick, group.size(), effCrowding, quality);
+                List<NpcRecord> healthy = new ArrayList<>(group.stream().filter(r -> !r.sick()).toList());
+                for (int i = 0; i < fresh && !healthy.isEmpty(); i++) {
+                    NpcRecord v = healthy.remove(random.nextInt(healthy.size()));
+                    v.setSick(true);
+                    v.setHealth(Math.max(5, v.health() - 15));
+                }
+                st.put("cleanDays", 0);
+            } else {
+                int clean = ((Number) st.getOrDefault("cleanDays", 0)).intValue() + 1;
+                st.put("cleanDays", clean);
+                if (clean >= 2) {
+                    st.put("active", false);
+                    st.put("cleanDays", 0);
+                    String where = f == null ? "a household" : f.name();
+                    NpcEvents.emit(plugin, "plague", "-", "-",
+                            "The plague in " + where + " has burned out. The town breathes again.");
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ prisoners: daily + actions
+
+    private String holderKeyOf(Map<String, Object> entry) {
+        String type = String.valueOf(entry.get("holderType"));
+        String id = String.valueOf(entry.get("holderId"));
+        return switch (type) {
+            case "FACTION" -> factionKey(UUID.fromString(id));
+            case "COMPANY" -> companyKey(UUID.fromString(id));
+            default -> playerKey(UUID.fromString(id));
+        };
+    }
+
+    public double ransomPrice(NpcRecord r, Map<String, Object> entry) {
+        double base = CaptureMath.ransomFor(r.role().name(), Math.max(1, r.level()),
+                plugin.getConfig().getDouble("prisoners.ransom-base", 150),
+                plugin.getConfig().getDouble("prisoners.ransom-per-level", 15));
+        double credit = entry == null ? 0 : ((Number) entry.getOrDefault("laborCredit", 0.0)).doubleValue();
+        return Math.max(10, Math.round((base - credit) * 100.0) / 100.0);
+    }
+
+    private void freePrisoner(NpcRecord r, Map<String, Object> entry, String reason) {
+        String home = String.valueOf(entry.getOrDefault("originAnchor", ""));
+        town.prisoners.remove(r.id().toString());
+        if (!home.isBlank()) r.setAnchorRef(home);
+        r.setState(NpcState.ACTIVE);
+        despawn(r);
+        spawn(r);
+        NpcEvents.emit(plugin, "released", r.name(), "-", r.name() + " is free - " + reason + ".");
+        save();
+    }
+
+    private void prisonerDaily() {
+        // Faith interlock: religious settlements free co-religionist prisoners first (FAITH-SPEC §F11).
+        if (faith.available()) {
+            for (String marker : faith.pendingPrisonerReleases()) {
+                if (!marker.startsWith("RELEASE_CO_RELIGIONIST:")) continue;
+                String rel = marker.substring("RELEASE_CO_RELIGIONIST:".length());
+                for (var e : new ArrayList<>(town.prisoners.entrySet())) {
+                    NpcRecord r = records.get(UUID.fromString(e.getKey()));
+                    if (r != null && rel.equals(faithOfRecord(r))) {
+                        freePrisoner(r, e.getValue(), "freed under the religious settlement (co-religionist release)");
+                    }
+                }
+            }
+        }
+        for (var e : new ArrayList<>(town.prisoners.entrySet())) {
+            NpcRecord r = records.get(UUID.fromString(e.getKey()));
+            Map<String, Object> entry = e.getValue();
+            if (r == null || r.state() == NpcState.DEAD) { town.prisoners.remove(e.getKey()); continue; }
+            int jail = ((Number) entry.getOrDefault("jailDays", 0)).intValue();
+            if (jail > 0) {
+                entry.put("jailDays", jail - 1);
+                if (jail - 1 <= 0) freePrisoner(r, entry, "served their sentence");
+                continue;
+            }
+            if (Boolean.TRUE.equals(entry.get("work"))) {
+                double credit = ((Number) entry.getOrDefault("laborCredit", 0.0)).doubleValue()
+                        + r.wage() * plugin.getConfig().getDouble("prisoners.work-rate-fraction", 0.5) * 0.5;
+                double base = CaptureMath.ransomFor(r.role().name(), Math.max(1, r.level()),
+                        plugin.getConfig().getDouble("prisoners.ransom-base", 150),
+                        plugin.getConfig().getDouble("prisoners.ransom-per-level", 15));
+                entry.put("laborCredit", Math.min(credit, base));
+            }
+            // Escape rolls: guard coverage of the HOLDER's people suppresses them.
+            String hk = holderKeyOf(entry);
+            long holderGuards = records.values().stream().filter(o -> ownerKeyOf(o).equals(hk)
+                    && o.role() == NpcRole.GUARD && o.state() == NpcState.ACTIVE).count();
+            long holderTotal = Math.max(1, records.values().stream().filter(o -> ownerKeyOf(o).equals(hk)
+                    && o.state() != NpcState.DEAD && o.state() != NpcState.QUIT).count());
+            double coverage = Math.min(1.0, holderGuards / (double) holderTotal * 3.0);
+            double chance = CaptureMath.escapeChance(
+                    plugin.getConfig().getDouble("prisoners.escape-chance-per-day", 0.03),
+                    coverage, Boolean.TRUE.equals(entry.get("thrall")));
+            if (random.nextDouble() < chance) {
+                String name = r.name();
+                freePrisoner(r, entry, "ESCAPED in the night and vanished into the migration pool");
+                plugin.getLogger().info("Prisoner escaped: " + name + " from " + hk);
+            }
+        }
+    }
+
+    /** Viewer-side checks: is this player the holder of / the origin owner for this prisoner? */
+    public boolean isHolder(Player p, Map<String, Object> entry) {
+        String type = String.valueOf(entry.get("holderType"));
+        String id = String.valueOf(entry.get("holderId"));
+        if ("PLAYER".equals(type)) return p.getUniqueId().toString().equals(id);
+        if ("FACTION".equals(type)) {
+            var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+            return f != null && f.id().toString().equals(id);
+        }
+        if ("COMPANY".equals(type) && companies.available()) {
+            var co = companies.byId(UUID.fromString(id));
+            return co != null && co.ceo().equals(p.getUniqueId());
+        }
+        return false;
+    }
+
+    public boolean isOriginSide(Player p, NpcRecord r) {
+        return switch (r.ownerType()) {
+            case PLAYER -> r.ownerId().equals(p.getUniqueId().toString());
+            case FACTION -> {
+                var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+                yield f != null && f.id().toString().equals(r.ownerId());
+            }
+            case COMPANY -> {
+                if (!companies.available()) yield false;
+                var co = companies.byId(UUID.fromString(r.ownerId()));
+                yield co != null && co.ceo().equals(p.getUniqueId());
+            }
+        };
+    }
+
+    public String payRansom(Player p, NpcRecord r) {
+        Map<String, Object> entry = town.prisoners.get(r.id().toString());
+        if (entry == null) return "Not a prisoner.";
+        if (Boolean.TRUE.equals(entry.get("thrall"))) return "Thralls are not ransomed - they belong to the warband until freed or escaped.";
+        if (!isOriginSide(p, r)) return "Only the prisoner's own side can pay their ransom.";
+        double price = ransomPrice(r, entry);
+        if (!ownerWithdraw(r.ownerType(), r.ownerId(), price)) return "The ransom of " + (long) price + " cannot be paid.";
+        OwnerType ht = OwnerType.valueOf(String.valueOf(entry.get("holderType")));
+        ownerDeposit(ht, String.valueOf(entry.get("holderId")), price);
+        freePrisoner(r, entry, "ransomed for " + (long) price);
+        return null;
+    }
+
+    public String releasePrisonerBy(Player p, NpcRecord r) {
+        Map<String, Object> entry = town.prisoners.get(r.id().toString());
+        if (entry == null) return "Not a prisoner.";
+        if (!isHolder(p, entry)) return "Only the holder can release a prisoner.";
+        // Goodwill: releasing eases one standing grievance of the origin faction against the holder's.
+        if (r.ownerType() == OwnerType.FACTION && "FACTION".equals(String.valueOf(entry.get("holderType")))) {
+            String prefix = r.ownerId() + "|" + entry.get("holderId") + "|";
+            for (int i = 0; i < town.grievances.size(); i++) {
+                if (town.grievances.get(i).startsWith(prefix)) { town.grievances.remove(i); break; }
+            }
+        }
+        freePrisoner(r, entry, "released by their holder (goodwill)");
+        return null;
+    }
+
+    public String togglePrisonerWork(Player p, NpcRecord r) {
+        Map<String, Object> entry = town.prisoners.get(r.id().toString());
+        if (entry == null) return "Not a prisoner.";
+        if (!isHolder(p, entry)) return "Only the holder sets a prisoner to work.";
+        entry.put("work", !Boolean.TRUE.equals(entry.get("work")));
+        save();
+        return null;
+    }
+
+    public String makeThrall(Player p, NpcRecord r) {
+        Map<String, Object> entry = town.prisoners.get(r.id().toString());
+        if (entry == null) return "Not a prisoner.";
+        if (!isHolder(p, entry)) return "Only the holder can take a thrall.";
+        var hf = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (hf == null || !"warband".equalsIgnoreCase(hf.governmentId())) return "Only a Warband holds thralls.";
+        entry.put("thrall", true);
+        save();
+        return null;
+    }
+
+    /** Execution: the worst atrocity class (SPEC §28.4). Two-click confirm lives in the GUI. */
+    public String executePrisoner(Player p, NpcRecord r) {
+        Map<String, Object> entry = town.prisoners.get(r.id().toString());
+        if (entry == null) return "Not a prisoner.";
+        if (!isHolder(p, entry)) return "Only the holder can execute a prisoner.";
+        town.prisoners.remove(r.id().toString());
+        var a = atrocityRecord(p.getUniqueId());
+        int infamy = infamyOf(p.getUniqueId()) + CaptureMath.EXECUTION_INFAMY;
+        a.put("infamy", infamy);
+        a.put("lastDecay", System.currentTimeMillis());
+        double due = plugin.getConfig().getDouble("atrocity.reparation", 250) * CaptureMath.executionAtrocityMultiplier();
+        boolean paidFull = economy != null && due > 0 && economy.withdrawPlayer(p, due).transactionSuccess();
+        if (paidFull) ownerDeposit(r.ownerType(), r.ownerId(), due);
+        else if (due > 0) {
+            double existing = ((Number) a.getOrDefault("debt", 0.0)).doubleValue();
+            if (existing <= 0) {
+                a.put("debtOwnerType", r.ownerType().name());
+                a.put("debtOwnerId", r.ownerId());
+            }
+            a.put("debt", existing + due);
+        }
+        var victimFaction = factionContext(r);
+        var execFaction = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (victimFaction != null && execFaction != null && !victimFaction.id().equals(execFaction.id())) {
+            town.grievances.add(victimFaction.id() + "|" + execFaction.id() + "|" + System.currentTimeMillis());
+        }
+        String vf = faithOfRecord(r);
+        if (execFaction != null && faith.available() && !vf.isBlank() && vf.equals(faith.stateFaithOf(execFaction.id()))) {
+            faith.recordPersecution(vf, execFaction.id(), 2.0);
+        }
+        despawn(r);
+        r.setState(NpcState.DEAD);
+        runDeathWaterfall(r, false);
+        NpcEvents.emit(plugin, "died", r.name(), p.getName(),
+                "ATROCITY (EXECUTION): " + p.getName() + " executed the prisoner " + r.name()
+                        + " - infamy " + infamy + ", reparation " + (long) due + (paidFull ? " paid" : " owed as debt") + ".");
+        save();
+        return null;
+    }
+
+    public String proposeSwap(Player p, NpcRecord mine, NpcRecord theirs) {
+        Map<String, Object> a = town.prisoners.get(mine.id().toString());
+        Map<String, Object> b = town.prisoners.get(theirs.id().toString());
+        if (a == null || b == null) return "Both must be prisoners.";
+        if (!isHolder(p, a)) return "You don't hold " + mine.name() + ".";
+        if (holderKeyOf(a).equals(holderKeyOf(b))) return "You can't swap with yourself.";
+        a.put("swapWith", theirs.id().toString());
+        a.put("swapBy", holderKeyOf(a));
+        save();
+        return null;
+    }
+
+    public String acceptSwap(Player p, NpcRecord theirs) {
+        Map<String, Object> b = town.prisoners.get(theirs.id().toString());
+        if (b == null || !isHolder(p, b)) return "You don't hold that prisoner.";
+        for (var e : town.prisoners.entrySet()) {
+            if (theirs.id().toString().equals(String.valueOf(e.getValue().get("swapWith")))) {
+                Map<String, Object> a = e.getValue();
+                String ht = String.valueOf(a.get("holderType")), hi = String.valueOf(a.get("holderId"));
+                a.put("holderType", String.valueOf(b.get("holderType")));
+                a.put("holderId", String.valueOf(b.get("holderId")));
+                b.put("holderType", ht);
+                b.put("holderId", hi);
+                a.put("swapWith", "");
+                a.put("swapBy", "");
+                NpcEvents.emit(plugin, "released", theirs.name(), p.getName(),
+                        "Prisoner exchange completed: " + theirs.name() + " and another captive changed hands.");
+                save();
+                return null;
+            }
+        }
+        return "No swap proposal targets that prisoner.";
+    }
+
+    public void setWarPolicy(Player p) {
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        String key = f != null ? factionKey(f.id()) : playerKey(p.getUniqueId());
+        String cur = town.warPolicy.getOrDefault(key, plugin.getConfig().getString("prisoners.default-policy", "capture"));
+        town.warPolicy.put(key, "capture".equalsIgnoreCase(cur) ? "kill" : "capture");
+        save();
+    }
+
+    public String warPolicyOf(Player p) {
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        String key = f != null ? factionKey(f.id()) : playerKey(p.getUniqueId());
+        return town.warPolicy.getOrDefault(key, plugin.getConfig().getString("prisoners.default-policy", "capture")).toUpperCase();
+    }
+
+    // ------------------------------------------------------------ crime pass
+
+    private void crimeDaily() {
+        Map<String, List<NpcRecord>> byOwner = livingByOwner();
+        for (var e : byOwner.entrySet()) {
+            String key = e.getKey();
+            List<NpcRecord> group = e.getValue();
+            long guards = group.stream().filter(r -> r.role() == NpcRole.GUARD && r.state() == NpcState.ACTIVE).count();
+            for (NpcRecord r : group) {
+                if (r.state() == NpcState.PRISONER || isChild(r)) continue;
+                boolean prone = "SLY".equalsIgnoreCase(r.trait()) || "RESTLESS".equalsIgnoreCase(r.trait());
+                if (!prone) continue;
+                double hardship = r.unpaidDays() > 0 ? 0.7
+                        : dreadStacks(key) >= 2 ? 0.5
+                        : r.purseBalance() < 20 ? 0.45 : 0.08;
+                if (!CrimeMath.theftChance(true, hardship, random.nextDouble())) continue;
+                Inventory inv = BuildEngine.chestInventoryAt(town.storeFor(key).getOrDefault("material", ""));
+                if (inv == null) continue;
+                int units = 0;
+                for (ItemStack it : inv.getContents()) if (it != null) units += it.getAmount();
+                int steal = Math.min(8, CrimeMath.theftAmount(units, random.nextDouble()));
+                if (steal <= 0) continue;
+                int removed = 0;
+                for (int i = 0; i < inv.getSize() && removed < steal; i++) {
+                    ItemStack it = inv.getItem(i);
+                    if (it == null) continue;
+                    int take = Math.min(steal - removed, it.getAmount());
+                    it.setAmount(it.getAmount() - take);
+                    if (it.getAmount() <= 0) inv.setItem(i, null);
+                    removed += take;
+                }
+                double value = removed * 1.0;
+                r.setPurseBalance(r.purseBalance() + value * 0.5); // fenced at a loss; the goods are gone
+                if (random.nextDouble() < CrimeMath.catchChance((int) guards, Math.max(1, group.size()))) {
+                    double fine = Math.min(r.purseBalance(), CrimeMath.fineFor(value,
+                            plugin.getConfig().getDouble("crime.fine-multiplier", 2.0)));
+                    r.setPurseBalance(r.purseBalance() - fine);
+                    ownerDeposit(r.ownerType(), r.ownerId(), fine);
+                    // Domestic jail through the prisoner machinery.
+                    Map<String, Object> entry = new LinkedHashMap<>();
+                    entry.put("npc", r.id().toString());
+                    entry.put("holderType", r.ownerType().name());
+                    entry.put("holderId", r.ownerId());
+                    entry.put("originType", r.ownerType().name());
+                    entry.put("originId", r.ownerId());
+                    entry.put("originAnchor", r.anchorRef());
+                    entry.put("since", town.dayIndex);
+                    entry.put("work", false); entry.put("thrall", false); entry.put("laborCredit", 0.0);
+                    entry.put("jailDays", plugin.getConfig().getInt("prisoners.jail-days-per-theft", 2));
+                    entry.put("domestic", true); entry.put("swapWith", ""); entry.put("swapBy", "");
+                    town.prisoners.put(r.id().toString(), entry);
+                    r.setState(NpcState.PRISONER);
+                    town.crimeLog.add("THEFT|caught|" + r.name() + "|" + (long) value + "|" + key + "|" + town.dayIndex);
+                    NpcEvents.emit(plugin, "crime", r.name(), "-",
+                            r.name() + " was CAUGHT stealing from the stores (goods worth " + (long) value
+                                    + ") - fined " + (long) fine + " and jailed.");
+                } else {
+                    town.crimeLog.add("THEFT|unnoticed|" + r.name() + "|" + (long) value + "|" + key + "|" + town.dayIndex);
+                }
+            }
+        }
+        // Shadow board: appears under toll/tax pressure (funded by the spiking route owner's treasury).
+        Map<String, Object> spikeRoute = null;
+        for (Map<String, Object> route : town.routes) {
+            if (!"ACTIVE".equals(route.get("state"))) continue;
+            double rate = ((Number) route.getOrDefault("tollRate", -1.0)).doubleValue();
+            TransportMath.Mode mode = TransportMath.Mode.valueOf(String.valueOf(route.get("mode")));
+            double cap = TransportMath.maxFare(mode, plugin.getConfig().getDouble("fares.cap-road", 10), 3);
+            if (rate >= 0.75 * cap) { spikeRoute = route; break; }
+        }
+        boolean taxSpike = spikeRoute != null;
+        if (CrimeMath.blackMarketAppears(false, taxSpike) && town.shadowBoard.size() < 5 && random.nextDouble() < 0.5) {
+            UUID ownerFid = UUID.fromString(String.valueOf(spikeRoute.get("faction-id")));
+            String[] items = {"IRON_INGOT", "OAK_LOG", "WHEAT", "COAL", "STRING", "LEATHER"};
+            String item = items[random.nextInt(items.length)];
+            int qty = 8 + random.nextInt(24);
+            double reward = Math.round(qty * 5.0 + random.nextDouble() * 40);
+            if (factions.treasuryWithdraw(ownerFid, reward)) {
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("id", UUID.randomUUID().toString());
+                entry.put("item", item);
+                entry.put("qty", qty);
+                entry.put("reward", reward);
+                entry.put("fundedBy", ownerFid.toString());
+                entry.put("expiresDay", town.dayIndex + 3);
+                town.shadowBoard.add(entry);
+            }
+        }
+        while (town.crimeLog.size() > 200) town.crimeLog.remove(0);
+    }
+
+    // ------------------------------------------------------------ citizen requests
+
+    private static final Map<NpcRole, String> WANTS = Map.ofEntries(
+            Map.entry(NpcRole.FARMER, "BREAD"), Map.entry(NpcRole.WOODCUTTER, "IRON_AXE"),
+            Map.entry(NpcRole.FISHER, "COOKED_COD"), Map.entry(NpcRole.MINER, "TORCH"),
+            Map.entry(NpcRole.GUARD, "COOKED_BEEF"), Map.entry(NpcRole.BUILDER, "OAK_PLANKS"),
+            Map.entry(NpcRole.BANKER, "PAPER"), Map.entry(NpcRole.BROKER, "BOOK"),
+            Map.entry(NpcRole.SHOPKEEPER, "LANTERN"), Map.entry(NpcRole.HEALER, "GLISTERING_MELON_SLICE"),
+            Map.entry(NpcRole.PRIEST, "CANDLE"), Map.entry(NpcRole.RESIDENT, "APPLE"));
+
+    private void requestsDaily() {
+        // Expiry: citizen escrows refund; shadow escrows refund their funder.
+        for (Map<String, Object> q : new ArrayList<>(town.citizenRequests)) {
+            if (((Number) q.getOrDefault("expiresDay", 0)).longValue() < town.dayIndex) {
+                NpcRecord r = records.get(UUID.fromString(String.valueOf(q.get("npc"))));
+                if (r != null) r.setPurseBalance(r.purseBalance() + ((Number) q.getOrDefault("reward", 0.0)).doubleValue());
+                town.citizenRequests.remove(q);
+            }
+        }
+        for (Map<String, Object> q : new ArrayList<>(town.shadowBoard)) {
+            if (((Number) q.getOrDefault("expiresDay", 0)).longValue() < town.dayIndex) {
+                factions.treasuryDeposit(UUID.fromString(String.valueOf(q.get("fundedBy"))),
+                        ((Number) q.getOrDefault("reward", 0.0)).doubleValue());
+                town.shadowBoard.remove(q);
+            }
+        }
+        for (Map<String, Object> q : new ArrayList<>(town.infRequests)) {
+            if ("PENDING".equals(q.get("state"))
+                    && ((Number) q.getOrDefault("createdDay", 0)).longValue() + 7 < town.dayIndex) {
+                factions.treasuryDeposit(UUID.fromString(String.valueOf(q.get("requester"))),
+                        ((Number) q.getOrDefault("offer", 0.0)).doubleValue());
+                q.put("state", "EXPIRED");
+            }
+        }
+        // Generation: a comfortable citizen posts a want, escrowed from their own purse.
+        for (NpcRecord r : records.values()) {
+            if (r.kind() != NpcKind.CITIZEN || r.state() != NpcState.ACTIVE || isChild(r)) continue;
+            if (r.purseBalance() < 120) continue;
+            boolean hasActive = town.citizenRequests.stream().anyMatch(q -> r.id().toString().equals(String.valueOf(q.get("npc"))));
+            if (hasActive) continue;
+            if (random.nextDouble() >= plugin.getConfig().getDouble("requests.citizen-request-chance-per-day", 0.10)) continue;
+            double reward = Math.min(r.purseBalance() * 0.3,
+                    plugin.getConfig().getDouble("requests.citizen-request-max-reward", 80));
+            if (reward < 10) continue;
+            r.setPurseBalance(r.purseBalance() - reward);
+            Map<String, Object> q = new LinkedHashMap<>();
+            q.put("id", UUID.randomUUID().toString());
+            q.put("npc", r.id().toString());
+            q.put("name", r.name());
+            q.put("ownerKey", ownerKeyOf(r));
+            q.put("item", WANTS.getOrDefault(r.role(), "BREAD"));
+            q.put("qty", 4 + random.nextInt(12));
+            q.put("reward", Math.round(reward * 100.0) / 100.0);
+            q.put("expiresDay", town.dayIndex + plugin.getConfig().getLong("requests.citizen-request-expiry-days", 3));
+            town.citizenRequests.add(q);
+        }
+    }
+
+    /** Deliver an item stack from the player's inventory against a request/shadow entry. */
+    public String claimRequest(Player p, String id, boolean shadow) {
+        List<Map<String, Object>> board = shadow ? town.shadowBoard : town.citizenRequests;
+        Map<String, Object> q = null;
+        for (Map<String, Object> e : board) if (id.equals(String.valueOf(e.get("id")))) q = e;
+        if (q == null) return "That posting is gone.";
+        Material mat = Material.matchMaterial(String.valueOf(q.get("item")));
+        int qty = ((Number) q.getOrDefault("qty", 1)).intValue();
+        if (mat == null) return "Bad item on that posting.";
+        if (!p.getInventory().contains(mat, qty)) return "You need " + qty + " x " + mat.name() + " in your inventory.";
+        var leftover = p.getInventory().removeItem(new ItemStack(mat, qty));
+        if (!leftover.isEmpty()) return "Could not take the items.";
+        double reward = ((Number) q.getOrDefault("reward", 0.0)).doubleValue();
+        double pay = reward;
+        if (shadow && random.nextDouble() < 0.3) {
+            pay = Math.round(reward * plugin.getConfig().getDouble("requests.shadow-scam-fraction", 0.5) * 100.0) / 100.0;
+        }
+        if (economy != null) economy.depositPlayer(p, pay);
+        board.remove(q);
+        save();
+        return shadow && pay < reward
+                ? "The anonymous poster short-paid you: " + (long) pay + " of " + (long) reward + ". The shadow board is risky."
+                : null;
+    }
+
+    // ------------------------------------------------------------ festivals
+
+    private void festivalsDaily(String today) {
+        festivalToday = "";
+        LocalDate date = LocalDate.parse(today);
+        java.time.DayOfWeek dow = date.getDayOfWeek();
+        java.time.DayOfWeek marketDow = parseDow(plugin.getConfig().getString("festivals.market-day", "SATURDAY"));
+        java.time.DayOfWeek festDow = parseDow(plugin.getConfig().getString("festivals.signature-day", "SUNDAY"));
+        if (FestivalCalendar.isMarketDay(dow, marketDow)) {
+            festivalToday = "Market Day";
+            for (NpcRecord r : records.values()) {
+                if (r.state() == NpcState.DEAD || r.state() == NpcState.QUIT || r.state() == NpcState.PRISONER) continue;
+                double spend = Math.round(r.purseBalance() * 0.05 * 100.0) / 100.0;
+                if (spend < 1) continue;
+                r.setPurseBalance(r.purseBalance() - spend);
+                ownerDeposit(r.ownerType(), r.ownerId(), spend * 0.25); // services share circulates home
+            }
+            town.events.add(System.currentTimeMillis() + "|festival|Market Day|-|Market Day - purses loosen, services boom.");
+        }
+        if (factions.available()) {
+            for (var f : factions.allFactions()) {
+                if (!FestivalCalendar.isSignatureDay(f.governmentId(), dow, festDow)) continue;
+                String name = FestivalCalendar.signatureObservance(f.governmentId());
+                festivalToday = name + " (" + f.name() + ")";
+                for (NpcRecord r : records.values()) {
+                    if (r.ownerType() == OwnerType.FACTION && r.ownerId().equals(f.id().toString())
+                            && r.state() == NpcState.ACTIVE
+                            && factions.treasuryWithdraw(f.id(), 5)) {
+                        r.setPurseBalance(r.purseBalance() + 5);
+                    }
+                }
+                town.events.add(System.currentTimeMillis() + "|festival|" + name + "|" + f.name()
+                        + "|" + f.name() + " observes " + name + " - a small stipend reaches every citizen.");
+            }
+        }
+    }
+
+    private static java.time.DayOfWeek parseDow(String s) {
+        try { return java.time.DayOfWeek.valueOf(s.toUpperCase()); }
+        catch (Exception e) { return java.time.DayOfWeek.SATURDAY; }
+    }
+
+    // ------------------------------------------------------------ caravans
+
+    private void caravansDaily() {
+        if (!factions.available()) return;
+        var all = factions.allFactions();
+        if (all.size() < 2) return;
+        double capRoad = plugin.getConfig().getDouble("fares.cap-road", 10);
+        for (var src : all) {
+            if (tierOf(src.id()).ordinal() < PopulationTiers.Tier.TOWN.ordinal()) continue;
+            if (random.nextDouble() >= 0.4) continue;
+            var dst = all.get(random.nextInt(all.size()));
+            if (dst.id().equals(src.id()) || factions.atWarBetween(src.id(), dst.id())) continue;
+            double value = 100 + random.nextDouble() * 150;
+            if (!factions.treasuryWithdraw(src.id(), value)) continue;
+            // Route: an ACTIVE route owned by either side, else an abstract road journey.
+            Map<String, Object> route = null;
+            for (Map<String, Object> rt : town.routes) {
+                if (!"ACTIVE".equals(rt.get("state")) && !"BLOCKADED".equals(rt.get("state"))) continue;
+                String owner = String.valueOf(rt.get("faction-id"));
+                if (owner.equals(src.id().toString()) || owner.equals(dst.id().toString())) { route = rt; break; }
+            }
+            TransportMath.Mode mode = TransportMath.Mode.ROAD;
+            int grade = 3;
+            double tollAmt = 0;
+            if (route != null) {
+                mode = TransportMath.Mode.valueOf(String.valueOf(route.get("mode")));
+                grade = Math.max(0, 3 - ((Number) route.getOrDefault("decayStage", 0)).intValue());
+                UUID routeOwner = UUID.fromString(String.valueOf(route.get("faction-id")));
+                boolean blockaded = "BLOCKADED".equals(route.get("state"))
+                        || (mode == TransportMath.Mode.SHIP && factions.atWarBetween(routeOwner, src.id()));
+                if (blockaded) {
+                    factions.treasuryDeposit(src.id(), value); // never sailed; no grievance (war act)
+                    continue;
+                }
+                boolean own = routeOwner.equals(src.id());
+                TransportMath.Relation rel = own ? TransportMath.Relation.MEMBER
+                        : hasTransitAgreement(src.id(), routeOwner) ? TransportMath.Relation.ALLY
+                        : TransportMath.Relation.NEUTRAL;
+                double rate = ((Number) route.getOrDefault("tollRate", -1.0)).doubleValue();
+                if (rate < 0) rate = TransportMath.maxFare(mode, capRoad, grade) * 0.5;
+                tollAmt = TransportMath.toll(rate, mode, capRoad, grade, rel);
+                if (tollAmt > 0) {
+                    double cap = TransportMath.maxFare(mode, capRoad, grade);
+                    if (random.nextDouble() < CrimeMath.smugglingChance(tollAmt, cap)) {
+                        long ownerGuards = records.values().stream().filter(o -> o.ownerType() == OwnerType.FACTION
+                                && o.ownerId().equals(routeOwner.toString()) && o.role() == NpcRole.GUARD
+                                && o.state() == NpcState.ACTIVE).count();
+                        double coverage = Math.min(1.0, ownerGuards / 5.0);
+                        if (random.nextDouble() < CrimeMath.smugglerCatchChance(coverage)) {
+                            double fine = tollAmt * plugin.getConfig().getDouble("crime.smuggler-fine-multiplier", 3);
+                            if (factions.treasuryWithdraw(src.id(), fine)) factions.treasuryDeposit(routeOwner, fine);
+                            town.crimeLog.add("SMUGGLE|caught|" + src.name() + "|" + (long) fine + "|" + routeOwner + "|" + town.dayIndex);
+                        } else {
+                            tollAmt = 0; // evaded
+                            town.crimeLog.add("SMUGGLE|evaded|" + src.name() + "|0|" + routeOwner + "|" + town.dayIndex);
+                        }
+                    }
+                }
+                if (tollAmt > 0) {
+                    String companyId = String.valueOf(route.getOrDefault("company-id", ""));
+                    boolean companyHeld = !companyId.isBlank() && !"null".equals(companyId);
+                    double[] split = TransportMath.split(tollAmt, companyHeld,
+                            plugin.getConfig().getDouble("tolls.company-share-percent", 60) / 100.0);
+                    boolean companyPaid = false;
+                    if (companyHeld && companies.available()) {
+                        var co = companies.byId(UUID.fromString(companyId));
+                        if (co != null) { companies.companyTreasuryDeposit(co.id(), split[0]); companyPaid = true; }
+                    }
+                    factions.treasuryDeposit(routeOwner, companyHeld && companyPaid ? split[1] : tollAmt);
+                }
+            }
+            double danger = 0.05 * TransportMath.safetyFactor(mode);
+            if (mode == TransportMath.Mode.SHIP) {
+                danger *= ShipMath.stormDangerMultiplier(seasonsEnabled() && currentSeason() == SeasonMath.Season.WINTER);
+            } else if (mode == TransportMath.Mode.BRIDGE) {
+                danger *= SeasonMath.bridgeDangerMultiplier(currentSeason(), seasonsEnabled());
+            }
+            double lost = 0;
+            if (random.nextDouble() < danger) {
+                lost = value * 0.3;
+                NpcEvents.emit(plugin, "caravan", src.name(), dst.name(),
+                        "A caravan from " + src.name() + " to " + dst.name() + " was hit on the "
+                                + mode.name().toLowerCase() + " route - 30% of its goods were lost.");
+            }
+            double delivered = Math.max(0, value - tollAmt - lost);
+            if (delivered > 0) factions.treasuryDeposit(dst.id(), delivered);
+            arrivalsToday++;
+            // Missionaries ride caravans: one destination citizen may drift toward the source's state faith.
+            if (faith.available()) {
+                String srcFaith = faith.stateFaithOf(src.id());
+                if (!srcFaith.isBlank() && random.nextDouble() < 0.3) {
+                    List<NpcRecord> dstCitizens = records.values().stream().filter(o -> o.ownerType() == OwnerType.FACTION
+                            && o.ownerId().equals(dst.id().toString()) && o.state() == NpcState.ACTIVE).toList();
+                    if (!dstCitizens.isEmpty()) {
+                        dstCitizens.get(random.nextInt(dstCitizens.size())).setFaith(srcFaith);
+                    }
+                }
+            }
+            Map<String, Object> log = new LinkedHashMap<>();
+            log.put("from", src.id().toString());
+            log.put("to", dst.id().toString());
+            log.put("value", value);
+            log.put("mode", mode.name());
+            log.put("day", town.dayIndex);
+            town.caravans.add(log);
+            while (town.caravans.size() > 50) town.caravans.remove(0);
+        }
+    }
+
+    public boolean hasTransitAgreement(UUID a, UUID b) {
+        for (Map<String, Object> q : town.infRequests) {
+            if (!"TRANSIT".equals(q.get("type")) || !"APPROVED".equals(q.get("state"))) continue;
+            String req = String.valueOf(q.get("requester")), tgt = String.valueOf(q.get("target"));
+            if ((req.equals(a.toString()) && tgt.equals(b.toString()))
+                    || (req.equals(b.toString()) && tgt.equals(a.toString()))) return true;
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------ infrastructure requests
+
+    public String createInfraRequest(Player p, String type, UUID targetFaction, double offer, String fromRef, String toRef, String mode) {
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) return "Requests are made by factions.";
+        if (targetFaction == null || targetFaction.equals(f.id())) return "Target must be another faction.";
+        if (offer > 0 && !factions.treasuryWithdraw(f.id(), offer)) return "Your treasury cannot escrow " + (long) offer + ".";
+        Map<String, Object> q = new LinkedHashMap<>();
+        q.put("id", UUID.randomUUID().toString());
+        q.put("type", type);
+        q.put("requester", f.id().toString());
+        q.put("target", targetFaction.toString());
+        q.put("offer", offer);
+        q.put("state", "PENDING");
+        q.put("createdDay", town.dayIndex);
+        q.put("from", fromRef);
+        q.put("to", toRef);
+        q.put("mode", mode);
+        town.infRequests.add(q);
+        save();
+        return null;
+    }
+
+    public String resolveInfraRequest(Player p, String id, boolean approve) {
+        Map<String, Object> q = null;
+        for (Map<String, Object> e : town.infRequests) if (id.equals(String.valueOf(e.get("id")))) q = e;
+        if (q == null || !"PENDING".equals(q.get("state"))) return "That request is no longer pending.";
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null || !f.id().toString().equals(String.valueOf(q.get("target")))) return "Only the target faction decides.";
+        if (!f.leader().equals(p.getUniqueId())) return "Only the target faction's leader decides.";
+        UUID requester = UUID.fromString(String.valueOf(q.get("requester")));
+        double offer = ((Number) q.getOrDefault("offer", 0.0)).doubleValue();
+        if (!approve) {
+            if (offer > 0) factions.treasuryDeposit(requester, offer);
+            q.put("state", "DENIED");
+            save();
+            return null;
+        }
+        q.put("state", "APPROVED");
+        if (offer > 0) factions.treasuryDeposit(f.id(), offer); // the fee/concession price goes to the decider
+        if ("COMMISSION".equals(String.valueOf(q.get("type"))) || "EXTENSION".equals(String.valueOf(q.get("type")))) {
+            // COMMISSION: the requester builds (concession on the target's land).
+            // EXTENSION: the target builds, extending its own network toward the requester (offer funds it).
+            var rf = "EXTENSION".equals(String.valueOf(q.get("type"))) ? f : factions.byId(requester);
+            Location a = BuildEngine.parseLoc(String.valueOf(q.get("from")));
+            Location b = BuildEngine.parseLoc(String.valueOf(q.get("to")));
+            if (rf != null && a != null && b != null) {
+                switch (String.valueOf(q.getOrDefault("mode", "ROAD"))) {
+                    case "BRIDGE" -> build.startBridge(rf, a, b, TransportMath.BridgeTier.WOOD);
+                    case "TUNNEL" -> build.startTunnel(rf, a, b, false);
+                    case "SUBWAY" -> build.startTunnel(rf, a, b, true);
+                    case "SHIP" -> build.createSeaRoute(rf, a, b);
+                    default -> build.startRoad(rf, a, b);
+                }
+            }
+        }
+        save();
+        return null;
+    }
+
+    // ------------------------------------------------------------ route actions (GUI)
+
+    public String cycleToll(Player p, Map<String, Object> route) {
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null || !f.id().toString().equals(String.valueOf(route.get("faction-id")))) {
+            return "Only the route owner's faction sets its toll.";
+        }
+        TransportMath.Mode mode = TransportMath.Mode.valueOf(String.valueOf(route.get("mode")));
+        int grade = Math.max(0, 3 - ((Number) route.getOrDefault("decayStage", 0)).intValue());
+        double cap = TransportMath.maxFare(mode, plugin.getConfig().getDouble("fares.cap-road", 10), grade);
+        double cur = ((Number) route.getOrDefault("tollRate", -1.0)).doubleValue();
+        double next = cur < 0 ? 0 : cur < cap * 0.25 ? cap * 0.25 : cur < cap * 0.5 ? cap * 0.5
+                : cur < cap * 0.75 ? cap * 0.75 : cur < cap ? cap : -1;
+        route.put("tollRate", next);
+        save();
+        return null;
+    }
+
+    public String convertRoute(Player p, Map<String, Object> route) {
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null || !f.id().toString().equals(String.valueOf(route.get("faction-id")))) {
+            return "Only the route owner's faction can upgrade it.";
+        }
+        if (!"TUNNEL".equals(String.valueOf(route.get("mode")))) return "Only tunnels convert to subways.";
+        Location a = BuildEngine.parseLoc(String.valueOf(route.get("from")));
+        Location b = BuildEngine.parseLoc(String.valueOf(route.get("to")));
+        if (a == null || b == null) return "Route endpoints are missing.";
+        var proj = build.startTunnel(f, a, b, true);
+        if (proj == null) return "Could not start the conversion.";
+        proj.put("replacesRoute", String.valueOf(route.get("id")));
+        save();
+        return null;
+    }
+
+    public String blockadeRoute(Player p, Map<String, Object> route) {
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) return "Blockades are a faction war act.";
+        UUID owner = UUID.fromString(String.valueOf(route.get("faction-id")));
+        if (f.id().equals(owner)) {
+            if ("BLOCKADED".equals(route.get("state"))) { route.put("state", "ACTIVE"); save(); return null; }
+            return "You own this route.";
+        }
+        if (!"SHIP".equals(String.valueOf(route.get("mode")))) return "Only sea routes can be blockaded.";
+        if (!factions.atWarBetween(f.id(), owner)) return "Blockades require a declared war.";
+        route.put("state", "BLOCKADED");
+        NpcEvents.emit(plugin, "blockade", f.name(), "-",
+                f.name() + " has BLOCKADED a sea route of " + String.valueOf(route.get("faction-name")) + " - their caravans do not sail.");
+        save();
+        return null;
+    }
+
 }

@@ -55,12 +55,25 @@ public final class DeathPurse {
     public static Result distribute(double purse, String governmentId, boolean factionOwned,
                                     double funeralCost, boolean dreadKill, double dreadFuneralMultiplier,
                                     List<String> crewKeys, List<String> citizenKeys, String ownerKey) {
+        return distribute(purse, governmentId, factionOwned, funeralCost, dreadKill, dreadFuneralMultiplier,
+                List.of(), crewKeys, citizenKeys, ownerKey);
+    }
+
+    /**
+     * v1.1 Generations: CHILDREN/household are the FIRST heirs — when
+     * the deceased leaves living children, the household remainder
+     * goes to them before crew, citizens or owner (SPEC §28.1).
+     */
+    public static Result distribute(double purse, String governmentId, boolean factionOwned,
+                                    double funeralCost, boolean dreadKill, double dreadFuneralMultiplier,
+                                    List<String> childrenKeys, List<String> crewKeys, List<String> citizenKeys, String ownerKey) {
         double p = Math.max(0, purse);
         double funeral = Math.min(p, round2(Math.max(0, funeralCost) * (dreadKill ? Math.max(1.0, dreadFuneralMultiplier) : 1.0)));
         double remainder = round2(p - funeral);
         double estate = factionOwned ? round2(remainder * estatePercent(governmentId)) : 0;
         double rest = round2(remainder - estate);
-        List<String> recipients = crewKeys != null && !crewKeys.isEmpty() ? crewKeys
+        List<String> recipients = childrenKeys != null && !childrenKeys.isEmpty() ? childrenKeys
+                : crewKeys != null && !crewKeys.isEmpty() ? crewKeys
                 : citizenKeys != null && !citizenKeys.isEmpty() ? citizenKeys
                 : ownerKey != null ? List.of(ownerKey) : List.of();
         List<Share> shares = new ArrayList<>();

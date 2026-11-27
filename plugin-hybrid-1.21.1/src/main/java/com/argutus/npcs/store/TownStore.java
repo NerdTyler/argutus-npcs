@@ -31,6 +31,19 @@ public final class TownStore {
     public final List<String> events = new ArrayList<>();                              // gazette event log: "epochMillis|type|npc|actor|detail" (capped)
     public String lastDailyDate = "";
     public String lastWeeklyTaxDate = "";
+    // v1.1 (SPEC SS28): routes/ships/prisoners/requests/plague/caravans/crime + the global day counter.
+    public final List<Map<String, Object>> routes = new ArrayList<>();                 // transport routes (all modes)
+    public final List<Map<String, Object>> ships = new ArrayList<>();                  // commissioned ship assets
+    public final Map<String, Map<String, Object>> prisoners = new LinkedHashMap<>();   // npcId -> {holder, origin, capturedAt, jailDays, domestic}
+    public final List<Map<String, Object>> citizenRequests = new ArrayList<>();        // citizen wants, escrow held from purses
+    public final List<Map<String, Object>> shadowBoard = new ArrayList<>();            // black-market entries (no escrow protection)
+    public final Map<String, Map<String, Object>> plague = new LinkedHashMap<>();      // factionId -> {active, sinceDay, quarantined, carePriority}
+    public final List<Map<String, Object>> caravans = new ArrayList<>();               // in-transit caravans
+    public final List<Map<String, Object>> infRequests = new ArrayList<>();            // infrastructure requests (SPEC 24.8)
+    public final List<String> crimeLog = new ArrayList<>();                            // "date|factionId|text" capped
+    public final Map<String, String> warPolicy = new LinkedHashMap<>();                // factionId -> KILL|CAPTURE
+    public final Map<String, Map<String, Object>> npcFlags = new LinkedHashMap<>();    // factionKey -> {faction, enabled, lastToggleDay, windDownUntil, departed} (per-faction NPC toggle)
+    public long dayIndex = 0;                                                          // increments once per daily processing
 
     public TownStore(File dataFolder) { this.file = new File(dataFolder, "town.yml"); }
 
@@ -39,6 +52,19 @@ public final class TownStore {
         YamlConfiguration y = YamlConfiguration.loadConfiguration(file);
         lastDailyDate = y.getString("last-daily-date", "");
         lastWeeklyTaxDate = y.getString("last-weekly-tax-date", "");
+        dayIndex = y.getLong("day-index", 0);
+        for (Map<?, ?> m : y.getMapList("routes")) routes.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("ships")) ships.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("prisoners")) { Map<String, Object> pm = cast(m); prisoners.put(String.valueOf(pm.get("npc")), pm); }
+        for (Map<?, ?> m : y.getMapList("citizen-requests")) citizenRequests.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("shadow-board")) shadowBoard.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("plague")) { Map<String, Object> pm = cast(m); plague.put(String.valueOf(pm.get("faction")), pm); }
+        for (Map<?, ?> m : y.getMapList("caravans")) caravans.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("inf-requests")) infRequests.add(cast(m));
+        crimeLog.addAll(y.getStringList("crime-log"));
+        for (Map<?, ?> m : y.getMapList("npc-flags")) { Map<String, Object> pm = cast(m); npcFlags.put(String.valueOf(pm.get("faction")), pm); }
+        var wp = y.getConfigurationSection("war-policy");
+        if (wp != null) for (String k : wp.getKeys(false)) warPolicy.put(k, wp.getString(k, "KILL"));
         for (Map<?, ?> m : y.getMapList("stores")) {
             Map<String, String> s = new LinkedHashMap<>();
             m.forEach((k, v) -> s.put(String.valueOf(k), String.valueOf(v)));
@@ -87,6 +113,18 @@ public final class TownStore {
         YamlConfiguration y = new YamlConfiguration();
         y.set("last-daily-date", lastDailyDate);
         y.set("last-weekly-tax-date", lastWeeklyTaxDate);
+        y.set("day-index", dayIndex);
+        y.set("routes", routes);
+        y.set("ships", ships);
+        y.set("prisoners", new ArrayList<>(prisoners.values()));
+        y.set("citizen-requests", citizenRequests);
+        y.set("shadow-board", shadowBoard);
+        y.set("plague", new ArrayList<>(plague.values()));
+        y.set("caravans", caravans);
+        y.set("inf-requests", infRequests);
+        y.set("crime-log", crimeLog.size() > 200 ? crimeLog.subList(crimeLog.size() - 200, crimeLog.size()) : crimeLog);
+        for (var e : warPolicy.entrySet()) y.set("war-policy." + e.getKey(), e.getValue());
+        y.set("npc-flags", new ArrayList<>(npcFlags.values()));
         y.set("stores", new ArrayList<>(stores.values()));
         y.set("projects", projects);
         y.set("roads", roads);
@@ -115,6 +153,7 @@ public final class TownStore {
             s.put("food", "");
             s.put("plot", "");
             s.put("cancelMode", "stay");
+            s.put("prison", "");
             return s;
         });
     }

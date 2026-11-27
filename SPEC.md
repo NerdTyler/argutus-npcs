@@ -1726,7 +1726,11 @@ default OFF):
 Director NEVER declares war, never files nationalization, never
 changes government/doctrine, never spends above its per-day budget
 cap (config + leader-set), never dismisses or kills NPCs (no Dread
-generation — a director cannot purge). Every action is logged in the
+generation — a director cannot purge), and **never casts, alters or
+pre-fills a player's ballot** — player suffrage (§25.10) defaults to
+abstention and belongs to the player alone — and **never campaigns
+against its own faction's player members** in any vote: the
+Director serves the faction, outcomes included (§25.10). Every action is logged in the
 faction ledger + a director activity view; the leader sees exactly
 what it did and can undo reversible actions. When the leader is
 online and active, steward/viceroy execution pauses for items above
@@ -1757,7 +1761,8 @@ apply to caps/economics/war-with-players; **politics is not
 handicapped away.**
 
 **Voting + leadership change, per state form** (mechanism matches
-the government): Republic — scheduled elections (config interval,
+the government; PLAYER members of the faction vote under the
+franchise table in §25.10): Republic — scheduled elections (config interval,
 default 14 days) among citizens+officers; incumbents can lose ·
 Collective — assembly votes on leader + major policies, at
 intervals and on demand (crisis) · Technocracy — council review:
@@ -1852,6 +1857,148 @@ rarer; a civil war a server event — maybe once a season. NOT
 constant churn. Elections, coups, civil-war outbreak/peace and
 alliance signings are bridge-worthy theater + gazette material
 (unlike barks, §24.2).
+
+### 25.10 Player suffrage — members who join NPC factions VOTE (Tyler, 2026-11-27)
+
+A player who joins an NPC faction (§25.1) is a citizen of it for
+franchise purposes: they vote in **every vote that faction's
+government holds**, on the same franchise rules as its citizens.
+Joining an NPC faction and then watching its politics happen
+around you would be a spectator sport — this makes membership
+mean the ballot too.
+
+**The ballot (GUI-first, like everything):** while a vote is open,
+the ballot appears in the `/f` panel (highlighted entry, options
+as buttons with the question and the deadline) and the player
+gets a **login notice** ("Your faction is voting: <question> —
+ballot open in /f"). One ballot per vote; a vote can be changed
+until the window closes. **Voting window = config hours**
+(`politics.player-vote-window-hours`, default 36) and the window
+MUST span at least one daily reset — the 04:00 cycle never closes
+a vote before every member has had a full day to see it, so
+working players are not disenfranchised by the reset clock. NPC
+citizen votes resolve at the same close (citizens don't need a
+window; the window exists for players).
+
+**Franchise by government** (mirrors the §25.9 succession table —
+the same body that picks leaders hears the players):
+
+| Government | Player-member franchise |
+|---|---|
+| Republic | **All members** vote in leader elections + referendums |
+| Collective | **All members** vote in assembly measures + leader votes |
+| Technocracy | The player's **real Skill totals** count into the council-score electorate (their /skills numbers are their vote weight input, exactly as a citizen's score is) |
+| Feudal | **Officers and above** vote in the lord moot — the moot voters are the levy knights/officers of the Military System (Factions SPEC, Military addendum): claim-holders on the knight track + officer citizens |
+| Theocracy | Conclave votes belong to the faithful: player members **of the state faith** vote (ArgutusFaith present); members not of the faith do not |
+| Junta | **Officer-rank** members vote in council — Junta suffrage has its mechanism in the Military System (Factions SPEC, Military addendum): council votes belong to enlisted officers (Lieutenant+ on the rank ladder; the council IS the officer corps) |
+| Anarchist | **All members** vote in consensus rolls — and for players the roll is a REAL ballot input, not the citizens' abstract consensus roll |
+| Fascist / Monarchy / Warband | **No elections exist, so no votes.** Stated plainly: nobody in these factions gets a ballot, citizen or player. A player member's influence runs through rank and the graduation ladder (§25.2/§25.4) — climbing to officer/leader — never through a vote that never comes |
+
+**Rank gates** follow the citizen equivalents consistently:
+where a franchise is rank-gated (Feudal moot, Junta council), the
+§25.2 ranks map one-to-one (Recruit < Member < Officer < Leader);
+where citizens-recruits would be excluded, player recruits are
+too. A Theocracy's faith gate needs the Faith addon; without
+ArgutusFaith installed, the conclave franchise falls back to
+officer+ members (no faith data exists to gate on — modularity
+rule, FAITH-SPEC §F12).
+
+**Weight: one member, one vote.** Citizen votes resolve as
+**population-share blocs** per the §25.9 politics math (the
+citizenry's preference distribution applied to its headcount);
+player votes are **individual ballots added after the blocs are
+computed**. In a small faction a handful of player members can
+genuinely swing a close election. That is intended — it is the
+mechanical reason to recruit players into an NPC faction, and
+the reason an NPC faction's Director courts its player members.
+
+**NO PLAYER PRIVILEGE IN THE COUNT (Tyler's ruling, 2026-11-27 —
+hard principle).** A player member's vote is exactly one vote:
+never weighted, never a tiebreaker-by-status, never vetoed into
+effect by the Director. **If the citizen blocs outvote the player
+members, the result stands — full stop.** No recount mechanics,
+no "leader's prerogative" override in any government whose
+franchise produced the result, no quiet Director thumb on the
+scale. "If the NPCs outvote the player, then that's how it is —
+just get more powerful and sway people to your side."
+
+**Influence is the game — and it is earned through the existing
+systems only.** A player member who wants different outcomes has
+exactly the levers the simulation already runs on:
+- **Rank and contribution standing** (§25.2) — the franchise's
+  rank gates and the member's standing with the citizenry.
+- **Prosperity the citizens can feel** — pay reliability, food
+  security, low Dread: the same inputs as migration scoring
+  (§22 pull score). A member whose contracts keep the town fed
+  and paid is campaigning every day without calling it that.
+- **Ideology/faith campaigning** where those systems exist — a
+  player may fund and run persuasion through the §26 propaganda
+  mechanics (and Faith missionary equivalents) at the **same
+  costs and the same attribution risks** as NPC actors. No
+  player discount, no player stealth bonus.
+- **Delivery** — contracts completed and defense provided shift
+  citizen satisfaction blocs (below).
+- **Recruiting more PLAYER members** — each new member is a real
+  vote. Organizing is a legitimate path to power; a faction with
+  six organized player members wins votes a lone member loses.
+
+**Citizen blocs are PERSUADABLE, not fixed.** `PoliticsMath`
+bloc shares drift over time under sustained satisfaction (pay,
+food, safety, Dread) and sustained propaganda pressure — slowly,
+on the same pacing discipline as ideology (§26: season-scale,
+never a same-week flip from one speech). "Sway people to your
+side" is a real multi-week project with visible movement in the
+gazette's reported shares, not a button and not a bribe menu.
+
+**The loss is reported plainly.** When player members lose a
+vote, the results/gazette line shows their side's share like any
+other ("player members voted 1–4 against; the measure carried")
+— their votes were real, and the loss is real too. No softening,
+no asterisk.
+
+**What's on the ballot** (whatever the government actually
+decides by vote): leader elections (Republic/Collective/Junta
+council/Feudal moot/Theocracy conclave), ideology and faith
+**referendum** events (§26 movements reaching a vote; FAITH-SPEC
+settlement pressure reaching one), **civil-war mediation /
+recognition stances** (which splinter the faction recognizes,
+whether to mediate), **alliance approvals** where the government
+requires consent (Republic/Collective ratify; others per §25.9),
+and **expulsion votes** — the tyrant-member case: a member (NPC
+officer or PLAYER) whose conduct triggers an expulsion motion is
+voted on by the franchise. Expulsion of a player member by vote
+is real: they lose membership and rank (contribution record kept;
+rejoining starts at Recruit). The same ballot that empowers
+players can remove one — due process is the ballot itself.
+
+**Turnout is shown, split.** Results are theater/gazette material
+(§25.9 cadence rules) and the published result always reports
+turnout in two parts — the citizen share AND the player votes,
+listed separately (" carried 61% of citizens; player members
+voted 3–1 for") — so a player SEES their vote in the count.
+Abstentions are counted as abstentions, never silently assigned.
+
+**Abstention is the default.** No auto-vote, no "the Director
+votes your likely preference," no nagging beyond the one login
+notice per vote. The Director NEVER list (§25.7) carries the
+matching hard rule: a Director never casts, alters or pre-fills
+a player's ballot — including under REGENCY (§25.5), where the
+Director administers the vote (opens it, counts it, publishes
+it) but touches no player's choice.
+
+**Interactions.** GRADUATION (§25.4): once a player leads the
+faction it is a player faction and §25.10 no longer applies —
+the leader IS the government; remaining player members vote
+under the player-faction government's own Factions rules, not
+this section. A player member who is ALSO the subject of an
+expulsion ballot does not vote on their own expulsion (their
+ballot is excluded from that question only). Votes are pure
+logic targets for the Phase 9 build: `PoliticsMath.franchiseFor
+(government, rank, ofStateFaith)` (the gate) and
+`PoliticsMath.tally(citizenBlocs, playerBallots)` (blocs first,
+players added after, turnout split preserved) — both unit-tested
+when Phase 9 is built; this section is spec-only until then,
+like the rest of §25.
 
 ## 26. Ideology pressure — pushing ideas across borders (Tyler, 2026-11-27; Phase 9/10)
 
@@ -1978,3 +2125,336 @@ and faith schism as a §25.9 civil-war fault line. Faith and
 ideology (§26) are separate distributions sharing susceptibility
 inputs. ArgutusFaith EXTENDS the Factions altar system — it never
 duplicates it (anti-duplication rule, FAITH-SPEC §F3).
+
+**Religious warfare (added 2026-11-27, Tyler: "religious warfare
+will be a war type" — then escalated the same day: "integrate it"):**
+FAITH-SPEC §F11 defines religious war as a formal Factions war
+TYPE. It shipped in the v1.1 pass: ArgutusFaith 1.0.0 carries the
+religion registry, settlements, temples/holy sites and the CB
+evidence API; ArgutusFactions 1.3.0 carries the war-type machinery
+(type sets on wars, the declaration picker with evidence, Call to
+the Faithful, war score, the religious settlement terms, and the
+annexation gate). The NPC-side interlocks are the POW system
+(co-religionist prisoners released first — Faith marks them,
+§28.4) and the atrocity ledger (killing your own faith's civilians
+is the worst class, §28.4). See §28 for the v1.1 record.
+
+## 28. v1.1 "Generations" — implementation record (2026-11-27)
+
+Tyler approved all six systems in one order ("put it all in"),
+GUI-first, fully integrated, shipped to BOTH servers. ArgutusFaith's
+core runtime and Factions religious war were pulled into this same
+release by his escalation (FAITH-SPEC §F11/§F12; Factions 1.3.0).
+**Seasons ship DISABLED** (his correction): `seasons.enabled:
+false` in the deployed config on both servers; while off, every
+seasonal multiplier is exactly 1.0 (unit-tested invariant), no
+seasonal state advances, and the hub shows a "not yet enabled"
+line. One config flip enables the whole system later.
+
+### 28.1 Generations & families
+Citizens carry age (days), parents, partner, health, faith and
+ideology fields (NpcRecord). Housed+fed+stable adult pairs form
+households; births roll daily per pair (`generations.*` config);
+children are dependents (eat at a fraction, no work, count toward
+population tiers at `generations.child-tier-weight`, never toward
+the labor pool/desks). Aging runs on the daily cycle: child →
+adult at `child-days`, elder at `elder-days` (elders retire to
+RESIDENT and draw a pension transfer), death by age at a
+health-modified life expectancy. Inheritance blends (trait, faith,
+ideology) are pure logic in GenerationMath. The death waterfall
+gains CHILDREN/household as first heirs (DeathPurse childrenShare,
+paid before crew). `/npc family` shows households; memorials keep
+the full ledger.
+
+### 28.2 Seasons (integrated, disabled by default)
+SeasonMath: SPRING/SUMMER/AUTUMN/WINTER over `seasons.days-per-
+season` (default 7), day index persisted in the town store. When
+enabled it drives: farming output (winter near-zero), caravan
+speed and danger (winter roads worse, ice makes bridges lose
+their safety premium), tunnel/subway winter fare-demand inside
+the ladder caps, migration rolls favoring spring, autumn
+food-pressure warnings in the payroll panel, and festival
+alignment. When disabled, SeasonMath returns exactly 1.0 from
+every multiplier and the daily cycle never advances the index.
+
+### 28.3 Health & plague
+Every citizen has a HEALTH score (0-100). HealthMath carries the
+GOVERNMENT HEALTH TABLE (Tyler's binding modification): baseline
+propensity + care quality per government — Technocracy best
+sanitation, Collective strong public health, Theocracy
+faith-dependent (healing tenets raise care), Fascist strong
+hygiene with Dread stress harming, Republic average-good,
+Oligarchy purse-stratified (effectiveBaseline blends by purse),
+Monarchy average, Junta guards get military medicine, Feudal and
+Warband poor, Anarchist lowest-organized — plus doctrine
+adjustments (Scholarly +, Ascetic mixed). Daily drift toward the
+baseline is modified by crowding, work danger (quarry/guards) and
+age; effects route through ModifierStack caps (work rate
+-15%/+10%, lifespan modifier). PLAGUE (PlagueMath): outbreaks seed
+from vectors (caravan/migrant arrivals, crowding) at
+government-modified probability; spread by crowding/sanitation;
+outcomes by care quality + HEALER desk coverage (PRIEST grants
+partial coverage where Faith is absent); GUI responses are
+quarantine (closes transit/migration, slows spread, costs trade)
+and care priority (treasury per sick per day). Mortality is tuned
+low (<=3%/day worst care, ~0.1% best). Plague deaths run the
+normal death pipeline; bridge theater fires on outbreak start/end
+only.
+
+### 28.4 Prisoners & ransom
+War-policy per faction (KILL/CAPTURE, `/f` settings mirror in the
+NPC store): a lethal blow against an enemy guard/civilian in war
+may CAPTURE instead (CaptureMath; EntityDamage interception, the
+victim is taken at low health, never killed). Prisoners are held
+by the capturing faction/player (town.prisoners), states via
+NpcState.PRISONER: ransomed (config price = base + per-level,
+a transfer; labor credit reduces it), exchanged (GUI swap
+proposals), put to work (labor credit at a reduced fraction),
+released (grievance reduction), escaped (joins the migration
+pool), or executed — execution is the WORST atrocity class
+(EXECUTION_INFAMY = 2, full reparation track). Warband holders may
+hold prisoners as thralls (lower escape, no ransom). Domestic
+jail (caught thieves, §28.5) reuses the same machinery. Faith
+interlock: Faith's pending prisoner releases free co-religionist
+prisoners first (religious-war peace term). Killing a civilian
+whose faith matches the killer's faction state faith is forced
+atrocity + a persecution record in Faith (FAITH-SPEC §F11).
+
+**DESCOPE (Tyler, 2026-11-27, later the same day):** the full
+prison system — facility tiers beyond basic holding, sentencing,
+escape projects, commutation/bribery, negotiation — was moved OUT
+of this plugin into a separate addon, **ArgutusJustice**
+(`~/workspace/argutus-justice/SPEC.md`), because "add it in as a
+separate module." What v1.1 keeps is exactly what this section
+describes: the POW stockade holding (capture, ransom, exchange,
+work, escape rolls, execution law) and domestic jail for caught
+thieves. When ArgutusJustice is installed it supersedes that
+holding through integration hooks (existing holds migrate into
+Justice records); without it, this section is the whole story.
+
+### 28.5 Crime & smuggling
+CrimeMath: crime-prone traits (RESTLESS, SLY) in hardship
+(unpaid/hungry/high-Dread) may steal small amounts from the
+owner's stores (goods convert at a loss — never a faucet); guard
+coverage catches a share: fines (transfers to the owner), domestic
+jail (§28.4), or release. Smuggling: NPC caravans evade high
+tolls with probability rising in the toll; route guards catch a
+share (fine = toll x `crime.smuggler-fine-multiplier` to the
+route owner). Black market: shadow-board contracts appear under
+monopoly/toll pressure — anonymous, no escrow, a scam fraction is
+modeled; guards reduce their frequency. Crime stats live in the
+standing panel data + town.crimeLog.
+
+### 28.6 Ports & ships (transport mode 5)
+TransportMath.Mode already carried SHIP; v1.1 fixes its ladder
+place explicitly (ShipMath + ladder tests): build 1.5x, danger
+0.5x (between tunnel 0.35 and bridge 0.7), fare cap 1.25x,
+maintenance 1.5x — cost order ROAD < SHIP < BRIDGE < TUNNEL <
+SUBWAY, safety order SUBWAY < TUNNEL < SHIP < BRIDGE < ROAD.
+PORT and LIGHTHOUSE and JAIL and STATION join the template set.
+Ships are built assets: commissioned at a port (ShipMath.bill —
+wood/iron/wool), built by NPC builders from the material chest as
+a consume-only project, with capacity + condition; sea routes
+(town.routes, mode SHIP) carry caravans-by-sea, migration and NPC
+trade; port fees mirror toll posts; war blockades close enemy
+sea routes grievance-free. PLAYER PASSAGE IS FREIGHT-ONLY in 1.1:
+no physical player sailing (named in the release report, per the
+brief's fallback — no teleport-with-delay fakery). Routes for all
+modes live in the transport panel: marks, build bridge/tunnel/
+subway/sea, toll setting within grade-scaled caps, tunnel->subway
+conversion, and infrastructure requests (COMMISSION / EXTENSION /
+TRANSIT) between factions with escrowed offers.
+
+### 28.7 Phase 8 runtime wiring (completed in this pass)
+Citizen requests (own-purse escrow, player-first by construction —
+only players can claim, delivery from inventory in the Requests
+panel), festivals (market-day spending surge + per-government
+signature observance stipend transfer + gazette line), caravans
+(daily inter-faction trade caravans: treasury-to-treasury
+transfers, route-aware tolls and danger, missionaries drift one
+citizen's faith when Faith is present), veterans (seniority titles
+in nameplates, training aura in ModifierStack, memorial/hall
+listing in the family panel), and the transport network of §28.6.
+Phase 9/10 runtime (NPC factions, Director, politics, ideology
+distributions) remains spec-only, as ordered.
+
+### 28.8 Guide book
+ArgutusCore guide grows 18 -> 28 pages (NPCs, workers & desks,
+towns & companies, generations & seasons, health & plague, war &
+law, prisoners, roads/ships/tolls, faith, religious war); Core
+bumps to 1.5.2 and the live data-folder guide-pages.txt is
+replaced on both servers so existing players' /guide updates.
+
+### 25.11 Espionage (Phase 9, first item — Tyler 2026-11-27)
+
+Espionage is the FIRST build item of the Phase 9 slot; its customers
+are politics, ideology, faith campaigns, and coups. Agents are
+recruited citizens or players planted in a foreign faction.
+ACCESS LEVELS (by cover depth): Resident (public facts), Worker
+(treasury band, stockpile levels), Desk/Officer (garrison strength,
+plots, faith/ideology state) — reports carry the access level and an
+accuracy band; stale reports decay. MISSIONS: observe, steal funds
+(small, ledgered, attribution roll), steal documents (war plans,
+ballot intentions), sabotage stockpiles (bounded loss, fire-risk
+roll), boost ideology/faith campaigns (the REAL channel for §25.6/
+Faith proselytizing pressure — campaigns without agents are
+whispers). NO assassination — observation, theft, sabotage,
+influence only. COUNTER-INTELLIGENCE: sweeps (treasury cost, catch
+chance by guard/investigator staffing), double agents (a caught spy
+may be turned — feeds false reports), exposed spies route to
+ArgutusJustice (trial / exchange / quiet execution under existing
+atrocity law — executing a spy is ledgered like any execution).
+GOVERNMENT DEFENSES: Fascist National Unity (citizen loyalty checks
+raise exposure), Technocracy surveillance (sweep efficiency up).
+DIRECTOR NEVER (addition): no Director runs agents against PLAYER
+factions offensively — NPC espionage against players is defensive
+observation only (handicap law). DATA HOOKS PRE-PROVISIONED IN
+v1.1: NpcRecord already carries faith/ideology fields; cover state
+will ride the same map-based stores (no schema break planned).
+
+### 25.12 Autonomous growth loop (Phase 9 — Tyler 2026-11-27)
+
+Every NPC faction's Director runs this loop on the daily cycle,
+inside the handicap block (claim cap ~1/3 of player allowance,
+build cadence 0.7x, cautious reserves). NPC factions are SEEDED
+SMALL at Phase 9 launch (config count, suitable unclaimed land,
+respectful distance from player capitals) and GROW — never spawned
+full-grown. STAGES: Seedling (hall + housing + food source) →
+Hamlet → Town → City, on the same population-tier ladder players
+climb. THE LOOP, in dependency order (steps may not be skipped):
+(1) FOOD SECURITY — farms/fisheries + reserve target (days of food
+per citizen, config) before any population push; (2) HOUSING —
+beds ahead of citizens by a margin, stock or APPROVED blueprints,
+real materials, buy contracts on shortfall; (3) POPULATION —
+migrants won on honest merits (food, pay, safety, schools,
+temples), natural increase via generations, modest unaligned-pool
+hiring at handicapped cadence; (4) JOBS — desks/posts/company
+foundings absorb citizens (unemployment brakes growth); (5)
+TERRITORY — claims ONLY when population presses claim capacity
+AND treasury holds claim cost + reserve floor; contiguous, toward
+valued land per persona; (6) INSTITUTIONS — at thresholds the plan
+queues school (child threshold), temple (faith threshold), jail
+(crime threshold), market/dock/roads as trade warrants.
+BRAKES: upkeep scales with size; unemployment or food deficit
+PAUSES expansion and claim-buying; treasury below reserve floor =
+consolidation mode (housing/food fixes only); shocks and wars
+divert to recovery. GOVERNMENT FLAVOR: Warband absorbs/raids
+within war rules (still no offensive war vs players); Collective
+equalizes before expanding; Feudal splinters into fiefs; Theocracy
+follows faith spread; Oligarchy grows only where profit shows.
+PERSONAS steer targets (Builder fast tiers, Miser slow + over-saved,
+Merchant trade-first, Militant garrisons within the law).
+VISIBILITY: gazette tier-ups, visible claim growth, caravans — a
+player watches a neighbor grow over weeks. MIRROR: a Viceroy-mandate
+Director runs the SAME loop for a player leader (targets set in
+/f); Advisor mode reports readiness ("food for 9 days, 3 beds
+free — ready to recruit"). One engine, two masters.
+TESTS (Phase 9): loop ordering (no claim purchase while food <
+reserve; no recruitment push while beds < citizens), brake behavior
+under deficit, seed-state shape.
+
+MIRROR REQUIREMENT (Tyler 2026-11-27 15:56 — a requirement, not
+an aside): the growth loop ALSO runs in PLAYER factions with NPCs
+ENABLED (the §28 toggle). Organic population change (generations
+births, migrants attracted by real conditions) happens regardless —
+that is the world living, not Director action. The leader sets a
+GROWTH POSTURE in /f: MAINTAIN (default — balance food/housing/jobs
+for current population, flag shortfalls, no deliberate expansion),
+GROW (recruit/hire toward a leader-set population target, build
+housing/institutions ahead, queue claim purchases for leader
+ONE-CLICK approval — claims are NEVER auto-bought in a player
+faction at any mandate; land is the leader's signature),
+CONSOLIDATE (hiring freeze, no new builds beyond food/housing
+fixes, natural departures allowed). MANDATES: Advisor reports
+readiness + proposes; Steward executes MAINTAIN and the
+food/housing parts of GROW within budget caps; Viceroy executes
+GROW fully except claim purchases (approval queue) and NEVER-list
+items. Posture + target live in the /f Director panel with the
+live dashboard (food days, free beds, unemployment, treasury-floor
+status) — the leader sees what the Director sees. NPCs OFF = no
+growth engine. All caps and the treasury floor bind: a player
+faction in deficit gets consolidation behavior even in GROW
+posture — the engine reports why it paused instead of spending
+the faction into the grave.
+
+### 28.9 The Warlord Path — zero-build guarantee (Tyler 2026-11-27)
+
+A faction leader may place ZERO blocks toward faction progression
+and lose nothing. With a Director mandate (Steward/Viceroy) and a
+growth posture (§25.12), ALL construction (catalog or approved
+blueprints), staffing, feeding, contracting and upkeep runs
+autonomously; the leader's hands are for what they enjoy — combat,
+exploring, one signature build. NO system may require the LEADER
+personally to build, craft a specific item, or stand at a specific
+block: requirements bind the FACTION (materials, money, citizens),
+never the leader's hands. Management acts (designating chests,
+queueing a project, setting points) may be done by any officer and
+are not construction.
+ZERO-BUILD AUDIT of v1.1 (performed 2026-11-27): generations,
+seasons, health/plague, prisoners, crime, ports/ships, requests,
+festivals, caravans, education, shocks, the NPC toggle — none
+requires the leader to place a block or craft an item; materials
+arrive via workers and buy contracts; buildings rise from citizen
+builders; designated player buildings (§28.10) are an OPTION for
+players who love building, never a requirement. Audit result:
+NO VIOLATIONS FOUND.
+
+### 28.10 Late additions shipped in v1.1 (Tyler 2026-11-27, afternoon)
+
+- PER-FACTION NPC TOGGLE (§28.10a): npcsEnabled per faction
+  (default on, config npcs.default-enabled), leader-only in hub +
+  /npc toggle, 3-day anti-flap cooldown, graceful wind-down over
+  npcs.winddown-days (citizens emigrate with purses/households/
+  faith intact; wages paid out first, shortfall recorded as ledger
+  debt — ToggleMath payout invariant tested), tiers frozen and
+  grandfathered, migration destinations filter NPCs-off factions,
+  births/hiring pause. NPC factions (Phase 9) cannot toggle off.
+- EDUCATION (§28.10b): SCHOOL building in the catalog; TEACHER
+  role; children accrue education (school + teacher = full rate,
+  temple school = half), kept for life; rate bonus per tier inside
+  the 50% cap via EducationMath; literacy gate for Banker/Broker;
+  officer/priest eligibility requires schooling (Phase 9/Faith
+  consumers). Families weight schooled factions in migration —
+  scorer input noted for the Phase 9 politics pass.
+- SHOCKS (§28.10c): seasons-independent event engine (ShockMath):
+  mine collapse, warehouse fire, harvest blight, flood, caravan
+  wreck, well contamination at shocks.daily-chance (default 0.02/
+  town/day, 0 disables); hard caps (food loss 25%, citizen deaths
+  <= shocks.max-citizen-deaths default 1); state-level effects
+  only — no world griefing, no player damage, no claim deletion;
+  gazette/bridge posts for every shock.
+- PLAYER-DESIGNATED BUILDINGS (§28.10d): no player is ever
+  required to build (catalog + citizen builders cover everything);
+  a player MAY designate their own structure via /npc point
+  <cells|guard|classroom|altar|dock> + /npc designate <TYPE>.
+  BuildingValidator: functional checklist only (points, footprint
+  band, own claim), capacity derived from the build (cells from
+  iron bars, beds, lecterns), prison security from construction
+  capped at the catalog maximum 0.85, plaque credits the builder.
+  Designation is leader-gated (FactionsHook exposes leader only —
+  officer designation is a named hook API gap). BLUEPRINT CAPTURE
+  of designated buildings lives in ArgutusCore's blueprint service
+  (registry/capture/export/approval) — see Core 1.6.0.
+- BUILD CATALOG (§28.10e): SCHOOL, SHRINE, TEMPLE, CATHEDRAL,
+  PRISON, JAIL templates all in Templates (footprints + government
+  styles). Churches register with ArgutusFaith (holy-site tiers);
+  PRISON/JAIL blueprints carry ArgutusJustice's facility data —
+  builders raise them now, Justice wires operation in its slot.
+  Registration hook: building types are data (template name +
+  footprint + required points in BuildingValidator), so modules
+  add types without forking the catalog.
+
+
+## INTERFACE LAW (Tyler 2026-11-27 — standing rule, all plugins in the stack)
+
+Every player-facing function ships TWICE: (1) a GUI path in the
+relevant hub/panel — the primary surface: buttons, lists, confirms,
+progress displays — and (2) a TEXT COMMAND with FULL functional
+parity: anything doable in the GUI is doable by command and vice
+versa, never a stub, never read-only. Commands follow the house
+pattern (hub command + subcommands, tab completion, help output).
+Admin/RCON surfaces keep the house pattern (console status/override
+commands) IN ADDITION, not instead. Controller parity rides on the
+GUI side. Every release report carries an interface-parity line per
+plugin; an exception is named explicitly as parity debt with the
+release that closes it — silence is not a waiver.
