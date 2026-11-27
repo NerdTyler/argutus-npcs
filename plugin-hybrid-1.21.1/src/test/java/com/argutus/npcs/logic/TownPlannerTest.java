@@ -1,0 +1,12 @@
+package com.argutus.npcs.logic;
+import org.junit.jupiter.api.Test; import static org.junit.jupiter.api.Assertions.*;
+import com.argutus.npcs.logic.PopulationTiers.Tier; import java.util.*;
+class TownPlannerTest {
+    @Test void noTierNoQueue(){ assertTrue(TownPlanner.buildQueue(Tier.NONE,"republic","",Set.of("farmer"),Map.of()).isEmpty()); }
+    @Test void anarchistNeverPlans(){ assertTrue(TownPlanner.buildQueue(Tier.CITY,"anarchist","industrial",Set.of("miner"),Map.of()).isEmpty()); }
+    @Test void housesComeFirstAndScale(){ var q=TownPlanner.buildQueue(Tier.TOWN,"republic","",Set.of(),Map.of()); assertEquals("CITIZEN_HOUSE", q.get(0).template()); assertEquals(4, q.stream().filter(p->p.template().equals("CITIZEN_HOUSE")).count()); }
+    @Test void industryShopsFollowIndustries(){ var q=TownPlanner.buildQueue(Tier.HAMLET,"monarchy","",Set.of("farmer","miner"),Map.of()); var names=q.stream().map(TownPlanner.Project::template).toList(); assertTrue(names.contains("BAKERY")); assertTrue(names.contains("SMITHY")); assertFalse(names.contains("TACKLE_SHOP")); }
+    @Test void signatureAndTownHallAreTierGated(){ var hamlet=TownPlanner.buildQueue(Tier.HAMLET,"fascist","",Set.of(),Map.of()).stream().map(TownPlanner.Project::template).toList(); assertFalse(hamlet.contains("MONUMENT")); assertFalse(hamlet.contains("TOWN_HALL")); var city=TownPlanner.buildQueue(Tier.CITY,"fascist","",Set.of(),Map.of()).stream().map(TownPlanner.Project::template).toList(); assertTrue(city.contains("MONUMENT")); assertTrue(city.contains("TOWN_HALL")); }
+    @Test void doctrineOverlays(){ var agrarian=TownPlanner.buildQueue(Tier.TOWN,"republic","agrarian",Set.of(),Map.of()).stream().map(TownPlanner.Project::template).toList(); assertTrue(agrarian.contains("BARN")); var ascetic=TownPlanner.buildQueue(Tier.TOWN,"republic","ascetic",Set.of(),Map.of()).stream().map(TownPlanner.Project::template).toList(); assertFalse(ascetic.contains("MARKET_STALL")); var mercantile=TownPlanner.buildQueue(Tier.TOWN,"republic","mercantile",Set.of(),Map.of()).stream().map(TownPlanner.Project::template).toList(); assertTrue(mercantile.contains("MARKET_HALL")); }
+    @Test void shortfallFlowsFromStorage(){ var q=TownPlanner.buildQueue(Tier.HAMLET,"republic","",Set.of(),Map.of("BRICKS",40)); var house=q.get(0); assertFalse(house.shortfall().containsKey("BRICKS")); assertTrue(house.shortfall().containsKey("WOOL")); }
+}

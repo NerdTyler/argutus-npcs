@@ -1,0 +1,77 @@
+package com.argutus.npcs.logic;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Building template layouts (SPEC §19). Pure logic: returns relative
+ * block placements "dx,dy,dz,MATERIAL" for a template under a
+ * government style. The build engine places these one by one from real
+ * storage materials, only into air/replaceable blocks, never replacing
+ * anything already there. Doorways are left as open gaps (no door
+ * blocks) so NPC pathing never fights a door.
+ */
+public final class Templates {
+    private Templates() {}
+
+    /** Footprint {width, depth, wallHeight} per template family. */
+    public static int[] footprint(String template) {
+        return switch (template) {
+            case "CITIZEN_HOUSE" -> new int[]{5, 5, 3};
+            case "HUT" -> new int[]{4, 4, 2};
+            case "MARKET_STALL" -> new int[]{3, 3, 2};
+            case "WATCHTOWER" -> new int[]{3, 3, 6};
+            case "WAREHOUSE" -> new int[]{7, 7, 4};
+            case "TOWN_HALL", "MARKET_HALL" -> new int[]{9, 7, 4};
+            case "MONUMENT", "KEEP", "COURTHOUSE", "TEMPLE", "GRANARY", "ARENA", "BARRACKS", "MANOR", "INFRASTRUCTURE_HUB" ->
+                    new int[]{7, 7, 5};
+            default -> new int[]{6, 6, 3}; // shops and workshops
+        };
+    }
+
+    public static List<String> layout(String template, String governmentId) {
+        BuildMaterials.Style style = BuildMaterials.styleFor(governmentId);
+        String primary = style.primaryMaterial();
+        int[] fp = footprint(template);
+        int w = fp[0], d = fp[1], h = fp[2];
+        List<String> out = new ArrayList<>();
+        boolean stall = template.equals("MARKET_STALL");
+        for (int x = 0; x < w; x++) {
+            for (int z = 0; z < d; z++) {
+                out.add(x + ",0," + z + "," + primary); // floor
+                boolean edge = x == 0 || z == 0 || x == w - 1 || z == d - 1;
+                if (!edge) continue;
+                boolean corner = (x == 0 || x == w - 1) && (z == 0 || z == d - 1);
+                boolean doorGap = z == d - 1 && x == w / 2;
+                for (int y = 1; y <= h; y++) {
+                    if (doorGap && y <= 2) continue;
+                    if (stall && !corner && y > 1) continue; // open-air stall: posts + roof only
+                    String mat = corner ? "OAK_LOG" : primary;
+                    if (!corner && y == h && (x + z) % 3 == 0) mat = "GLASS"; // window band
+                    out.add(x + "," + y + "," + z + "," + mat);
+                }
+            }
+        }
+        // Roof: full slab of planks at h+1.
+        for (int x = 0; x < w; x++) {
+            for (int z = 0; z < d; z++) {
+                out.add(x + "," + (h + 1) + "," + z + ",OAK_PLANKS");
+            }
+        }
+        // Interior flavour by family: carpet in houses, counter in shops, torch pillar in halls.
+        if (template.equals("CITIZEN_HOUSE") || template.equals("HUT")) {
+            out.add("1,1,1,RED_WOOL");
+            out.add("2,1,1,WHITE_WOOL");
+        } else if (!stall && !template.equals("WATCHTOWER")) {
+            for (int x = 1; x < w - 1; x++) out.add(x + ",1,1,OAK_PLANKS"); // counter / bench row
+        }
+        if (template.equals("WATCHTOWER")) {
+            out.add("1," + (h + 2) + ",1,TORCH");
+        }
+        return out;
+    }
+
+    public static int blockCount(String template, String governmentId) {
+        return layout(template, governmentId).size();
+    }
+}

@@ -1,0 +1,68 @@
+# ArgutusNpcs — an addon for ArgutusFactions
+
+Citizens and paid workers for the Argutus Minecraft stack: towns that
+feel inhabited, work crews that do the chores, NPC companies that
+trade on the contract board, and factions that literally build
+themselves houses, shops and roads — all as an **optional addon**.
+ArgutusFactions runs fully and unchanged without this jar; drop
+ArgutusNpcs in alongside it and the NPC layer turns on.
+
+**Install:** put `ArgutusNpcs.jar` in `plugins/` next to
+ArgutusFactions. Optional unlocks:
+
+- **+ ArgutusCompanies** → NPC companies, flavor contracts, contract
+  supply for town building.
+- **+ ArgutusCore** → the shopkeeper desk opens the real market GUI.
+- **+ Vault** → player-wallet wages, fees and reparations.
+
+Without ArgutusFactions the addon still loads and player-owned
+workers run; every faction-dependent system stays off with a clear
+console message (see SPEC §1.1 for the full dependency matrix).
+
+## Status (2026-11-27): v1.0.0 — IMPLEMENTED
+
+- Full design + implementation record in [SPEC.md](SPEC.md).
+- Citizens (housing, food, purses, service desks), workers (Farmer,
+  Woodcutter, Fisher, Miner, Digger, Guard, Hauler, Builder at 28% of
+  player rate, output to chests only — no Jobs money, no Skill XP, no
+  auto-sell, config-locked), the money loop with population tiers,
+  the government/doctrine/company trait stack, self-founding NPC
+  companies with a daily director, town building + roads from real
+  materials, atrocity & outlaw punishment for civilian kills, Dread
+  (fear tactics) for own kills, the death-purse waterfall, and
+  inter-faction migration.
+- Both modules ship `enabled: true` in config; every number is a
+  config key.
+
+## Builds
+
+- `plugin-vanilla-build/` — Paper 26.3 (JDK 25), version `1.0.0`
+- `plugin-hybrid-1.21.1/` — MC 1.21.1 / Youer (JDK 21 target), version `1.0.0-hybrid1`
+
+Build (per variant, from its directory):
+
+```bash
+export JAVA_HOME=~/workspace/jdks/jdk-25.0.5.1+2
+export MAVEN_OPTS="-Djava.net.preferIPv4Stack=true"
+~/workspace/tools/apache-maven-3.9.11/bin/mvn \
+  -s /home/hatch/.m2/settings.xml \
+  -Dmaven.repo.local=/home/hatch/.m2/repository \
+  clean package
+```
+
+The unit tests per variant cover the pure logic (economy, trait
+stack, town planner, atrocity, Dread, death waterfall, migration,
+transport ladder/tolls/upgrades).
+
+## Roadmap — v1.1 "Alive" (SPEC §24)
+
+Approved 2026-11-27. **Already in 1.0.0:** the on-demand **Gazette**
+(`/npc gazette`, `/gazette` — never auto-posted, never bridged) and
+**Barks** (local in-game flavor speech keyed to real NPC state,
+structurally excluded from the bridge). Specced with tested pure
+logic, runtime in 1.1: citizen purse-funded requests, per-government
+festivals, escorted caravans, the four-mode **transport network**
+(roads / bridges / tunnels / subways) with first-class tolls, route
+expansions + upgrades (incl. tunnel→subway conversion),
+infrastructure requests (commission / extension / transit), and
+veterans with the memorial wall.

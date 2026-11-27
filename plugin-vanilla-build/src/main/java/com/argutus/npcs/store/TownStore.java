@@ -1,0 +1,121 @@
+package com.argutus.npcs.store;
+
+import org.bukkit.configuration.file.YamlConfiguration;
+
+import java.io.File;
+import java.io.IOException;
+import java.util.*;
+
+/**
+ * YAML persistence for everything that is not an NpcRecord: designated
+ * stores (material/food chests) per owner, build plots, active/finished
+ * build projects, roads, NPC-company bookkeeping, abstract company
+ * storage counts, and the daily-processing watermark. Data lives in
+ * town.yml next to npcs.yml. All structures are plain maps/lists so the
+ * manager can keep them typed in memory and flush wholesale.
+ */
+public final class TownStore {
+    private final File file;
+    public final Map<String, Map<String, String>> stores = new LinkedHashMap<>();      // ownerKey -> {material, food, plot, cancelMode}
+    public final List<Map<String, Object>> projects = new ArrayList<>();              // build projects (active + recent)
+    public final List<Map<String, Object>> roads = new ArrayList<>();                 // road segments
+    public final Map<String, Map<String, Object>> npcCompanies = new LinkedHashMap<>(); // companyId -> bookkeeping
+    public final Map<String, Map<String, Integer>> companyStorage = new LinkedHashMap<>(); // companyId -> item -> count
+    public final Map<String, Map<String, Object>> atrocity = new LinkedHashMap<>();   // playerUuid -> {infamy, lastDecay, outlawUntil, debt, debtOwnerType, debtOwnerId, killLog}
+    public final List<String> grievances = new ArrayList<>();                          // "victimFactionId|killerFactionId|epochMillis"
+    public final Map<String, Double> bounties = new LinkedHashMap<>();                 // outlawUuid -> funded bounty pool (seized debt only)
+    public final Map<String, Integer> dread = new LinkedHashMap<>();                   // ownerKey -> Dread stacks (fear tactics, own-kills)
+    public final List<Map<String, Object>> memorials = new ArrayList<>();              // death records incl. purse waterfall distribution
+    public final Map<String, Map<String, Object>> migrations = new LinkedHashMap<>();  // npcId -> {arrival, dest-faction, last-migration}
+    public final List<String> departures = new ArrayList<>();                          // "factionId|npc|destName|reasons|date" recent departure log
+    public final List<String> events = new ArrayList<>();                              // gazette event log: "epochMillis|type|npc|actor|detail" (capped)
+    public String lastDailyDate = "";
+    public String lastWeeklyTaxDate = "";
+
+    public TownStore(File dataFolder) { this.file = new File(dataFolder, "town.yml"); }
+
+    public void load() {
+        if (!file.exists()) return;
+        YamlConfiguration y = YamlConfiguration.loadConfiguration(file);
+        lastDailyDate = y.getString("last-daily-date", "");
+        lastWeeklyTaxDate = y.getString("last-weekly-tax-date", "");
+        for (Map<?, ?> m : y.getMapList("stores")) {
+            Map<String, String> s = new LinkedHashMap<>();
+            m.forEach((k, v) -> s.put(String.valueOf(k), String.valueOf(v)));
+            stores.put(s.getOrDefault("owner", ""), s);
+        }
+        for (Map<?, ?> m : y.getMapList("projects")) projects.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("roads")) roads.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("npc-companies")) {
+            Map<String, Object> c = cast(m);
+            npcCompanies.put(String.valueOf(c.get("company-id")), c);
+        }
+        for (Map<?, ?> m : y.getMapList("memorials")) memorials.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("migrations")) {
+            Map<String, Object> mm = cast(m);
+            migrations.put(String.valueOf(mm.get("npc")), mm);
+        }
+        departures.addAll(y.getStringList("departures"));
+        events.addAll(y.getStringList("events"));
+        for (Map<?, ?> m : y.getMapList("atrocity")) {
+            Map<String, Object> a = cast(m);
+            atrocity.put(String.valueOf(a.get("player")), a);
+        }
+        grievances.addAll(y.getStringList("grievances"));
+        var bsec = y.getConfigurationSection("bounties");
+        if (bsec != null) for (String k : bsec.getKeys(false)) bounties.put(k, bsec.getDouble(k));
+        var dsec = y.getConfigurationSection("dread");
+        if (dsec != null) for (String k : dsec.getKeys(false)) dread.put(k, dsec.getInt(k));
+        var sec = y.getConfigurationSection("company-storage");
+        if (sec != null) {
+            for (String companyId : sec.getKeys(false)) {
+                Map<String, Integer> items = new LinkedHashMap<>();
+                var sub = sec.getConfigurationSection(companyId);
+                if (sub != null) for (String item : sub.getKeys(false)) items.put(item, sub.getInt(item));
+                companyStorage.put(companyId, items);
+            }
+        }
+    }
+
+    private static Map<String, Object> cast(Map<?, ?> m) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        m.forEach((k, v) -> out.put(String.valueOf(k), v));
+        return out;
+    }
+
+    public void save() throws IOException {
+        YamlConfiguration y = new YamlConfiguration();
+        y.set("last-daily-date", lastDailyDate);
+        y.set("last-weekly-tax-date", lastWeeklyTaxDate);
+        y.set("stores", new ArrayList<>(stores.values()));
+        y.set("projects", projects);
+        y.set("roads", roads);
+        y.set("npc-companies", new ArrayList<>(npcCompanies.values()));
+        y.set("memorials", memorials);
+        y.set("migrations", new ArrayList<>(migrations.values()));
+        y.set("departures", departures);
+        y.set("events", events.size() > 300 ? events.subList(events.size() - 300, events.size()) : events);
+        y.set("atrocity", new ArrayList<>(atrocity.values()));
+        y.set("grievances", grievances);
+        for (var e : bounties.entrySet()) y.set("bounties." + e.getKey(), e.getValue());
+        for (var e : dread.entrySet()) y.set("dread." + e.getKey(), e.getValue());
+        for (var e : companyStorage.entrySet()) {
+            for (var item : e.getValue().entrySet()) {
+                y.set("company-storage." + e.getKey() + "." + item.getKey(), item.getValue());
+            }
+        }
+        y.save(file);
+    }
+
+    public Map<String, String> storeFor(String ownerKey) {
+        return stores.computeIfAbsent(ownerKey, k -> {
+            Map<String, String> s = new LinkedHashMap<>();
+            s.put("owner", k);
+            s.put("material", "");
+            s.put("food", "");
+            s.put("plot", "");
+            s.put("cancelMode", "stay");
+            return s;
+        });
+    }
+}

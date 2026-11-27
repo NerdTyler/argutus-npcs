@@ -1,0 +1,184 @@
+# ArgutusNpcs 1.0.0 - an addon for ArgutusFactions. Every number from SPEC.md lives here.
+# Modules ship ENABLED (Tyler's order for the 1.0.0 deployment); set false to disable a module.
+modules:
+  citizens:
+    enabled: true
+  workers:
+    enabled: true
+
+timezone: "America/Detroit"
+daily-reset-time: "04:00"        # wages/food/upkeep processed here, Detroit time
+
+caps:
+  workers-per-player: 3
+  workers-per-company: 10
+  workers-per-faction: 10
+  citizens-per-faction: 20
+  citizens-per-company: 10
+  npcs-per-server: 80              # hard entity budget for the ThinkPad (SPEC: Performance)
+  npcs-per-chunk: 8
+
+workers:
+  rate-fraction-of-player: 0.28    # workers work at 28% of a player's rate - never equal
+  base-wage-per-day: 25            # before trait/level multipliers
+  hire-fee: 100
+  food-units-per-day: 2            # 1 unit = one bread-equivalent from storage
+  work-radius-blocks: 24           # bounded work zone around the assigned station/claim
+  work-near-owner-blocks: 64       # work only while an owner/member is within this range
+  requires-loaded-chunk: true
+  requires-bed: true
+  unpaid-warning-days: 1
+  unpaid-strike-days: 2
+  unpaid-quit-days: 3
+  level-perk-cap: 10               # perk power caps here; levels past it are prestige only
+  level-max-rate-bonus-percent: 25
+
+citizens:
+  food-units-per-day: 2
+  hire-fee: 50                     # BURNED on hire (sink)
+  daily-wage: 10                   # stipend paid owner -> citizen purse (transfer, SPEC: Money loop)
+  admin-fee-per-day: 1             # BURNED per citizen per day (the loop's standing sink)
+  daily-upkeep: 5                  # legacy foundation key; superseded by daily-wage + admin-fee in the money loop
+  flavor-contract-min-reward: 20
+  flavor-contract-max-reward: 120
+  flavor-contract-treasury-cap-percent: 5   # one contract may not exceed this % of treasury
+
+purse:
+  tax-floor: 250                   # purse balance below this is never taxed (mirrors Factions' 250 player floor)
+  tax-percent-weekly: 10           # weekly tax on the balance ABOVE the floor, paid to the faction treasury
+  spend-fraction-of-income: 0.80   # citizens spend this share of each day's income locally
+  spend-food-percent: 40           # of daily spending: food bought from owner storage / local farmers
+  spend-goods-percent: 35          # goods listed by local players
+  spend-services-percent: 25       # services at owner desks (returns to owner treasury/company)
+
+labor-pool:
+  company-free-workers: 3          # a company may hire this many NPC workers with no population tie
+  tenancy-fee-per-worker-per-day: 5  # per NPC worker above the free base, paid company -> host faction
+
+population:
+  hamlet-at: 5                     # qualifying citizens = housed + fed + paid, all three
+  town-at: 10
+  city-at: 20
+  hamlet-claim-bonus: 2
+  town-claim-bonus: 5
+  city-claim-bonus: 10
+  town-xp-bonus-percent: 5         # player Skill XP for work in a populated claim (additive, under the +50% global cap)
+  city-xp-bonus-percent: 10
+
+npc-companies:
+  max-per-faction-per-industry: 1
+  max-server: 6
+  auto-approve-all: false          # governments without an auto-rule need leader approval in /npc Town
+  founding-loan: 1000              # from the host faction treasury, recorded as company DEBT (not spawned money)
+  player-first-window-hours: 12    # contracts sit player-only this long before an NPC company may accept
+  bid-discount-percent: 15         # NPC companies bid this much worse than a comparable player bid
+  debt-threshold-days: 3           # treasury below threshold this many consecutive days -> Companies debt flow
+  wind-down-after-debt-days: 6     # ...and this many -> wind down, citizens released
+  rival-wind-down-days: 7          # a player founding the same industry+territory starts this countdown
+  hire-reserve-days: 7             # director only hires with at least this many days of payroll in reserve
+  expand-reserve-days: 14          # director only expands claims with at least this much reserve
+
+building:
+  blocks-per-hour: 120             # builder/hauler placement rate per worker (slow on purpose)
+  max-terrain-delta-blocks: 3      # flattening limit; planner refuses plots needing more
+  max-cut-depth-blocks: 2          # roads/buildings never dig deeper than this
+  queue-per-faction: 1             # build projects run one at a time per owner
+  cancel-mode-default: "stay"      # leadership GUI toggle at project start: "stay" (half-built remains) or "dismantle"
+
+roads:
+  npc-efficiency-bonus-percent: 10 # NPC pathing/worker efficiency on completed roads
+  player-speed-enabled: false      # OPEN (SPEC Q13): any player speed effect on faction roads is OFF unless Tyler approves
+  maintenance-money-per-block-per-day: 0.02
+  maintenance-material-per-blocks: 50  # 1 unit of road material per this many blocks, per day
+  decay-days-per-stage: 7          # unmaintained: worn at 7d, path at 14d, gone at 21d
+  max-bridge-length-blocks: 12
+  max-slope-step-blocks: 1
+
+contracts:
+  npc-fallback-window-hours: 24    # no taker for this long -> an NPC company may supply (worse price/speed, SPEC: Logistics)
+  urgency-premium-percent: [0, 15, 35, 60]  # tiers: standard / priority / urgent / desperate, on top of market reference
+  partial-payment-enabled: true    # batches landing in the material chest are paid proportionally from escrow as they land
+  supplier-alerts-opt-in: true     # players opt in per job; alerts match contract type to ArgutusCore job
+
+guards:
+  defensive-only: true
+  leash-radius-blocks: 32          # guards never chase beyond this from their post
+
+atrocity:
+  reparation: 250                  # per civilian kill, charged to the killer, paid to the victim's owner/treasury
+  reparation-window-hours: 1       # repeat kills of the same owner's NPCs inside this window halve reparations (infamy full)
+  infamy-decay-days: 7             # infamy decays 1 point per this many days
+  outlaw-infamy: 3                 # infamy at/above this = OUTLAW
+  outlaw-days: 3                   # outlaw status duration per escalation
+  bounty: 500                      # funded ONLY from the outlaw's seized reparation debt - never spawned
+  outlaw-own-npc-strike-mult: 1.5  # an outlaw's own NPCs strike this much faster
+  war-exemption: false             # declared war does NOT excuse civilian kills by default (Q3 addendum)
+
+dread:
+  threshold: 3                     # stacks above this invert morale (government tolerance shifts it)
+  tyrant-at: 6                     # stacks at/above this = TYRANT (general strike, tiers frozen)
+  quit-chance-per-excess-stack: 0.05  # daily quit probability per NPC per excess stack
+  decay-per-day: 1                 # dread loses this many stacks at each 04:00 reset
+
+death:
+  funeral-cost: 10                 # the ONLY burn in the death-purse waterfall (memorial record)
+  dread-funeral-multiplier: 2.0    # funeral costs double when the owner killed their own
+
+migration:
+  base-chance: 0.5                 # base daily roll for a quit-path NPC to migrate instead of vanishing
+  max-per-faction-per-day: 2       # deterioration bleeds a town over days, never empties overnight
+  settle-cooldown-days: 7          # a migrant cannot migrate again inside this window
+  transit-days: 1                  # IN TRANSIT duration before arrival at the destination
+  thralls-can-flee: false          # Warband thralls excluded from migration unless this opens
+  atrocity-window-days: 3          # civilians killed in a claim within this window push neighbours to roll migration
+  company-relocation-distress-days: 3  # NPC company tenancy relocates after this many distressed days
+
+barks:
+  enabled: true                    # in-game LOCAL flavor speech only - never broadcast, never logged, never bridged (SPEC 24.2)
+  radius-blocks: 24                # only players this close hear a bark
+  max-per-npc-per-day: 3           # frequency cap per NPC
+  chance-per-minute: 0.10          # roll per minute per eligible NPC near a player
+
+tolls:
+  charge-players: true             # players crossing a toll post on a road they don't own pay the posted rate (SPEC 24.5)
+  block-on-unpaid: false           # soft toll: broke travelers pass with a notice - never hard-blocked, no micro-debt
+  company-share-percent: 60        # revenue split when a company holds the road contract (rest to host faction)
+
+fares:
+  cap-road: 10                     # base fare/toll cap unit; mode ladder multiplies it (bridge 1.5x, tunnel 2x, subway 3x)
+
+transport:
+  build-cost-multiplier: { road: 1.0, bridge: 2.0, tunnel: 3.0, subway: 6.0 }   # Tyler's locked ladder (SPEC 24.6)
+  safety-factor: { road: 1.0, bridge: 0.7, tunnel: 0.35, subway: 0.1 }          # hostile-mob engagement, relative
+  maintenance-multiplier: { road: 1.0, bridge: 1.25, tunnel: 1.5, subway: 2.5 }
+  tunnel-blocks-per-hour: 40       # excavation is slower than surface road work
+  tunnel-depth-min-y: -40          # tunnel depth band
+  tunnel-depth-max-below-surface: 8
+  tunnel-bore-width: 2
+  tunnel-bore-height: 3
+  bridge-max-span: { wood: 8, stone: 16, iron: 32 }   # unsupported span per construction tier
+  covert-discovery-base-chance: 0.05  # daily discovery roll base for covert tunnels (scaled by defender guard posts)
+  requests-public: true            # infrastructure requests are public strategy information
+  requests-expiry-days: 7
+  requests-max-open-per-faction: 3
+  upgrade-approval-threshold: 500  # company-proposed inter-road upgrades above this need host-faction approval
+  segment-open-during-works: true  # routes stay open at reduced grade while upgraded
+
+festivals:
+  market-day: SATURDAY             # shared weekly market day (Detroit)
+  market-spend-multiplier: 1.5     # citizen purse spending surge on market day
+  signature-day: SATURDAY          # each government's signature observance shares the weekly rhythm
+
+veterans:
+  elder-at-days: 14                # nameplate title thresholds (days alive + employed)
+  ancient-at-days: 30
+  training-aura-max-percent: 10    # veteran training aura cap for same-owner new hires (inside ModifierStack discipline)
+
+economy:
+  worker-earns-jobs-money: false   # LOCKED: NPC work never pays Jobs money to anyone
+  worker-earns-skill-xp: false     # LOCKED: NPC work never grants Skill XP
+  worker-output-auto-sell: false   # LOCKED: output goes to a storage chest, never auto-sold
+
+performance:
+  ai-tick-interval-ticks: 20       # NPC brain runs at most once per second, staggered
+  inactive-radius-blocks: 48       # beyond nearest player, NPCs idle (no pathfinding)

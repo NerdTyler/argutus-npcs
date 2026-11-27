@@ -1,0 +1,62 @@
+package com.argutus.npcs.model;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+
+/** Persistent NPC record. Bukkit-free; the store serialises via toMap/fromMap. */
+public final class NpcRecord {
+    private UUID id; private NpcKind kind; private NpcRole role;
+    private OwnerType ownerType; private String ownerId; private String name;
+    private String race; private String trait; private int level; private long xp;
+    private String homeClaim; private String bedRef; private double wage;
+    private int unpaidDays; private NpcState state; private double purseBalance;
+    private String entityRef; private String anchorRef; private String zoneRef; private String chestRef;
+
+    public NpcRecord(UUID id, NpcKind kind, NpcRole role, OwnerType ownerType, String ownerId, String name){
+        this.id=id; this.kind=kind; this.role=role; this.ownerType=ownerType; this.ownerId=ownerId; this.name=name;
+        this.race="HUMAN"; this.trait="NONE"; this.level=1; this.xp=0; this.homeClaim=""; this.bedRef="";
+        this.wage=0; this.unpaidDays=0; this.state=NpcState.ACTIVE; this.purseBalance=0;
+        this.entityRef=""; this.anchorRef=""; this.zoneRef=""; this.chestRef="";
+    }
+    public Map<String,Object> toMap(){
+        Map<String,Object> m=new LinkedHashMap<>();
+        m.put("id",id.toString()); m.put("kind",kind.name()); m.put("role",role.name());
+        m.put("owner-type",ownerType.name()); m.put("owner-id",ownerId); m.put("name",name);
+        m.put("race",race); m.put("trait",trait); m.put("level",level); m.put("xp",xp);
+        m.put("home-claim",homeClaim); m.put("bed",bedRef); m.put("wage",wage);
+        m.put("unpaid-days",unpaidDays); m.put("state",state.name()); m.put("purse",purseBalance);
+        m.put("entity",entityRef); m.put("anchor",anchorRef); m.put("zone",zoneRef); m.put("chest",chestRef); return m;
+    }
+    public static NpcRecord fromMap(Map<String,Object> m){
+        NpcRecord r=new NpcRecord(UUID.fromString((String)m.get("id")),
+            NpcKind.valueOf((String)m.get("kind")), NpcRole.valueOf((String)m.get("role")),
+            OwnerType.valueOf((String)m.get("owner-type")), (String)m.get("owner-id"), (String)m.get("name"));
+        r.race=(String)m.getOrDefault("race","HUMAN"); r.trait=(String)m.getOrDefault("trait","NONE");
+        r.level=((Number)m.getOrDefault("level",1)).intValue(); r.xp=((Number)m.getOrDefault("xp",0)).longValue();
+        r.homeClaim=(String)m.getOrDefault("home-claim",""); r.bedRef=(String)m.getOrDefault("bed","");
+        r.wage=((Number)m.getOrDefault("wage",0)).doubleValue(); r.unpaidDays=((Number)m.getOrDefault("unpaid-days",0)).intValue();
+        r.state=NpcState.valueOf((String)m.getOrDefault("state","ACTIVE"));
+        r.purseBalance=((Number)m.getOrDefault("purse",0)).doubleValue();
+        r.entityRef=(String)m.getOrDefault("entity",""); r.anchorRef=(String)m.getOrDefault("anchor","");
+        r.zoneRef=(String)m.getOrDefault("zone",""); r.chestRef=(String)m.getOrDefault("chest",""); return r;
+    }
+    public UUID id(){return id;} public NpcKind kind(){return kind;} public NpcRole role(){return role;}
+    public void setKind(NpcKind v){kind=v;} public void setRole(NpcRole v){role=v;}
+    public OwnerType ownerType(){return ownerType;} public String ownerId(){return ownerId;} public String name(){return name;}
+    public void setOwnerType(OwnerType v){ownerType=v;} public void setOwnerId(String v){ownerId=v;}
+    public String race(){return race;} public void setRace(String v){race=v;}
+    public String trait(){return trait;} public void setTrait(String v){trait=v;}
+    public int level(){return level;} public void setLevel(int v){level=v;}
+    public long xp(){return xp;} public void setXp(long v){xp=v;}
+    public String homeClaim(){return homeClaim;} public void setHomeClaim(String v){homeClaim=v;}
+    public String bedRef(){return bedRef;} public void setBedRef(String v){bedRef=v;}
+    public double wage(){return wage;} public void setWage(double v){wage=v;}
+    public int unpaidDays(){return unpaidDays;} public void setUnpaidDays(int v){unpaidDays=v;}
+    public NpcState state(){return state;} public void setState(NpcState v){state=v;}
+    public double purseBalance(){return purseBalance;} public void setPurseBalance(double v){purseBalance=v;}
+    public String entityRef(){return entityRef;} public void setEntityRef(String v){entityRef=v==null?"":v;}
+    public String anchorRef(){return anchorRef;} public void setAnchorRef(String v){anchorRef=v==null?"":v;}
+    public String zoneRef(){return zoneRef;} public void setZoneRef(String v){zoneRef=v==null?"":v;}
+    public String chestRef(){return chestRef;} public void setChestRef(String v){chestRef=v==null?"":v;}
+}

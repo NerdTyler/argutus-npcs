@@ -1,0 +1,23 @@
+name: ArgutusNpcs
+version: 1.0.0-hybrid1
+main: com.argutus.npcs.ArgutusNpcs
+api-version: '1.21'
+author: Gord (for Argutus Gaming)
+description: ArgutusNpcs - an addon for ArgutusFactions. Citizens, paid workers, NPC companies, town building and roads. Optional addon - ArgutusFactions runs unchanged without it.
+softdepend: [ArgutusFactions, ArgutusCompanies, ArgutusCore, Vault]
+commands:
+  npc:
+    description: ArgutusNpcs hub - hire and manage citizens & workers
+    usage: /npc [help|hire|list|road|info|daily|gazette]
+    permission: argutusnpcs.use
+  gazette:
+    description: Your faction's NPC bulletin, compiled on demand (never auto-posted)
+    usage: /gazette
+    permission: argutusnpcs.use
+permissions:
+  argutusnpcs.use:
+    description: Use /npc
+    default: true
+  argutusnpcs.admin:
+    description: Admin commands (/npc daily)
+    default: op
