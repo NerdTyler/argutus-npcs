@@ -1963,3 +1963,18 @@ exposed; passive drift is public knowledge.
 a determined campaign moves a content neighbor ~1%/day at real
 cost; a miserable one several × faster; a flip is a season-long
 project or a crisis exploitation, never a weekend.
+
+## 27. ArgutusFaith cross-reference (Phase 10, separate addon)
+
+Religion is a FOURTH stack addon with its own full spec:
+**FAITH-SPEC.md** in this repo. The NPC-side hooks it consumes are:
+the citizen FAITH field (religion id or none), the PRIEST
+service-desk role (temple staffing, conversion radius, funeral
+rites into the §4.6.1 waterfall — priest discount; Death Sanctified
+waives), missionaries riding the §24.6 transport network, faith as
+a migration-scoring input (co-religionist pull, §22) and a strike-
+cause input, shrine/temple/cathedral tiers in the §9 building set,
+and faith schism as a §25.9 civil-war fault line. Faith and
+ideology (§26) are separate distributions sharing susceptibility
+inputs. ArgutusFaith EXTENDS the Factions altar system — it never
+duplicates it (anti-duplication rule, FAITH-SPEC §F3).
