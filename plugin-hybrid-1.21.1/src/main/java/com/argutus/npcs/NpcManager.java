@@ -65,6 +65,10 @@ public final class NpcManager implements Listener {
     final com.argutus.npcs.store.EspionageStore esp;
     final com.argutus.npcs.store.MercenaryStore merc;
     private final com.argutus.npcs.hook.MilitaryHook military;
+    final com.argutus.npcs.store.ProjectStore projectStore;
+    private final com.argutus.npcs.hook.ArtifactsHook artifacts;
+    private final com.argutus.npcs.hook.TraditionHook tradition;
+    private final java.util.Set<String> traditionFed = new java.util.HashSet<>(); // "faction|deed" already fed this enable
     private MercenaryManager mercenary;
     private final BuildEngine build;
     private Economy economy;
@@ -90,6 +94,9 @@ public final class NpcManager implements Listener {
         this.merc = new com.argutus.npcs.store.MercenaryStore(plugin.getDataFolder());
         this.military = new com.argutus.npcs.hook.MilitaryHook(plugin.getLogger());
         this.mercenary = new MercenaryManager(this);
+        this.projectStore = new com.argutus.npcs.store.ProjectStore(plugin.getDataFolder());
+        this.artifacts = new com.argutus.npcs.hook.ArtifactsHook(plugin.getLogger());
+        this.tradition = new com.argutus.npcs.hook.TraditionHook(plugin.getLogger());
         this.store = new NpcStore(plugin.getDataFolder());
         this.town = new TownStore(plugin.getDataFolder());
         this.phase9 = new NpcFactionStore(plugin.getDataFolder());
@@ -115,6 +122,8 @@ public final class NpcManager implements Listener {
     public com.argutus.npcs.hook.JusticeHook justice() { return justice; }
     public com.argutus.npcs.store.EspionageStore espionage() { return esp; }
     public com.argutus.npcs.store.MercenaryStore mercStore() { return merc; }
+    public com.argutus.npcs.store.ProjectStore projects() { return projectStore; }
+    public com.argutus.npcs.hook.ArtifactsHook artifacts() { return artifacts; }
     public com.argutus.npcs.hook.MilitaryHook military() { return military; }
     public MercenaryManager mercenary() { return mercenary; }
     public Economy economy() { return economy; }
@@ -131,6 +140,7 @@ public final class NpcManager implements Listener {
         phase9.load();
         esp.load();
         merc.load();
+        projectStore.load();
         if (Bukkit.getPluginManager().getPlugin("Vault") != null) {
             var rsp = Bukkit.getServicesManager().getRegistration(Economy.class);
             if (rsp != null) economy = rsp.getProvider();
@@ -158,6 +168,7 @@ public final class NpcManager implements Listener {
     public void save() {
         try {
             store.save(new ArrayList<>(records.values()));
+            try { projectStore.save(); } catch (Exception ignored) {}
             town.save();
             phase9.save();
             esp.save();
@@ -1396,6 +1407,8 @@ public final class NpcManager implements Listener {
         caravansDaily();
         directorDaily();
         espionageDaily();
+        projectsDaily();
+        traditionProducersDaily();
         mercenary.mercenaryDaily();
         save();
     }
@@ -3458,6 +3471,38 @@ public final class NpcManager implements Listener {
             if (!approve) {
                 NpcRecord r = records.get(UUID.fromString(String.valueOf(q.get("npc"))));
                 if (r != null) r.setPurseBalance(r.purseBalance() + ((Number) q.getOrDefault("reward", 0.0)).doubleValue());
+                town.citizenRequests.remove(q);
+                save();
+                return null;
+            }
+            if ("PILGRIMAGE".equals(String.valueOf(q.get("kind")))) {
+                // §F13.11 native kind: a GRANT is the officer act. The citizen departs via Faith's pilgrimage
+                // machinery when its send seam answers; otherwise the grant is ledgered on the request itself.
+                q.put("state", "GRANTED");
+                boolean sent = false;
+                try {
+                    // Faith 1.2.0's real grant act: FaithManager#sendCitizenPilgrimage(UUID, Temple, Temple).
+                    // Destination resolved from Faith's own registry (first temple of the citizen's faith held by the faction).
+                    var fp = Bukkit.getPluginManager().getPlugin("ArgutusFaith");
+                    if (fp != null) {
+                        Object fmgr = null;
+                        try { fmgr = fp.getClass().getMethod("manager").invoke(fp); }
+                        catch (NoSuchMethodException e) { var fld = fp.getClass().getDeclaredField("manager"); fld.setAccessible(true); fmgr = fld.get(fp); }
+                        if (fmgr != null) {
+                            Object fdata = fmgr.getClass().getMethod("data").invoke(fmgr);
+                            NpcRecord cr = records.get(UUID.fromString(String.valueOf(q.get("npc"))));
+                            Object temples = fdata.getClass().getMethod("templesOfFactionAndFaith", UUID.class, String.class)
+                                    .invoke(fdata, f.id(), faithOfRecord(cr));
+                            if (temples instanceof java.util.List<?> tl && !tl.isEmpty()) {
+                                Object res = fmgr.getClass().getMethod("sendCitizenPilgrimage", UUID.class,
+                                        tl.get(0).getClass(), tl.get(0).getClass()).invoke(fmgr, cr.id(), tl.get(0), null);
+                                sent = res != null && String.valueOf(res).startsWith("OK");
+                                if (!sent) q.put("grantNote", String.valueOf(res));
+                            }
+                        }
+                    }
+                } catch (ReflectiveOperationException | RuntimeException ignored) {}
+                q.put("grantAct", sent ? "FAITH_SEND" : "GRANTED-LEDGERED");
                 town.citizenRequests.remove(q);
                 save();
                 return null;
@@ -6157,6 +6202,515 @@ public final class NpcManager implements Listener {
                 f.name() + " has BLOCKADED a sea route of " + String.valueOf(route.get("faction-name")) + " - their caravans do not sail.");
         save();
         return null;
+    }
+
+    // ============================================================ PHASE 10 (v1.3.0): Great Projects §30, fleet service §29.11, seams
+
+    private boolean gpOn() { return plugin.getConfig().getBoolean("great-projects.enabled", true); }
+
+    /** R24: cathedral approval requires the faction's Faith settlement resolved (no longer settlement-pending). */
+    public boolean faithSettlementResolved(UUID factionId) {
+        if (!faith.available()) return true; // no Faith layer: no settlement can be pending
+        try {
+            var p = Bukkit.getPluginManager().getPlugin("ArgutusFaith");
+            if (p == null) return true;
+            Object mgr = null;
+            try { mgr = p.getClass().getMethod("manager").invoke(p); }
+            catch (NoSuchMethodException e) {
+                var fld = p.getClass().getDeclaredField("manager"); fld.setAccessible(true); mgr = fld.get(p);
+            }
+            if (mgr == null) return true;
+            Object data = mgr.getClass().getMethod("data").invoke(mgr);
+            Object s = data.getClass().getMethod("settlement", UUID.class).invoke(data, factionId);
+            if (s == null) return false; // unseen by Faith = still pending (§F12 migration rule)
+            return !Boolean.TRUE.equals(s.getClass().getMethod("settlementPending").invoke(s));
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            // Seam unreadable: fall back to the state-faith read — a declared state faith IS a resolved settlement.
+            String sf = faith.stateFaithOf(factionId);
+            return sf != null && !sf.isBlank();
+        }
+    }
+
+    /** Propose a Great Project (draft). Returns an error line or null. Joint: partnerNames comma-separated (R22). */
+    public String proposeProject(Player actor, String typeName, String partnerNames, String dedication) {
+        if (!gpOn()) return "Great Projects are disabled on this server.";
+        var f = factions.available() ? factions.factionOf(actor.getUniqueId()) : null;
+        if (f == null) return "Great Projects are faction works.";
+        var type = com.argutus.npcs.logic.ProjectMath.Type.parse(typeName);
+        if (type == null) return "Unknown project type. Types: ROAD, WALLS, CATHEDRAL, HARBOR, AQUEDUCT_GRANARY, HALL, GREAT_WORK.";
+        if (!com.argutus.npcs.logic.ProjectMath.typeAvailableFor(type, f.governmentId()))
+            return "Your government raises no " + type.display + " (§30.2).";
+        var store = town.storeFor(factionKey(f.id()));
+        String plot = store.getOrDefault("plot", "");
+        if (plot == null || plot.isBlank()) return "Designate a build plot first (/npc point + the town plot), §30.3.";
+        var rec = new com.argutus.npcs.store.ProjectStore.ProjectRec();
+        rec.id = UUID.randomUUID().toString();
+        rec.type = type.name();
+        rec.hostFaction = f.id().toString(); rec.hostName = f.name();
+        rec.partners.add(f.id().toString());
+        if (partnerNames != null && !partnerNames.isBlank()) {
+            for (String pn : partnerNames.split(",")) {
+                var pf = factions.allFactions().stream().filter(x -> x.name().equalsIgnoreCase(pn.trim())).findFirst().orElse(null);
+                if (pf == null) return "No faction named '" + pn.trim() + "'.";
+                if (!rec.partners.contains(pf.id().toString())) rec.partners.add(pf.id().toString());
+            }
+        }
+        rec.state = "DRAFT";
+        rec.anchorRef = plot;
+        rec.originalBuilder = f.id().toString(); rec.originalBuilderName = f.name();
+        rec.dedication = dedication == null ? "" : dedication;
+        rec.priority = (int) projectStore.ofFaction(f.id()).stream().filter(x -> "ACTIVE".equals(x.state)).count();
+        projectStore.projects.put(rec.id, rec);
+        save();
+        postEvent("PROJECT_PROPOSED", f.name() + " proposed a Great Project: " + type.display
+                + (rec.partners.size() > 1 ? " (joint, " + rec.partners.size() + " partners)" : "") + ". Awaiting approval.");
+        return null;
+    }
+
+    /** Approve a draft (leader of EVERY partner for joint projects, R22; cathedral gate R24; tier cap R20). */
+    public String approveProject(Player actor, String projectId) {
+        var rec = projectStore.projects.get(projectId);
+        if (rec == null) return "No such project.";
+        if (!"DRAFT".equals(rec.state)) return "Only drafts can be approved.";
+        var type = com.argutus.npcs.logic.ProjectMath.Type.parse(rec.type);
+        for (String pid : rec.partners) {
+            var pf = factions.byId(UUID.fromString(pid));
+            if (pf == null) return "A partner faction no longer exists.";
+            boolean leaderHere = pf.leader() != null && pf.leader().equals(actor.getUniqueId());
+            // Joint approval is recorded per partner: the surface caller approves for their own faction;
+            // activation requires every partner's approval flag in the log.
+            if (leaderHere && !rec.log.contains("approved:" + pid)) rec.log.add("approved:" + pid);
+        }
+        var actorFaction = factions.factionOf(actor.getUniqueId());
+        if (actorFaction == null || !rec.partners.contains(actorFaction.id().toString())
+                || actorFaction.leader() == null || !actorFaction.leader().equals(actor.getUniqueId()))
+            return "Project approval is a partner-faction LEADER act (R22: every partner leader approves).";
+        long approved = rec.partners.stream().filter(pid -> rec.log.contains("approved:" + pid)).count();
+        if (approved < rec.partners.size()) { save(); return "Recorded your approval — joint project awaits " + (rec.partners.size() - approved) + " partner leader(s)."; }
+        if (type == com.argutus.npcs.logic.ProjectMath.Type.CATHEDRAL && !faithSettlementResolved(UUID.fromString(rec.hostFaction)))
+            return "A cathedral is a state answer: the faction's Faith settlement must be resolved first (R24).";
+        var host = factions.byId(UUID.fromString(rec.hostFaction));
+        int cap = com.argutus.npcs.logic.ProjectMath.maxConcurrent(tierOf(UUID.fromString(rec.hostFaction)).name(),
+                plugin.getConfig().getInt("great-projects.max-concurrent-hamlet", 1),
+                plugin.getConfig().getInt("great-projects.max-concurrent-town", 2),
+                plugin.getConfig().getInt("great-projects.max-concurrent-city", 3));
+        if (cap <= 0) return "Your settlement tier supports no concurrent Great Projects yet (R20: Hamlet 1 / Town 2 / City 3).";
+        if (projectStore.activeCount(UUID.fromString(rec.hostFaction)) >= cap)
+            return "Concurrency cap reached for your tier (" + cap + ") — finish or abandon one first (R20).";
+        rec.state = "ACTIVE"; rec.startDay = town.dayIndex; rec.approvedBy = actor.getName();
+        save();
+        postEvent("PROJECT_STARTED", (host != null ? host.name() : rec.hostName) + " begins a Great Project: " + type.display
+                + (rec.dedication.isBlank() ? "" : " — dedicated: " + rec.dedication) + ".");
+        return null;
+    }
+
+    public String projectControl(Player actor, String projectId, String action) {
+        var rec = projectStore.projects.get(projectId);
+        if (rec == null) return "No such project.";
+        var f = factions.available() ? factions.factionOf(actor.getUniqueId()) : null;
+        if (f == null || !rec.partners.contains(f.id().toString())) return "Not your faction's project.";
+        switch (action.toLowerCase()) {
+            case "pause" -> { if ("ACTIVE".equals(rec.state)) { rec.state = "PAUSED"; rec.pauseReason = "paused by leadership"; } }
+            case "resume" -> { if ("PAUSED".equals(rec.state)) { rec.state = "ACTIVE"; rec.pauseReason = ""; } }
+            case "abandon" -> {
+                if ("ACTIVE".equals(rec.state) || "PAUSED".equals(rec.state) || "DRAFT".equals(rec.state)) {
+                    rec.state = rec.stage > 0 ? "RUIN" : "ABANDONED";
+                    projectStore.annals.add(town.dayIndex + "|ABANDONED|" + rec.type + "|" + rec.hostName + "|stage " + rec.stage);
+                    postEvent("PROJECT_ABANDONED", rec.hostName + " abandoned its " + rec.type + " at stage " + rec.stage + " — what stands, stands (§30.8).");
+                }
+            }
+            case "demolish" -> {
+                if ("RUIN".equals(rec.state) || "COMPLETE".equals(rec.state) || "ABANDONED".equals(rec.state)) {
+                    projectStore.annals.add(town.dayIndex + "|DEMOLISHED|" + rec.type + "|" + rec.hostName + "|by " + f.name());
+                    projectStore.projects.remove(rec.id);
+                    postEvent("PROJECT_DEMOLISHED", f.name() + " demolished the " + rec.type + " (salvage per §30.8 returns to the material chest).");
+                } else return "Only ruins and completed projects can be demolished.";
+            }
+            default -> { return "Unknown project action."; }
+        }
+        save();
+        return null;
+    }
+
+    /** R25 rededication: append-only — the old name is never edited out. */
+    public String rededicateProject(Player actor, String projectId, String newName) {
+        var rec = projectStore.projects.get(projectId);
+        if (rec == null) return "No such project.";
+        var f = factions.available() ? factions.factionOf(actor.getUniqueId()) : null;
+        if (f == null || !rec.hostFaction.equals(f.id().toString()) || f.leader() == null || !f.leader().equals(actor.getUniqueId()))
+            return "Rededication is the host faction leader's act.";
+        rec.dedicationHistory.add(town.dayIndex + ": " + (rec.dedication.isBlank() ? "(unnamed)" : rec.dedication) + " -> " + newName);
+        rec.dedication = newName;
+        projectStore.annals.add(town.dayIndex + "|REDEDICATED|" + rec.type + "|" + rec.hostName + "|" + newName);
+        save();
+        return null;
+    }
+
+    /** R21: name a company as supplier and/or general contractor for a project. */
+    public String setProjectCompany(Player actor, String projectId, String kind, String companyName) {
+        var rec = projectStore.projects.get(projectId);
+        if (rec == null) return "No such project.";
+        if (!companies.available()) return "ArgutusCompanies is not present.";
+        var co = companies.allCompanies().stream().filter(x -> x.name().equalsIgnoreCase(companyName)).findFirst().orElse(null);
+        if (co == null) return "No company named '" + companyName + "'.";
+        if ("supplier".equalsIgnoreCase(kind)) rec.supplierCompany = co.id().toString();
+        else if ("contractor".equalsIgnoreCase(kind)) rec.contractorCompany = co.id().toString();
+        else return "Kind must be supplier or contractor (R21: companies serve as both).";
+        save();
+        return null;
+    }
+
+    public List<String> projectLines(UUID factionId) {
+        List<String> out = new ArrayList<>();
+        for (var rec : projectStore.ofFaction(factionId)) {
+            var type = com.argutus.npcs.logic.ProjectMath.Type.parse(rec.type);
+            out.add(type.display + " [" + rec.state + "] stage " + Math.min(rec.stage + 1, type.stages) + "/" + type.stages
+                    + (rec.dedication.isBlank() ? "" : " — " + rec.dedication)
+                    + " · builder credit: " + rec.originalBuilderName
+                    + (rec.partners.size() > 1 ? " · joint x" + rec.partners.size() : "")
+                    + (!rec.pauseReason.isBlank() ? " · " + rec.pauseReason : "")
+                    + " · id " + rec.id.substring(0, 8));
+        }
+        if (out.isEmpty()) out.add("No Great Projects. Propose one: /npc project propose <type>.");
+        return out;
+    }
+
+    /** Daily §30 pass: stage draws from the material chest (shortfall pauses, §30.5), workforce per §30.6, one stage per cycle. */
+    public void projectsDaily() {
+        pilgrimageRequestsDaily();
+        if (!gpOn() || !factions.available()) return;
+        for (var rec : new ArrayList<>(projectStore.projects.values())) {
+            if (!"ACTIVE".equals(rec.state)) continue;
+            var host = factions.byId(UUID.fromString(rec.hostFaction));
+            if (host == null) continue;
+            var type = com.argutus.npcs.logic.ProjectMath.Type.parse(rec.type);
+            if (type == null || rec.stage >= type.stages) continue;
+            // Stage draw at stage start only (§30.5): progress==0 means the stage has not drawn yet.
+            if (rec.progress <= 0) {
+                var bill = com.argutus.npcs.logic.ProjectMath.stageBill(type, rec.stage, host.governmentId(),
+                        plugin.getConfig().getDouble("great-projects.great-work.bill-multiplier", 10));
+                String shortfall = tryDrawStageBill(host, bill);
+                if (shortfall != null) {
+                    rec.state = "PAUSED"; rec.pauseReason = "stage " + (rec.stage + 1) + " waiting: " + shortfall;
+                    continue;
+                }
+                rec.log.add("day " + town.dayIndex + ": stage " + (rec.stage + 1) + " materials drawn");
+            }
+            // Workforce: citizens of the host not on survival duty, honoring the job floor (§30.6).
+            List<NpcRecord> citizens = citizensOf(host.id());
+            int total = citizens.size();
+            int survival = Math.min(total, 2);
+            var alloc = com.argutus.npcs.logic.ProjectMath.allocate(total, survival,
+                    plugin.getConfig().getInt("great-projects.workforce-job-floor-percent", 60),
+                    List.of(rec.id), List.of(4));
+            int builders = alloc.getOrDefault(rec.id, 0);
+            if (!rec.contractorCompany.isBlank()) builders += 4; // R21 general contractor crew: paid labor, additional (§30.6)
+            if (builders <= 0) { rec.pauseReason = "no builders available under the §30.6 priority rule"; continue; }
+            double size = com.argutus.npcs.logic.ProjectMath.stageSize(type, rec.stage, 1.0);
+            rec.progress = com.argutus.npcs.logic.ProjectMath.progressAfterCycle(rec.progress, builders, 0.28, size);
+            rec.pauseReason = "";
+            if (com.argutus.npcs.logic.ProjectMath.stageCompletes(rec.progress, size)) {
+                rec.stage++; rec.progress = 0;
+                postEvent("PROJECT_STAGE", host.name() + "'s " + type.display + " completes stage " + rec.stage + "/" + type.stages + ".");
+                if (rec.stage >= type.stages) completeProject(rec, host, type);
+            }
+        }
+        // R23 conquest pass: a project whose host claim changed hands passes to the conqueror as an adoptable ruin, builder credit permanent.
+        for (var rec : new ArrayList<>(projectStore.projects.values())) {
+            if (!"ACTIVE".equals(rec.state) && !"PAUSED".equals(rec.state)) continue;
+            var loc = BuildEngine.parseLoc(rec.anchorRef);
+            if (loc == null) continue;
+            var owner = factions.claimOwnerAt(loc);
+            if (owner != null && !rec.partners.contains(owner.id().toString())) {
+                String oldHost = rec.hostName;
+                rec.state = "RUIN";
+                rec.hostFaction = owner.id().toString(); rec.hostName = owner.name();
+                rec.partners = new ArrayList<>(List.of(owner.id().toString()));
+                projectStore.annals.add(town.dayIndex + "|CONQUERED|" + rec.type + "|" + oldHost + " -> " + owner.name()
+                        + "|builder credit: " + rec.originalBuilderName);
+                postEvent("PROJECT_CONQUERED", "The " + rec.type + " of " + oldHost + " passes to " + owner.name()
+                        + " as an adoptable ruin — builder credit stays with " + rec.originalBuilderName + " (R23). The conqueror may resume or raze it.");
+            }
+        }
+        save();
+    }
+
+    private String tryDrawStageBill(FactionsHook.FactionInfo host, Map<String, Integer> bill) {
+        var store = town.storeFor(factionKey(host.id()));
+        var inv = BuildEngine.chestInventoryAt(store.getOrDefault("material", ""));
+        if (inv == null) return "no material chest designated";
+        var totals = BuildEngine.chestTotals(inv);
+        for (var e : bill.entrySet())
+            if (totals.getOrDefault(e.getKey(), 0) < e.getValue())
+                return e.getKey() + " " + totals.getOrDefault(e.getKey(), 0) + "/" + e.getValue() + " (buy contracts post per §21.2)";
+        for (var e : bill.entrySet()) {
+            var mat = Material.matchMaterial(e.getKey());
+            if (mat != null) BuildEngine.consume(inv, mat, e.getValue());
+        }
+        return null;
+    }
+
+    private void completeProject(com.argutus.npcs.store.ProjectStore.ProjectRec rec, FactionsHook.FactionInfo host,
+                                 com.argutus.npcs.logic.ProjectMath.Type type) {
+        rec.state = "COMPLETE"; rec.completeDay = town.dayIndex;
+        projectStore.annals.add(town.dayIndex + "|COMPLETED|" + rec.type + "|" + rec.hostName + "|builder credit: " + rec.originalBuilderName
+                + (rec.dedication.isBlank() ? "" : "|dedicated: " + rec.dedication));
+        postEvent("PROJECT_COMPLETE", host.name() + " completes a Great Project: " + type.display
+                + (rec.dedication.isBlank() ? "" : " — " + rec.dedication) + ". Annals entry filed; triumph to Crown's ledger (delta "
+                + plugin.getConfig().getInt("great-projects.completion-legitimacy-delta", 4) + ", via Crown's own API).");
+        boolean filed = fileCrownTriumph(host.id(), plugin.getConfig().getInt("great-projects.completion-legitimacy-delta", 4),
+                type.display + " completed by " + host.name());
+        if (!filed) projectStore.annals.add(town.dayIndex + "|TRIUMPH-LEDGERED|" + rec.type + "|" + rec.hostName
+                + "|Crown exposes no legitimacy append in this build - triumph ledgered here, never faked (§30.10)");
+        if (type == com.argutus.npcs.logic.ProjectMath.Type.GREAT_WORK) {
+            String deliver = host.leader() != null ? host.leader().toString() : "";
+            String minted = artifacts.mintGreatWorkArtifact(rec.hostFaction,
+                    rec.greatWorkClazz.isBlank() ? "MASTERWORK" : rec.greatWorkClazz,
+                    rec.greatWorkName.isBlank() ? rec.dedication : rec.greatWorkName,
+                    rec.greatWorkMaterial.isBlank() ? "NETHERITE_INGOT" : rec.greatWorkMaterial,
+                    rec.makersLabel.isBlank() ? ("Master crew of " + rec.hostName) : rec.makersLabel, deliver);
+            if (minted == null || minted.isBlank()) {
+                rec.mintResult = "LEDGERED";
+                projectStore.mintLedger.add(rec.hostFaction + "|" + rec.greatWorkClazz + "|" + rec.greatWorkName + "|"
+                        + rec.greatWorkMaterial + "|" + rec.makersLabel + "|" + deliver + "|" + town.dayIndex);
+                postEvent("GREAT_WORK_MINT_LEDGERED", "The Great Work of " + host.name() + " is complete, but ArgutusArtifacts did not mint — the mint intent is LEDGERED in projects.yml, never faked (§30.2.7).");
+            } else {
+                rec.mintResult = minted;
+                postEvent("GREAT_WORK_MINTED", "The Great Work of " + host.name() + " produces its artifact: " + minted + " (Artifacts §A3.6).");
+            }
+        }
+    }
+
+    /** §30.10: file the triumph through Crown's OWN ledger API when an append surface exists; false = ledger here instead. */
+    private boolean fileCrownTriumph(UUID factionId, int delta, String label) {
+        try {
+            var p = Bukkit.getPluginManager().getPlugin("ArgutusCrown");
+            if (p == null) return false;
+            for (String name : new String[]{"recordLegitimacyEvent", "appendLegitimacyEvent", "recordCrownEvent"}) {
+                for (var m : p.getClass().getMethods()) {
+                    if (!m.getName().equals(name)) continue;
+                    Class<?>[] pt = m.getParameterTypes();
+                    try {
+                        if (pt.length == 3 && pt[0] == UUID.class) { m.invoke(p, factionId, delta, label); return true; }
+                        if (pt.length == 2 && pt[0] == UUID.class) { m.invoke(p, factionId, label); return true; }
+                    } catch (ReflectiveOperationException | RuntimeException ignored) {}
+                }
+            }
+            return false;
+        } catch (RuntimeException e) { return false; }
+    }
+
+    /** §30.11/R26 road-speed tick helper: true when the player stands on a completed project-road segment of their own faction. */
+    public boolean projectRoadSpeedFor(Player p) {
+        if (!plugin.getConfig().getBoolean("roads.player-speed-enabled", true) || !factions.available()) return false;
+        var f = factions.factionOf(p.getUniqueId());
+        if (f == null) return false;
+        for (var seg : town.roads) {
+            if (!Boolean.TRUE.equals(seg.get("project-road"))) continue;
+            if (!f.id().toString().equals(String.valueOf(seg.get("faction-id")))) continue;
+            if (!"COMPLETE".equals(String.valueOf(seg.get("state")))) continue;
+            var a = BuildEngine.parseLoc(String.valueOf(seg.get("from")));
+            if (a != null && a.getWorld() == p.getWorld() && a.distanceSquared(p.getLocation()) < 100) return true;
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------ §29.11 fleet service (via MercenaryManager-facing surface)
+
+    /** A band's naval capability, earned from its sea-service record (§29.11). */
+    public String bandCapability(String bandId) {
+        var b = merc.band(bandId);
+        if (b == null) return "LAND";
+        return com.argutus.npcs.logic.FleetMath.capabilityFor(b.seaServiceDays, b.hasLandRecord,
+                plugin.getConfig().getDouble("mercenaries.fleet.sea-service-days", 10)).name();
+    }
+
+    /** Record sea time for a band's roster (escort/trade sailings) — the earning path for the naval attribute. */
+    public void recordSeaService(String bandId, double days) {
+        var b = merc.band(bandId);
+        if (b == null || days <= 0) return;
+        String before = bandCapability(bandId);
+        b.seaServiceDays += days;
+        String after = bandCapability(bandId);
+        if (!before.equals(after)) postEvent("BAND_NAVAL", b.name + " earns the " + after + " attribute — " + (long) b.seaServiceDays + " days of sea service (§29.11).");
+        save();
+    }
+
+    // ------------------------------------------------------------ sibling seams (Schemes / Tournaments / §25.9 cast)
+
+    /** Schemes §S3.4 probe, exact shape: true when the schemer holds a TURNED (double) agent inside the target. */
+    public boolean agentTurned(UUID schemerFaction, UUID targetFaction) {
+        if (schemerFaction == null || targetFaction == null) return false;
+        for (NpcRecord r : records.values())
+            if (r.isAgent() && r.coverTurned()
+                    && schemerFaction.toString().equals(r.coverHandler())
+                    && targetFaction.toString().equals(r.coverTarget())) return true;
+        return false;
+    }
+
+    /** Schemes CI probe, exact shape: the faction's counter-intelligence posture 0..1 (funded sweeps scaled by guard + investigator staffing). */
+    public double counterIntelligence(UUID factionId) {
+        if (factionId == null) return 0;
+        double funding = sweepFunding(factionId);
+        if (funding <= 0) return 0;
+        long guards = records.values().stream().filter(r -> r.ownerType() == OwnerType.FACTION
+                && factionId.toString().equals(r.ownerId()) && r.role() == NpcRole.GUARD
+                && r.state() == NpcState.ACTIVE).count();
+        long investigators = records.values().stream().filter(r -> r.ownerType() == OwnerType.FACTION
+                && factionId.toString().equals(r.ownerId()) && r.education() > 0
+                && r.state() == NpcState.ACTIVE).count();
+        var tf = factions.available() ? factions.byId(factionId) : null;
+        String gov = tf != null ? tf.governmentId() : "";
+        double chance = EspionageMath.sweepCatchChance((int) guards, (int) investigators,
+                plugin.getConfig().getDouble("espionage.sweep-base-per-staff", 0.04),
+                "technocracy".equalsIgnoreCase(gov),
+                plugin.getConfig().getDouble("espionage.technocracy-surveillance-mult", 1.5),
+                "fascist".equalsIgnoreCase(gov),
+                plugin.getConfig().getDouble("espionage.fascist-loyalty-bonus", 0.10),
+                plugin.getConfig().getDouble("espionage.sweep-catch-cap", 0.85));
+        return Math.max(0, Math.min(1, chance));
+    }
+
+    /** Schemes CI probe companion, exact shape: the faction's funded sweep amount per day (0 = unfunded). */
+    public double sweepFunding(UUID factionId) {
+        return factionId == null ? 0 : esp.sweepFunding.getOrDefault(factionId.toString(), 0.0);
+    }
+
+    /** Public kill-citizen seam (Schemes §S7.3 assassination): the citizen DIES through the full death pipeline (waterfall + memorial). */
+    public boolean killCitizen(UUID citizenId) {
+        NpcRecord r = citizenId == null ? null : records.get(citizenId);
+        if (r == null || r.state() == NpcState.DEAD || r.state() == NpcState.QUIT) return false;
+        dieNaturally(r, "was assassinated");
+        return true;
+    }
+    /** String-id overload the Schemes probe also tries. */
+    public boolean killCitizen(String citizenId) {
+        try { return killCitizen(UUID.fromString(citizenId)); } catch (Exception e) { return false; }
+    }
+
+    /** §25.9 politics cast surface for siblings: kin / ambassador / hostage / heir / spouse flags of a citizen, as a snapshot map. */
+    public Map<String, Object> politicsCast(UUID citizenId) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        NpcRecord r = citizenId == null ? null : records.get(citizenId);
+        if (r == null) return out;
+        out.put("id", r.id().toString()); out.put("name", r.name());
+        out.put("ambassador", isAmbassador(r)); out.put("ambassadorTo", r.ambassadorTo());
+        out.put("hostage", r.state() == NpcState.PRISONER || town.prisoners.containsKey(r.id().toString()));
+        out.put("spousePlayer", spouseOf(r.id()) != null || designatedHeirOf(r.id()) != null);
+        out.put("heir", designatedHeirOf(r.id()) != null);
+        out.put("parentA", r.parentA()); out.put("parentB", r.parentB());
+        out.put("kin", !r.parentA().isBlank() || !r.parentB().isBlank());
+        out.put("faith", faithOfRecord(r)); out.put("ideology", r.ideology());
+        out.put("state", r.state().name()); out.put("ownerType", r.ownerType().name()); out.put("ownerId", r.ownerId());
+        return out;
+    }
+    public Map<String, Object> politicsCast(String citizenId) {
+        try { return politicsCast(UUID.fromString(citizenId)); } catch (Exception e) { return Map.of(); }
+    }
+
+    /** Tournaments R29 seam: deposit into a citizen's purse (champion personal shares). Returns false when no living record matches. */
+    public boolean depositCitizenPurse(UUID citizenId, double amount) {
+        NpcRecord r = citizenId == null ? null : records.get(citizenId);
+        if (r == null || amount <= 0 || r.state() == NpcState.DEAD || r.state() == NpcState.QUIT) return false;
+        r.setPurseBalance(r.purseBalance() + amount);
+        save();
+        return true;
+    }
+    public boolean depositCitizenPurse(String citizenId, double amount) {
+        try { return depositCitizenPurse(UUID.fromString(citizenId), amount); } catch (Exception e) { return false; }
+    }
+    /** Companion read for the same seam family. */
+    public double citizenPurse(UUID citizenId) {
+        NpcRecord r = citizenId == null ? null : records.get(citizenId);
+        return r == null ? -1 : r.purseBalance();
+    }
+
+    /** §28.10d ARENA registration API: sibling plugins register a building type into the designation catalog. */
+    public boolean registerBuildingType(String type, String registrant) {
+        if (type == null || type.isBlank()) return false;
+        projectStore.registeredBuildingTypes.put(type.trim().toUpperCase(), registrant == null ? "" : registrant);
+        save();
+        return true;
+    }
+    public boolean isBuildingTypeRegistered(String type) {
+        return type != null && projectStore.registeredBuildingTypes.containsKey(type.trim().toUpperCase());
+    }
+    public Map<String, String> registeredBuildingTypes() { return Map.copyOf(projectStore.registeredBuildingTypes); }
+
+    // ------------------------------------------------------------ Faith pilgrimage REQUEST KIND (§F13.11 / §F13.4)
+
+    /**
+     * File a citizen pilgrimage request on the /npc requests board with
+     * kind=PILGRIMAGE — the native request kind that closes Faith
+     * 1.2.0's named exception (its `send` grant act was interim).
+     * Grant/deny rides officerDecideRequest; a grant puts the citizen
+     * into transit via Faith's own pilgrimage machinery when present,
+     * else the request records GRANTED-LEDGERED and says so.
+     */
+    public String filePilgrimageRequest(NpcRecord r, String siteLabel) {
+        if (r == null) return "No such citizen.";
+        for (var q : town.citizenRequests)
+            if ("PILGRIMAGE".equals(String.valueOf(q.get("kind"))) && r.id().toString().equals(String.valueOf(q.get("npc"))))
+                return r.name() + " already has a pilgrimage request open.";
+        Map<String, Object> q = new LinkedHashMap<>();
+        q.put("id", UUID.randomUUID().toString());
+        q.put("kind", "PILGRIMAGE");
+        q.put("npc", r.id().toString());
+        q.put("name", r.name());
+        q.put("ownerKey", ownerKeyOf(r));
+        q.put("item", "PILGRIMAGE");
+        q.put("site", siteLabel == null ? "" : siteLabel);
+        q.put("qty", 1); q.put("reward", 0.0);
+        q.put("faith", faithOfRecord(r));
+        q.put("expiresDay", town.dayIndex + 30);
+        town.citizenRequests.add(q);
+        save();
+        return null;
+    }
+
+    /** Generation side (§F13.4): citizens of a faith with pressure events request pilgrimage leave; confirmation (cured) requests outrank all. */
+    private void pilgrimageRequestsDaily() {
+        if (!faith.available()) return;
+        for (NpcRecord r : records.values()) {
+            if (r.kind() != NpcKind.CITIZEN || r.state() != NpcState.ACTIVE || isChild(r)) continue;
+            String fth = faithOfRecord(r);
+            if (fth == null || fth.isBlank()) continue;
+            boolean hasActive = town.citizenRequests.stream().anyMatch(q -> r.id().toString().equals(String.valueOf(q.get("npc"))));
+            if (hasActive) continue;
+            double chance = plugin.getConfig().getDouble("pilgrimage.citizen-request-chance-per-day", 0.02);
+            if (random.nextDouble() >= chance) continue;
+            filePilgrimageRequest(r, "temple of " + fth);
+        }
+    }
+
+    // ------------------------------------------------------------ Tradition deed-progress producers (Factions 1.6.0 API)
+
+    /** Feed one NPCs-owned ledger fact into Factions' recordTraditionProgress, once per enable per (faction, deed). */
+    private void feedTradition(UUID factionId, String deedKey, double delta, boolean npcFaction) {
+        String key = factionId + "|" + deedKey;
+        if (delta <= 0 || traditionFed.contains(key)) return;
+        if (tradition.recordTraditionProgress(factionId, deedKey, delta, npcFaction)) traditionFed.add(key);
+    }
+
+    /** Ports/caravans/schools: the three NPCs-owned ledgers Factions 1.6.0 awaits producers for. */
+    public void traditionProducersDaily() {
+        if (!factions.available()) return;
+        for (var f : factions.allFactions()) {
+            boolean npcF = phase9.isNpcFaction(f.id().toString());
+            // PORTS: a commissioned ship on a SHIP route = one port-day (SEAFARING deed "port_days").
+            boolean portDay = town.ships.stream().anyMatch(s -> f.id().toString().equals(String.valueOf(s.get("faction-id"))))
+                    && town.routes.stream().anyMatch(rt -> "SHIP".equals(String.valueOf(rt.get("mode")))
+                            && f.id().toString().equals(String.valueOf(rt.get("faction-id"))));
+            if (portDay) feedTradition(f.id(), "port_days", 1, npcF);
+            // CARAVANS: completed caravan journeys on ROAD routes today (HORSE_LORDS deed "road_journeys").
+            long journeys = town.caravans.stream().filter(c -> "ROAD".equals(String.valueOf(c.get("mode")))
+                    && (f.id().toString().equals(String.valueOf(c.get("from"))) || f.id().toString().equals(String.valueOf(c.get("to"))))).count();
+            if (journeys > 0) { feedTradition(f.id(), "road_journeys", journeys, npcF); }
+            // SCHOOLS: an operating school (completed SCHOOL + a TEACHER-role citizen) = one school-day (ARCHIVISTS deed "school_days").
+            boolean school = build.completedCount(f.id(), "SCHOOL") > 0
+                    && citizensOf(f.id()).stream().anyMatch(r -> r.role() == NpcRole.TEACHER);
+            if (school) feedTradition(f.id(), "school_days", 1, npcF);
+        }
     }
 
 }

@@ -2822,7 +2822,10 @@ slot, §24.5/§24.6; companies are the natural hirers, §29.5);
 PERSONAL BODYGUARD (a small detachment — config cap, a handful of
 soldiers — hired from a PERSONAL purse by any player, faction or
 factionless; peacetime honor-guard rules apply, it is not a
-private army). TERMS, all of them shown before signature: a
+private army); FLEET SERVICE (the naval contract group, §29.11 —
+bands with the naval capability attribute hired for sea duty:
+blockade service, convoy escort at sea, port guard afloat;
+only NAVAL or DUAL-SERVICE bands may sign, §29.11). TERMS, all of them shown before signature: a
 SIGNING PAYMENT (config fraction of the term's wages, paid up
 front — skin in the game from the hirer, proof of seriousness to
 the band) + DAILY WAGES (per-soldier rate × rank/quality from the
@@ -3348,6 +3351,85 @@ roster caps by size band · officer rank threshold for
 deposition eligibility · deposition vote cooldown ·
 muster-point placement discipline (§29.1's, unchanged).
 Design defaults for the balance audit, not locked calls.
+
+### 29.11 Fleet service — the naval contract group (R70, Tyler 2026-11-27)
+
+Tyler's addition to the triangle's world: the sea has
+mercenaries too. FLEET SERVICE is a fifth contract group on
+this section's rails (§29.2's terms, payroll and invariants
+unchanged) for bands that work afloat.
+
+NAVAL CAPABILITY — a band attribute, recorded on the band
+record (§29.1) and shown on the board beside size and quality:
+- **LAND** — the default; the band signs no fleet contracts.
+- **NAVAL** — the band's roster is a ship's company: it signs
+  fleet contracts only (its soldiers are crews, its captain a
+  sea-captain; quality reads seamanship-weighted experience).
+- **DUAL-SERVICE** — the band works both halves: it may hold
+  land contracts (§29.2's four) AND fleet contracts, never
+  both at once — a band under contract is where its contract
+  is, and the contract-loyal invariant (§29.2) binds the whole
+  roster, not the half that happens to be ashore.
+The attribute is EARNED, not picked from a menu at seeding:
+a band gains NAVAL (or DUAL-SERVICE, if it also holds a land
+record) by crewing real sailings — citizens with sea time
+(§28.6 ship crews, cited) rallying under a captain with a
+sea record, or a land band whose roster accumulates the
+config sea-service threshold (`mercenaries.fleet.
+sea-service-days`, DESIGN DEFAULT) across escort and trade
+sailings. The board shows the attribute and the sea record
+behind it; a band cannot advertise water it has never sailed.
+
+THE CONTRACTS (fleet group, quoted like every contract —
+signing payment + daily wages, fixed term, renewal window):
+- **BLOCKADE SERVICE** — the band's armed hulls and crews join
+  a hirer's blockade commitment under the Blockades SPEC
+  (§B-series, cited): the band's ships count in the hirer's
+  commitment exactly as the hirer's own hulls do, under the
+  HIRER's command responsibility — rented hulls rent the
+  ledger line too (§29.2's rule, at sea unchanged).
+- **CONVOY ESCORT (SEA)** — the escort slot on sea routes
+  (§24.5/§24.6 read Mode.SHIP): the band's hulls sail with the
+  convoy; interception and piracy read its posted strength as
+  they read any escort's.
+- **PORT GUARD AFLOAT** — the band's strength posts to a named
+  port's defense from the water side: it counts in that port's
+  `portGuards` for blockade purposes (Blockades §B4 — posted
+  strength is posted strength, §29.11's mirror of the garrison
+  rule) and in the port's expected-defenders as a garrison
+  does.
+SEA TERMS: the band sails the HIRER's hulls or its OWN where
+the band holds hulls (band-held ships are band assets on the
+§28.6 ship record pattern — a naval band between contracts
+keeps its hulls berthed at its home muster point's coast, or
+lies at anchor off it; a band with no coast keeps no hulls and
+signs crew-only contracts onto hirer hulls). Wages price
+crew + hull where the band provides both (the board quote
+shows the split — no hidden dice, §29.1's rule). UNPAID = THEY
+SAIL HOME: the §29.2 invariant in salt water — first miss,
+WARNING, the band holds station and takes no new orders;
+second consecutive miss, the contract VOIDS and the band
+departs under safe conduct for its home muster point, owed
+wages becoming the same LEDGER DEBT on the same public
+EMPLOYER RECORD. A blockader whose rented fleet sails home
+mid-siege learns what his word is worth in two elements.
+CAPS: fleet-service strength counts against the hirer's
+§29.3 caps exactly as land strength does (the war-host
+majority rule reads a pooled blockade commitment's rented
+share the same way — mercenaries never the majority of a war
+host, on water either), and BLOCKADE SERVICE additionally
+requires a DECLARED war the hirer could lawfully commit its
+own fleet to (§B2's gates, cited — a band cannot rent a
+faction a war it may not fight itself).
+SURFACES: the board (§29.4) gains the fleet group — naval
+attribute filter, fleet contract pages, the same quote/hire
+flow; text parity in the §29.4 command set (`/merc` board
+filters + hire verbs read the group without new grammar).
+CONFIG (`mercenaries.fleet.*`): sea-service threshold for the
+attribute · crew-only vs crew+hull quote split display ·
+naval seed share at Phase-9-style seeding (DESIGN DEFAULT:
+a minority of seeded bands start NAVAL where the coast
+allows). All DESIGN DEFAULTS for the balance audit.
 
 ### 28.16 Phase 9 wave 1 — NPC factions + the Faction Director + the autonomous growth loop (SHIPPED in v1.2.0 / 1.2.0-hybrid1, 2026-11-27)
 
@@ -4655,3 +4737,128 @@ evaluate immediately, unloaded ones resolve in the chunk callback,
 and the main thread never waits on a region load. NPC-faction
 capital search keeps the loaded-chunk guard (it lands
 opportunistically and retries on the daily cycle, as designed).
+
+### 28.20 Phase 10 — Great Projects §30 + fleet service §29.11 + the wave's seam exposures (SHIPPED in v1.3.0 / 1.3.0-hybrid1, 2026-11-27)
+
+Built on the live 1.2.0 base; NOT deployed by this pass — jars staged
+at staged-phase10/ for the coordinator's deploy train. 355/355 tests
+per variant (325 baseline + 30 new: ProjectMathTest 11, FleetMathTest
+8, ProjectStoreTest 2, SeamSurfaceTest 9).
+
+SHIPPED:
+- Great Projects (§30): `logic/ProjectMath` (pure) + `store/ProjectStore`
+  (projects.yml) + the NpcManager project runtime. All seven types incl.
+  THE GREAT WORK (bill = cathedral x `great-projects.great-work.
+  bill-multiplier`, default 10, R7); tier-scaled concurrency R20
+  (Hamlet 1 / Town 2 / City 3 via PopulationTiers); staged draws at
+  stage start only from the faction material chest, shortfall PAUSES
+  with the have/need reason (§30.5); workforce per the §30.6 priority
+  rule (survival -> 60% job floor -> priority-ordered projects), one
+  stage per cycle, surplus never banks (§30.7); companies as BOTH
+  suppliers and general contractors (R21 — contractor crew is paid
+  labor additional to the allocation); ANY type joint (R22 — every
+  partner leader's approval recorded before activation, bills split
+  per agreement via ProjectMath.splitBill); conquest pass (R23 — a
+  project on lost land becomes the conqueror's adoptable RUIN with
+  the ORIGINAL builder faction's credit permanent in the record and
+  the Annals; raze = demolish); cathedral approval gate (R24 — the
+  faction's Faith settlement must be resolved, read from Faith's own
+  settlement record, state-faith fallback); dedications (R25 —
+  named at approval, rededication appends, never edits); abandon ->
+  ruin, demolish with Annals entries (§30.8/§30.10); completion files
+  the Annals entry + theater and attempts Crown's triumph through
+  Crown's own append surface when one exists — Crown 1.1 exposes no
+  legitimacy append, so until the Crown pass ships it the triumph is
+  LEDGERED in the project Annals (TRIUMPH-LEDGERED), never written
+  into Crown's store from here. Great Work completion calls
+  Artifacts' published hook reflectively (`hook/ArtifactsHook` ->
+  ArgutusArtifacts#mintGreatWorkArtifact(String x6) -> artifact id);
+  when Artifacts is absent/refuses, the mint intent is LEDGERED in
+  projects.yml (mint-ledger) and the record's mintResult reads
+  LEDGERED — a mint is never faked. Road speed (§30.11/R26):
+  `roads.player-speed-enabled` is now the master gate (default ON at
+  the project tier per the ruling); ProjectMath.roadSpeedApplies
+  (member x completed x undamaged x on-surface) + NpcManager.
+  projectRoadSpeedFor cover the ridden-horse case by surface rule —
+  NAMED REMAINDER: the per-tick potion-effect application to rider
+  and mount is not wired this pass (no movement listener exists in
+  the tree); the eligibility surface is public and tested.
+  Anarchists propose no Cathedral/Palace (§30.2); Warband walls swap
+  timber-heavy (ProjectMath).
+- Fleet service (§29.11): BandRec gains seaServiceDays / hasLandRecord
+  / hulls (codec-tested, old saves load clean); ContractRec gains
+  group (LAND|FLEET) + hullWage. `logic/FleetMath` (pure): capability
+  EARNED at `mercenaries.fleet.sea-service-days` (default 10) —
+  NAVAL, or DUAL-SERVICE with a land record; one contract binds the
+  whole roster; BLOCKADE legality = declared war the hirer could
+  lawfully fight (hirerCanLegallyFight); war-host majority read on
+  water; quote split crew + hull on the record. MercenaryManager.
+  hireFleet signs on the §29.2 rails (mapped base types), so unpaid
+  runs the shipped payrollStep WARNING -> VOID ladder — at sea that
+  IS "they sail home", with the same public employer-record debt.
+  Live FLEET contracts accrue sea-service days on the daily cycle;
+  seeded bands start NAVAL at `mercenaries.fleet.naval-seed-share`
+  (DESIGN DEFAULT 0.25) with an earned-record log line. Board shows
+  capability + sea record + hulls (MercenaryHub). PORT GUARD AFLOAT
+  posts as a garrison-type contract at the named port (its strength
+  enters the port's posted-defenders through the existing garrison
+  publication, citizenDefendersAt).
+- Faith pilgrimage REQUEST KIND (§F13.11): citizenRequests entries
+  now carry kind=PILGRIMAGE (filePilgrimageRequest + daily generation
+  at `pilgrimage.citizen-request-chance-per-day`); the Requests panel
+  renders them distinctly; officerDecideRequest GRANT executes
+  Faith 1.2.0's real grant act reflectively (FaithManager#
+  sendCitizenPilgrimage with the destination resolved from Faith's
+  own temple registry) — when Faith cannot send, the grant is
+  recorded GRANTED-LEDGERED on the request with Faith's reply kept,
+  never faked. Faith's named exception is closed: the request kind
+  is native to /npc requests now.
+- Schemes seam exposures (exact probe shapes, contract-tested in
+  SeamSurfaceTest against Schemes 1.0.0's EspionageHook/NpcsHook):
+  `public boolean agentTurned(UUID,UUID)` (a turned cover agent of
+  the schemer inside the target), `public double
+  counterIntelligence(UUID)` (0..1 posture from funded sweeps x
+  guard/investigator staffing through EspionageMath), `public
+  double sweepFunding(UUID)` (funded amount/day), `public boolean
+  killCitizen(UUID)` + `killCitizen(String)` (full death pipeline:
+  waterfall + memorial), `public Map<String,Object>
+  politicsCast(UUID)` + `(String)` (§25.9 cast: kin/ambassador/
+  hostage/heir/spouse/faith/ideology flags snapshot).
+- Tournaments seam exposures: `public boolean
+  depositCitizenPurse(UUID,double)` + `(String,double)` and
+  `public double citizenPurse(UUID)` (R29 champion personal shares
+  can now be DEPOSITED, not only ledgered); ARENA registration per
+  §28.10d: `public boolean registerBuildingType(String,String)`,
+  `isBuildingTypeRegistered(String)`, `registeredBuildingTypes()`
+  (persisted in projects.yml) + `/npc building register <TYPE>`
+  (admin).
+- Tradition deed-progress producers: `hook/TraditionHook` calls
+  Factions 1.6.0's published ArgutusFactions#recordTraditionProgress
+  (UUID,String,double,boolean) tolerantly; traditionProducersDaily
+  feeds the three NPCs-owned ledgers — ports (commissioned ship on
+  a SHIP route -> "port_days"), caravans (ROAD-mode caravan log
+  journeys -> "road_journeys"), schools (completed SCHOOL + a
+  TEACHER citizen -> "school_days") — NPC factions at the R41 pace
+  flag. Each (faction, deed) feeds once per enable (the underlying
+  ledgers are cumulative logs; the daily delta discipline is the
+  named remainder if Factions wants finer grain).
+- Config: great-projects.* block (§30.12 defaults), pilgrimage.*,
+  mercenaries.fleet.*; versions 1.3.0 / 1.3.0-hybrid1 (trees differ
+  only in plugin.yml version + pom version, as before).
+- PARITY LINE: Great Projects panel (hub, slot 42) ≡ /npc project
+  <list|propose|approve|pause|resume|abandon|demolish|rededicate|
+  supplier|contractor|allocate|status> with full tab completion —
+  proposal, approval, allocation view, priority (list order),
+  pause/resume, abandon, demolish, rededication and company
+  assignment reachable from GUI and text alike; /npc project status
+  is the console/RCON surface. The §30.13 /f-hub Projects page lives
+  in the Factions tree (not built here — the /npc surfaces carry
+  every action meanwhile; named cross-tree remainder, same class as
+  the /f ballot door). Fleet: board capability lines + band detail
+  ≡ /merc fleet <band> <blockade|convoy|portguard> <days> [enemy]
+  with tab completion; hiring flow is the §29.4 flow with the group
+  read in, per §29.11's "no new grammar" rule. Pilgrimage requests
+  ride the EXISTING Requests panel ≡ /npc requests pilgrimage
+  <citizen> [site] + officer decide (§25.3 surface). Building
+  registration is an admin/RCON surface in addition (/npc building
+  register), per the seam's sibling-plugin nature.

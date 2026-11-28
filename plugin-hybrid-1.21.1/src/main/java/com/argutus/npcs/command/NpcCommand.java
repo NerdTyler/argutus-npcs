@@ -80,6 +80,15 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                 }
                 manager.npcFactionOverviewLines().forEach(sender::sendMessage);
             }
+            case "project" -> project(sender, args);
+            case "building" -> {
+                // §28.10d ARENA seam (Phase 10): register a sibling building type (admin).
+                if (args.length >= 3 && args[1].equalsIgnoreCase("register")) {
+                    if (!sender.hasPermission("argutusnpcs.admin")) { sender.sendMessage("Admin only."); return true; }
+                    sender.sendMessage(manager.registerBuildingType(args[2], sender.getName())
+                            ? "Building type " + args[2].toUpperCase() + " registered." : "Bad type name.");
+                } else sender.sendMessage("Registered building types: " + manager.registeredBuildingTypes());
+            }
             case "director" -> director(sender, args);
             case "spy" -> spy(sender, args);
             case "merc" -> {
@@ -109,7 +118,17 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
             case "transport" -> { if (sender instanceof Player p) hub.openTransport(p); else sender.sendMessage("Players only."); }
             case "prisoners" -> { if (sender instanceof Player p) hub.openPrisoners(p); else sender.sendMessage("Players only."); }
             case "family" -> { if (sender instanceof Player p) hub.openFamily(p); else sender.sendMessage("Players only."); }
-            case "requests" -> { if (sender instanceof Player p) hub.openRequests(p); else sender.sendMessage("Players only."); }
+            case "requests" -> {
+                if (args.length >= 3 && args[1].equalsIgnoreCase("pilgrimage")) {
+                    if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
+                    NpcRecord target = null;
+                    for (NpcRecord r : manager.records()) if (r.name().equalsIgnoreCase(args[2])) { target = r; break; }
+                    if (target == null) { sender.sendMessage("No citizen named " + args[2] + "."); return true; }
+                    String err = manager.filePilgrimageRequest(target, args.length >= 4 ? String.join(" ", java.util.Arrays.copyOfRange(args, 3, args.length)) : "");
+                    sender.sendMessage(err == null ? "Pilgrimage request filed for " + target.name() + " — it rides the /npc requests board (§F13.11); officers grant or deny it there." : err);
+                }
+                else if (sender instanceof Player p) hub.openRequests(p); else sender.sendMessage("Players only.");
+            }
             case "health" -> { if (sender instanceof Player p) hub.openHealth(p); else sender.sendMessage("Players only."); }
             case "season" -> sender.sendMessage(manager.seasonLine());
             case "info" -> {
@@ -265,6 +284,68 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
     }
 
     /** /npc director ... — FULL text parity with the Director panel in the hub. Leader-only mutations. */
+
+    /** §30 surfaces (text parity for the hub Projects panel + the /f Projects page shape). */
+    private void project(CommandSender sender, String[] args) {
+        if (args.length >= 2 && args[1].equalsIgnoreCase("status")) {
+            // Console/RCON surface (§30.13).
+            sender.sendMessage("Great Projects: " + manager.projects().projects.size() + " recorded, "
+                    + manager.projects().annals.size() + " Annals entries, "
+                    + manager.projects().mintLedger.size() + " ledgered Great Work mints.");
+            for (var r : manager.projects().projects.values())
+                sender.sendMessage(r.type + " [" + r.state + "] stage " + r.stage + " — " + r.hostName
+                        + " · builder credit: " + r.originalBuilderName + " · id " + r.id.substring(0, 8));
+            return;
+        }
+        if (!(sender instanceof Player p)) { sender.sendMessage("Players only (console: /npc project status)."); return; }
+        if (args.length < 2) { hub.openProjects(p); return; }
+        var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+        switch (args[1].toLowerCase()) {
+            case "list" -> { if (f == null) { sender.sendMessage("Faction only."); return; } manager.projectLines(f.id()).forEach(sender::sendMessage); }
+            case "propose" -> {
+                if (args.length < 3) { sender.sendMessage("Usage: /npc project propose <type> [partners a,b] [dedication...]"); return; }
+                String partners = "", dedication = "";
+                if (args.length >= 4 && args[3].contains(",")) partners = args[3];
+                int di = partners.isBlank() ? 3 : 4;
+                if (args.length > di) dedication = String.join(" ", java.util.Arrays.copyOfRange(args, di, args.length));
+                String err = manager.proposeProject(p, args[2], partners, dedication);
+                sender.sendMessage(err == null ? "Draft proposed. A leader approves it: /npc project approve <id> (joint projects need EVERY partner leader, R22)." : err);
+            }
+            case "approve" -> {
+                var rec = findProject(args.length >= 3 ? args[2] : "");
+                if (rec == null) { sender.sendMessage("No project with that id prefix."); return; }
+                String err = manager.approveProject(p, rec.id);
+                sender.sendMessage(err == null ? "Approved — the project is ACTIVE." : err);
+            }
+            case "pause", "resume", "abandon", "demolish" -> {
+                var rec = findProject(args.length >= 3 ? args[2] : "");
+                if (rec == null) { sender.sendMessage("No project with that id prefix."); return; }
+                String err = manager.projectControl(p, rec.id, args[1]);
+                sender.sendMessage(err == null ? "Done: " + args[1] + "." : err);
+            }
+            case "rededicate" -> {
+                var rec = findProject(args.length >= 3 ? args[2] : "");
+                if (rec == null || args.length < 4) { sender.sendMessage("Usage: /npc project rededicate <id> <new name...> (append-only, R25)"); return; }
+                String err = manager.rededicateProject(p, rec.id, String.join(" ", java.util.Arrays.copyOfRange(args, 3, args.length)));
+                sender.sendMessage(err == null ? "Rededicated — the old name stays in the Annals (append-only)." : err);
+            }
+            case "supplier", "contractor" -> {
+                var rec = findProject(args.length >= 3 ? args[2] : "");
+                if (rec == null || args.length < 4) { sender.sendMessage("Usage: /npc project " + args[1] + " <id> <company name> (R21)"); return; }
+                String err = manager.setProjectCompany(p, rec.id, args[1], String.join(" ", java.util.Arrays.copyOfRange(args, 3, args.length)));
+                sender.sendMessage(err == null ? "Set: " + args[1] + "." : err);
+            }
+            case "allocate" -> { if (f == null) { sender.sendMessage("Faction only."); return; } manager.projectLines(f.id()).forEach(sender::sendMessage); }
+            default -> sender.sendMessage("Usage: /npc project <list|propose|approve|pause|resume|abandon|demolish|rededicate|supplier|contractor|allocate|status>");
+        }
+    }
+
+    private com.argutus.npcs.store.ProjectStore.ProjectRec findProject(String prefix) {
+        if (prefix == null || prefix.isBlank()) return null;
+        for (var r : manager.projects().projects.values()) if (r.id.startsWith(prefix)) return r;
+        return null;
+    }
+
     private void director(CommandSender sender, String[] args) {
         if (args.length >= 2 && args[1].equalsIgnoreCase("status")) {
             manager.directorStatusLines().forEach(sender::sendMessage);
@@ -474,6 +555,8 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
         s.sendMessage("/npc hire <role> — hire directly (farmer, woodcutter, fisher, miner, digger, guard, hauler, builder, resident, banker, broker, shopkeeper)");
         s.sendMessage("/npc list — your NPCs at a glance");
         s.sendMessage("/npc transport|prisoners|family|requests|health — the v1.1 panels (also in the hub)");
+        s.sendMessage("/npc project <list|propose|approve|pause|resume|abandon|demolish|rededicate|supplier|contractor|allocate|status> — Great Projects (§30)");
+        s.sendMessage("/npc requests pilgrimage <citizen> [site] — file a citizen pilgrimage request (§F13.11)");
         s.sendMessage("/npc season — current season state");
         s.sendMessage("/npc marry <citizen> — marry any adult NPC (they keep their job + become Ambassador); /npc heir <child> — designate your heir");
         s.sendMessage("/npc ambassador appoint <citizen> <faction> | expel <citizen> — the diplomatic service; /npc transfers — foreign-spouse approvals");
@@ -496,7 +579,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
         if (args.length == 1) return List.of("help", "hire", "list", "road", "info", "daily", "gazette",
                 "transport", "prisoners", "family", "requests", "health", "season", "director", "factions", "toggle",
                 "standing", "vote", "politics", "ideology", "spy", "merc",
-                "marry", "heir", "ambassador", "transfers", "propose", "accept", "divorce", "dynasty", "foster", "heraldry");
+                "marry", "heir", "ambassador", "transfers", "propose", "accept", "divorce", "dynasty", "foster", "heraldry", "project", "building");
         if (args.length == 2 && args[0].equalsIgnoreCase("spy")) return List.of("plant", "recall", "mission", "reports", "report", "sweep", "status");
         if (args.length == 4 && args[0].equalsIgnoreCase("spy") && args[1].equalsIgnoreCase("mission")) return List.of("observe", "steal-funds", "steal-documents", "sabotage", "boost");
         if (args.length == 2 && args[0].equalsIgnoreCase("vote")) return List.of("cast");
@@ -516,6 +599,10 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
             return out;
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("road")) return List.of("a", "b");
+        if (args.length == 2 && args[0].equalsIgnoreCase("project")) return List.of("list", "propose", "approve", "pause", "resume", "abandon", "demolish", "rededicate", "supplier", "contractor", "allocate", "status");
+        if (args.length == 3 && args[0].equalsIgnoreCase("project") && args[1].equalsIgnoreCase("propose")) return List.of("road", "walls", "cathedral", "harbor", "aqueduct_granary", "hall", "great_work");
+        if (args.length == 2 && args[0].equalsIgnoreCase("requests")) return List.of("pilgrimage");
+        if (args.length == 2 && args[0].equalsIgnoreCase("building")) return List.of("register");
         return List.of();
     }
 }

@@ -84,6 +84,7 @@ public final class NpcHub implements Listener {
         i.setItem(39, item(Material.COMPASS, "§eIdeology", "§7Citizen sympathy, movements, campaigns and defenses (§26)"));
         i.setItem(40, item(Material.SPYGLASS, "§eEspionage", "§7Citizen agents, banded reports, missions, sweeps (§25.11)", "§7Leader/officer only — reports are handler secrets"));
         i.setItem(41, item(Material.IRON_SWORD, "§eMercenary Board", "§7Bands, contracts, sellsword membership, founded bands (§29)", "§7One board, one law, posted prices — also /merc and /f mercenary"));
+        i.setItem(42, item(Material.BEACON, "§eGreat Projects", "§7Monumental faction works (§30): roads, walls, cathedrals,", "§7harbors, halls — and THE GREAT WORK. Labor view + status."));
         p.openInventory(i);
     }
 
@@ -413,7 +414,32 @@ public final class NpcHub implements Listener {
             else if (name.contains("Espionage")) openEspionage(p);
             else if (name.contains("Ideology")) openIdeology(p);
             else if (name.contains("Mercenary Board")) { manager.mercenary().openBoard(p); return; }
+            else if (name.contains("Great Projects")) openProjects(p);
             return;
+        }
+        if (title.endsWith("Great Projects")) {
+            var f = factionOf(p);
+            if (name.startsWith("§ePropose: ")) {
+                String err = manager.proposeProject(p, name.substring("§ePropose: ".length()), "", "");
+                p.sendMessage(err == null ? "§aDraft proposed — approve it here or via /npc project approve <id>." : "§c" + err);
+                openProjects(p); return;
+            }
+            String loreId = null;
+            if (clicked.getItemMeta().getLore() != null) for (String l : clicked.getItemMeta().getLore()) if (l.startsWith("§8id:")) loreId = l.substring(5);
+            if (loreId != null) { selectedProject.put(p.getUniqueId(), loreId); openProjects(p); return; }
+            String sel = selectedProject.get(p.getUniqueId());
+            if (sel != null && f != null) {
+                String err = null; String verb = "";
+                if (name.contains("Approve selected")) { err = manager.approveProject(p, sel); verb = "approved"; }
+                else if (name.contains("Pause/Resume selected")) {
+                    var rec = manager.projects().projects.get(sel);
+                    err = manager.projectControl(p, sel, rec != null && "PAUSED".equals(rec.state) ? "resume" : "pause"); verb = "toggled";
+                }
+                else if (name.contains("Abandon selected")) { err = manager.projectControl(p, sel, "abandon"); verb = "abandoned"; }
+                else if (name.contains("Demolish selected")) { err = manager.projectControl(p, sel, "demolish"); verb = "demolished"; }
+                if (!verb.isBlank()) p.sendMessage(err == null ? "§aProject " + verb + "." : "§c" + err);
+            }
+            openProjects(p); return;
         }
         if (title.endsWith("Politics")) {
             var pf = factionOf(p);
@@ -1294,7 +1320,7 @@ public final class NpcHub implements Listener {
         int slot = 0;
         for (Map<String, Object> q : manager.town().citizenRequests) {
             if (slot >= 21) break;
-            i.setItem(slot++, item(Material.WRITABLE_BOOK, "§e" + q.get("name") + " wants " + q.get("item"),
+            i.setItem(slot++, item(Material.WRITABLE_BOOK, "§e" + q.get("name") + ("PILGRIMAGE".equals(String.valueOf(q.get("kind"))) ? " seeks PILGRIMAGE to " + q.get("site") : " wants " + q.get("item")),
                     "§7Deliver " + q.get("qty") + " x " + q.get("item") + " from your inventory",
                     "§7Reward " + (long) ((Number) q.getOrDefault("reward", 0.0)).doubleValue() + " (escrowed from their purse)",
                     "§8id:" + q.get("id")));
@@ -1324,6 +1350,39 @@ public final class NpcHub implements Listener {
             i.setItem(45, item(Material.EMERALD, "§eApprove request", "§7Offer transfers; COMMISSION/EXTENSION builds start"));
             i.setItem(46, item(Material.BARRIER, "§eDeny request", "§7Escrow refunds to the requester"));
         }
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    // ------------------------------------------------------------ Great Projects (§30 labor view)
+
+    private final Map<UUID, String> selectedProject = new HashMap<>();
+
+    /** Projects panel (INTERFACE LAW twin of /npc project): list, propose types, approve/pause/resume/abandon/demolish. */
+    public void openProjects(Player p) {
+        Inventory i = inv("Great Projects", 54);
+        var f = factionOf(p);
+        int slot = 0;
+        if (f != null) {
+            for (var rec : manager.projects().ofFaction(f.id())) {
+                if (slot >= 18) break;
+                var lore = new java.util.ArrayList<String>();
+                for (String l : manager.projectLines(f.id())) if (l.contains(rec.id.substring(0, 8))) lore.add("§7" + l);
+                lore.add("§8id:" + rec.id);
+                i.setItem(slot++, item(Material.BRICKS, "§e" + rec.type + " [" + rec.state + "]", lore.toArray(new String[0])));
+            }
+            // Propose row: one button per type (draft; leader approval is its own button/command).
+            String[] types = {"ROAD", "WALLS", "CATHEDRAL", "HARBOR", "AQUEDUCT_GRANARY", "HALL", "GREAT_WORK"};
+            int tslot = 27;
+            for (String t : types) i.setItem(tslot++, item(Material.PAPER, "§ePropose: " + t, "§7Creates a DRAFT at your designated plot (§30.3)", "§7Bill preview + approval live on /npc project"));
+            String sel = selectedProject.get(p.getUniqueId());
+            if (sel != null) {
+                i.setItem(45, item(Material.EMERALD, "§eApprove selected", "§7Leader act; joint = every partner leader (R22); cathedral needs Faith settled (R24)"));
+                i.setItem(46, item(Material.CLOCK, "§ePause/Resume selected", "§7Toggles pause — a paused project does not decay (§30.5)"));
+                i.setItem(47, item(Material.BARRIER, "§eAbandon selected", "§7What stands, stands — a partial ruin (§30.8)"));
+                i.setItem(48, item(Material.TNT, "§eDemolish selected", "§7Ruins/completed only; salvage returns per §30.8"));
+            }
+        } else i.setItem(4, item(Material.PAPER, "§eGreat Projects are faction works."));
         i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
     }

@@ -87,7 +87,7 @@ building:
 
 roads:
   npc-efficiency-bonus-percent: 10 # NPC pathing/worker efficiency on completed roads
-  player-speed-enabled: false      # OPEN (SPEC Q13): any player speed effect on faction roads is OFF unless Tyler approves
+  player-speed-enabled: true       # RESOLVED by §30.11 (Q13): master gate for the GREAT PROJECT road speed benefit only; §20 planner roads stay NPC-only
   maintenance-money-per-block-per-day: 0.02
   maintenance-material-per-blocks: 50  # 1 unit of road material per this many blocks, per day
   decay-days-per-stage: 7          # unmaintained: worn at 7d, path at 14d, gone at 21d
@@ -388,6 +388,10 @@ director:
   state-company-budget-cap: 1000   # per-founding budget cap for state companies (SS25.8)
 
 mercenaries:
+  fleet:
+    sea-service-days: 10
+    hull-day-rate: 15
+    naval-seed-share: 0.25
   enabled: true                    # S29 mercenaries: bands, the board, contract law, membership, founded bands
   seed-band-count: 3               # NPC bands seeded at Phase 9 enable (generated veteran captains + rosters)
   max-bands: 8                     # live bands ceiling; new bands form from discharged veterans + deserters below it
@@ -427,3 +431,23 @@ mercenaries:
   director-garrison-term-days: 7   # Director garrison hires run this term (S29.5)
   bribe-offense: bribery           # Justice offense id for hiring away a contracted band (lands only where the hirer's law carries it)
   desertion-offense: desertion     # Justice offense id for a member's mid-contract desertion
+
+# ---- Great Projects (SPEC §30, Phase 10 — DESIGN DEFAULTS §30.12) ----
+great-projects:
+  enabled: true
+  max-concurrent-hamlet: 1
+  max-concurrent-town: 2
+  max-concurrent-city: 3
+  great-work:
+    bill-multiplier: 10
+  workforce-job-floor-percent: 60
+  salvage-fraction: 0.5
+  repair-bill-fraction: 0.5
+  completion-legitimacy-delta: 4
+  hall-display-slots: 8
+  road-player-speed-percent: 10
+# Pilgrimage citizen requests (§F13.11 native request kind)
+pilgrimage:
+  citizen-request-chance-per-day: 0.02
+  citizen-concurrent-cap: 3
+  citizen-period-cap: 6

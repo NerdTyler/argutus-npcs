@@ -40,6 +40,7 @@ public final class MercCommand implements CommandExecutor, TabCompleter {
         switch (args[0].toLowerCase()) {
             case "board" -> merc.boardLines().forEach(sender::sendMessage);
             case "hire" -> hire(p, args);
+            case "fleet" -> fleet(p, args);
             case "renew" -> {
                 if (args.length < 3) { sender.sendMessage("Usage: /merc renew <contract-id> <extra-days>"); return true; }
                 var c = mercStore().contract(args[1]);
@@ -296,9 +297,41 @@ public final class MercCommand implements CommandExecutor, TabCompleter {
         s.sendMessage("§7UNPAID = THEY LEAVE: one missed payday warns, the second voids — and the debt is public. A player is never forced into PvP: calls are invitations.");
     }
 
+
+    /** §29.11 fleet service: /merc fleet <band> <blockade|convoy|portguard> <days> [target faction] — same board, no new grammar family. */
+    private void fleet(Player p, String[] args) {
+        if (args.length < 4) { p.sendMessage("Usage: /merc fleet <band-id|name> <blockade|convoy|portguard> <days> [enemy faction for blockade]"); return; }
+        var b = bandArg(args, 1);
+        if (b == null) { p.sendMessage("No such band — see /merc board (naval bands show their capability + sea record)."); return; }
+        int days;
+        try { days = Integer.parseInt(args[3]); } catch (NumberFormatException e) { p.sendMessage("Days must be a number."); return; }
+        var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+        MercenaryManager.Hirer hirer;
+        String target = "", targetName = "";
+        String kind = args[2].toLowerCase();
+        if (kind.equals("convoy") && f == null) {
+            var co = manager.companies().available() ? manager.companies().companyOf(p.getUniqueId()) : null;
+            if (co == null) { p.sendMessage("Convoy escorts are signed by a faction or your company."); return; }
+            hirer = merc.companyHirer(co.id(), co.name());
+            targetName = "caravan route (sea)";
+        } else {
+            if (f == null) { p.sendMessage("Fleet service is signed by factions (companies: convoy only)."); return; }
+            if (!canSignWar(p, f)) { p.sendMessage("Faction contracts are signed by the leader or an officer."); return; }
+            hirer = merc.factionHirer(f);
+            if (kind.equals("blockade")) {
+                if (args.length < 5) { p.sendMessage("Blockade service needs the enemy faction's name (a DECLARED war, §B2)."); return; }
+                var enemy = findFaction(String.join(" ", Arrays.copyOfRange(args, 4, args.length)));
+                if (enemy == null) { p.sendMessage("No such faction."); return; }
+                target = enemy.id().toString(); targetName = enemy.name();
+            } else targetName = kind.equals("portguard") ? "home port" : "caravan route (sea)";
+        }
+        String err = merc.hireFleet(hirer, b, kind, days, target, targetName, "SOLDIERS_ONLY", "PLAYER:" + p.getUniqueId());
+        p.sendMessage(err == null ? "§aFleet service signed. " + merc.displayName(b) + " sails for you — unpaid, they sail HOME, and the debt is public (§29.11)." : "§c" + err);
+    }
+
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (args.length == 1) return List.of("board", "hire", "renew", "release", "contracts", "join", "leave", "standing",
+        if (args.length == 1) return List.of("board", "hire", "fleet", "renew", "release", "contracts", "join", "leave", "standing",
                 "calls", "answer", "accept-captain", "offers", "accept", "decline", "found", "band", "status", "help");
         if (args.length == 2 && args[0].equalsIgnoreCase("hire")) {
             List<String> out = new ArrayList<>();
@@ -306,6 +339,12 @@ public final class MercCommand implements CommandExecutor, TabCompleter {
             return out;
         }
         if (args.length == 3 && args[0].equalsIgnoreCase("hire")) return List.of("garrison", "field", "escort", "bodyguard");
+        if (args.length == 2 && args[0].equalsIgnoreCase("fleet")) {
+            List<String> out = new ArrayList<>();
+            for (var b : mercStore().bands.values()) if (!"DISSOLVED".equals(b.state)) out.add(b.id);
+            return out;
+        }
+        if (args.length == 3 && args[0].equalsIgnoreCase("fleet")) return List.of("blockade", "convoy", "portguard");
         if (args.length == 2 && (args[0].equalsIgnoreCase("renew") || args[0].equalsIgnoreCase("release"))) {
             List<String> out = new ArrayList<>();
             for (var c : mercStore().contracts.values()) if (c.live()) out.add(c.id);

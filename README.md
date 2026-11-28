@@ -19,6 +19,14 @@ Without ArgutusFactions the addon still loads and player-owned
 workers run; every faction-dependent system stays off with a clear
 console message (see SPEC §1.1 for the full dependency matrix).
 
+## Status (2026-11-27): v1.3.0 — Phase 10 (SPEC §28.20)
+
+Great Projects (§30, all seven types incl. THE GREAT WORK with the
+Artifacts mint hook), mercenary fleet service (§29.11), the Faith
+pilgrimage request kind in /npc requests (§F13.11), the Schemes /
+Tournaments seam exposures, and Tradition deed-progress producers
+for Factions 1.6.0. 355/355 tests per variant.
+
 ## Status (2026-11-27): v1.1.0 "Generations" — IMPLEMENTED
 
 Everything in v1.0.0, plus (SPEC §28): **Generations & families**
@@ -56,8 +64,8 @@ only (SPEC §25/§26).
 
 ## Builds
 
-- `plugin-vanilla-build/` — Paper 26.3 (JDK 25), version `1.1.0`
-- `plugin-hybrid-1.21.1/` — MC 1.21.1 / Youer (JDK 21 target), version `1.1.0-hybrid1`
+- `plugin-vanilla-build/` — Paper 26.3 (JDK 25), version `1.3.0`
+- `plugin-hybrid-1.21.1/` — MC 1.21.1 / Youer (JDK 21 target), version `1.3.0-hybrid1`
 
 Build (per variant, from its directory):
 

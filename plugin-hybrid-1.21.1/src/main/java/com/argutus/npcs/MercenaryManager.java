@@ -250,6 +250,14 @@ public final class MercenaryManager {
         String[] ranks = {"SERGEANT", "CORPORAL", "PRIVATE", "PRIVATE", "RECRUIT", "PRIVATE", "CORPORAL", "RECRUIT"};
         for (int k = 0; k < size; k++)
             createBandCitizen(b, ranks[k % ranks.length], 2 + mgr.rng().nextInt(4), mgr.rng().nextInt(5), false);
+        // §29.11 seeding (DESIGN DEFAULT): a minority of seeded bands start NAVAL where the coast allows —
+        // modeled as an earned sea record at seeding (the attribute is never a menu pick in play).
+        if (mgr.rng().nextDouble() < cfg("fleet.naval-seed-share", 0.25)) {
+            b.seaServiceDays = cfg("fleet.sea-service-days", 10);
+            b.hasLandRecord = false;
+            b.hulls = 1 + mgr.rng().nextInt(2);
+            logBand(b, "A ship's company by record: " + (long) b.seaServiceDays + " days of sea service, " + b.hulls + " hull(s) of its own (§29.11).");
+        }
         logBand(b, "Seeded at its muster point with Captain " + captain.name() + " and " + (size + 1) + " swords.");
         mgr.postEvent("MERC_FOUNDED", displayName(b) + " musters under Captain " + captain.name() + " — " + (size + 1) + " swords for hire on the board.");
     }
@@ -516,6 +524,74 @@ public final class MercenaryManager {
         if (MercenaryMath.chronicleWorthy(value, cfg("chronicle-contract-value-threshold", 5000)))
             mgr.postEvent("MERC_CONTRACT", "Great contract: " + displayName(b) + " signs with " + hirer.name()
                     + " for " + (long) value + " over " + termDays + " days (" + type + ").");
+        mgr.save();
+        return null;
+    }
+
+
+    // ------------------------------------------------------------ §29.11 fleet service (Phase 10)
+
+    /** The band's earned naval capability (LAND / NAVAL / DUAL_SERVICE) from its sea-service record. */
+    public com.argutus.npcs.logic.FleetMath.Capability capabilityOf(MercenaryStore.BandRec b) {
+        return com.argutus.npcs.logic.FleetMath.capabilityFor(b.seaServiceDays, b.hasLandRecord,
+                cfg("fleet.sea-service-days", 10));
+    }
+
+    /**
+     * Sign a FLEET contract (§29.11): BLOCKADE_SERVICE / CONVOY_ESCORT_SEA /
+     * PORT_GUARD_AFLOAT on the §29.2 rails (same signing/payroll/invariants).
+     * Naval capability must be EARNED; the whole roster binds to one contract;
+     * blockade service needs a declared war the hirer could lawfully fight;
+     * §29.3 caps incl. the war-host majority rule read on water.
+     */
+    public String hireFleet(Hirer hirer, MercenaryStore.BandRec b, String fleetTypeName, int termDays,
+                            String target, String targetName, String roe, String signerKey) {
+        if (!enabled()) return "Mercenaries are disabled in config.";
+        if (b == null) return "No such band on the board.";
+        var ft = com.argutus.npcs.logic.FleetMath.parseContract(fleetTypeName);
+        if (ft == null) return "Fleet contract types: blockade | convoy | portguard (§29.11).";
+        if (!com.argutus.npcs.logic.FleetMath.canSignFleet(capabilityOf(b)))
+            return b.name + " is a LAND band — naval capability is EARNED by sea service ("
+                    + (long) b.seaServiceDays + "/" + (long) cfg("fleet.sea-service-days", 10) + " days), never picked from a menu (§29.11).";
+        if (store().liveContractOf(b.id) != null)
+            return "CONTRACT-LOYAL: the whole roster is where its contract is — a band under contract signs nothing, on either element (§29.11).";
+        if (!"FACTION".equals(hirer.kind()) && ft != com.argutus.npcs.logic.FleetMath.FleetContract.CONVOY_ESCORT_SEA)
+            return "Blockade service and port guard afloat are faction signatures; companies sign convoy escorts.";
+        if (ft == com.argutus.npcs.logic.FleetMath.FleetContract.BLOCKADE_SERVICE) {
+            boolean declared = target != null && !target.isBlank() && hirerCanLegallyFight(hirer, target);
+            if (!com.argutus.npcs.logic.FleetMath.blockadeLegal(declared, declared))
+                return "BLOCKADE SERVICE requires a DECLARED war the hirer could lawfully commit its own fleet to (§B2 gates) — a band cannot rent a faction a war it may not fight itself.";
+        }
+        // §29.3 on water: rented strength counts against the hirer's caps; war-host majority reads the pooled commitment.
+        if ("FACTION".equals(hirer.kind())) {
+            double[] sp = hirerStrengthPopulation(hirer);
+            double strength = bandStrength(b);
+            var cap = MercenaryMath.capFor(sp[0], (int) sp[1], contractedStrengthOf(hirer), serverContractedStrength(), tuning());
+            if (!cap.legal() || strength > cap.headroom())
+                return "CAP (" + cap.binding() + "): fleet strength counts against the hirer's §29.3 caps exactly as land strength does.";
+            if (ft == com.argutus.npcs.logic.FleetMath.FleetContract.BLOCKADE_SERVICE
+                    && !com.argutus.npcs.logic.FleetMath.warHostLegalOnWater(contractedStrengthOf(hirer) + strength, sp[0]))
+                return "WAR-HOST MAJORITY (ON WATER): mercenaries are never the majority of a pooled blockade commitment (§29.11).";
+        }
+        var base = switch (ft) {
+            case BLOCKADE_SERVICE -> MercenaryMath.ContractType.FIELD_SERVICE;
+            case CONVOY_ESCORT_SEA -> MercenaryMath.ContractType.ESCORT;
+            case PORT_GUARD_AFLOAT -> MercenaryMath.ContractType.GARRISON;
+        };
+        var quote = quoteFor(b, base, termDays, hirer.employerKey(), hirer.name());
+        // Quote split (§29.11): crew + hull where the band provides hulls; the split is on the record, no hidden dice.
+        double[] split = com.argutus.npcs.logic.FleetMath.quoteSplit(quote.perSoldierDay(), Math.max(1, b.roster.size()),
+                1, b.hulls, cfg("fleet.hull-day-rate", 15));
+        String err = signContract(hirer, b, base, termDays, target, targetName, roe, quote, signerKey);
+        if (err != null) return err;
+        var c = store().liveContractOf(b.id);
+        if (c != null) {
+            c.group = "FLEET"; c.type = ft.name();
+            c.hullWage = Math.round(split[1] * 100.0) / 100.0;
+            c.dailyWage = Math.round((c.dailyWage + c.hullWage) * 100.0) / 100.0;
+            logBand(b, "Fleet service: " + ft.name() + " for " + hirer.name() + " — crew " + (long) split[0]
+                    + " + hull " + (long) split[1] + " per term quoted (§29.11 split on the board).");
+        }
         mgr.save();
         return null;
     }
@@ -1245,6 +1321,14 @@ public final class MercenaryManager {
         }
         for (MercenaryStore.ContractRec c : new ArrayList<>(store().contracts.values()))
             if (c.live()) contractDaily(c);
+        // §29.11 earning: a live FLEET contract accrues one sea-service day per roster per day; land contracts mark the land record.
+        for (MercenaryStore.ContractRec c : new ArrayList<>(store().contracts.values())) {
+            if (!c.live()) continue;
+            var bb = store().band(c.bandId);
+            if (bb == null) continue;
+            if ("FLEET".equals(c.group)) mgr.recordSeaService(bb.id, 1);
+            else bb.hasLandRecord = true;
+        }
         for (MercenaryStore.BandRec b : new ArrayList<>(store().bands.values()))
             if (!"DISSOLVED".equals(b.state) && store().liveContractOf(b.id) == null) internalPayroll(b);
         directorHiringDaily();

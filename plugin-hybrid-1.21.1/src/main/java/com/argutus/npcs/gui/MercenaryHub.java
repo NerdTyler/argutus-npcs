@@ -66,6 +66,7 @@ public final class MercenaryHub implements Listener {
                     "§7Strength §f" + (long) merc.bandStrength(b) + " §7· " + avail,
                     "§7Ledger: taken " + b.taken + " · honored " + b.honored + " · battles " + b.battlesFought + " · casualties " + b.casualties + " · defaults suffered " + b.defaultsSuffered,
                     "§77d garrison: signing §f" + (long) q.signing() + "§7, wage §f" + (long) q.dailyWage() + "/day §7(the board's price is the price)",
+                    "§7Naval: §f" + merc.capabilityOf(b) + " §7· sea service " + (long) b.seaServiceDays + "d · hulls " + b.hulls + " (§29.11 — earned, never picked)",
                     "§7Retainer between contracts: " + (int) (manager.plugin().getConfig().getDouble("mercenaries.retainer-fraction", 0.25) * 100) + "%",
                     "§aClick for terms, hiring and joining",
                     "§8band:" + b.id));
@@ -89,6 +90,7 @@ public final class MercenaryHub implements Listener {
                 "§7Captain " + b.captainName + " · " + merc.bandSizeBand(b) + " · strength " + (long) merc.bandStrength(b),
                 "§7Quality " + (long) merc.bandQuality(b) + " (" + MercenaryMath.qualityBand(merc.bandQuality(b)) + ") · purse " + (long) b.purse,
                 "§7Muster point: " + b.musterWorld + " " + (int) b.musterX + ", " + (int) b.musterZ + " (a camp, never a claim)",
+                "§7Naval capability: §f" + merc.capabilityOf(b) + " §7(sea service " + (long) b.seaServiceDays + " days, hulls " + b.hulls + ") — fleet contracts: /merc fleet",
                 live != null ? "§cOn contract: " + live.type + " for " + live.hirerName + " until day " + live.endDay()
                         : "§aAvailable for signature"));
         int slot = 18;

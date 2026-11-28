@@ -42,6 +42,10 @@ public final class MercenaryStore {
         public String deposeCandidate = "";    // member key named by the open deposition vote
         public Map<String, Boolean> deposeVotes = new LinkedHashMap<>(); // officer key -> yes
         public List<String> log = new ArrayList<>();
+        // §29.11 fleet service (Phase 10): naval capability is EARNED from sea-service days.
+        public double seaServiceDays = 0;      // roster-accumulated escort/trade sailing days
+        public boolean hasLandRecord = true;   // band has held land contracts (DUAL-SERVICE when naval is earned)
+        public int hulls = 0;                  // band-held hulls (band assets, §28.6 ship record pattern)
 
         public Map<String, Object> toMap() {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -58,6 +62,7 @@ public final class MercenaryStore {
             m.put("depose-cooldown", deposeCooldownUntilDay); m.put("depose-candidate", deposeCandidate);
             Map<String, Object> dv = new LinkedHashMap<>(); deposeVotes.forEach(dv::put);
             m.put("depose-votes", dv); m.put("log", new ArrayList<>(log));
+            m.put("sea-days", seaServiceDays); m.put("land-record", hasLandRecord); m.put("hulls", hulls);
             return m;
         }
         public static BandRec fromMap(Map<String, Object> m) {
@@ -79,6 +84,8 @@ public final class MercenaryStore {
             b.deposeCooldownUntilDay = (long) num(m, "depose-cooldown"); b.deposeCandidate = str(m, "depose-candidate");
             map(m, "depose-votes").forEach((k, v) -> b.deposeVotes.put(k, Boolean.TRUE.equals(v) || "true".equals(String.valueOf(v))));
             for (Object o : list(m, "log")) b.log.add(String.valueOf(o));
+            b.seaServiceDays = num(m, "sea-days"); b.hasLandRecord = !Boolean.FALSE.equals(m.get("land-record"));
+            b.hulls = (int) num(m, "hulls");
             return b;
         }
     }
@@ -109,6 +116,8 @@ public final class MercenaryStore {
         public String partyLocation = "";
         public int casualtiesFed = 0;          // band casualties already entered in the Crown ledger for this contract
         public boolean aarFiled = false;
+        public String group = "LAND";          // LAND | FLEET (§29.11 fleet contract group)
+        public double hullWage = 0;            // daily hull share of the wage (quote split, §29.11)
 
         public Map<String, Object> toMap() {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -121,6 +130,7 @@ public final class MercenaryStore {
             m.put("ended-by", endedBy); m.put("end-how", endHow);
             m.put("party-state", partyState); m.put("travel-left", travelDaysLeft); m.put("party-loc", partyLocation);
             m.put("cas-fed", casualtiesFed); m.put("aar", aarFiled);
+            m.put("group", group); m.put("hull-wage", hullWage);
             return m;
         }
         public static ContractRec fromMap(Map<String, Object> m) {
@@ -134,6 +144,7 @@ public final class MercenaryStore {
             c.missedDays = (int) num(m, "missed"); c.endedBy = str(m, "ended-by"); c.endHow = str(m, "end-how");
             c.partyState = str(m, "party-state"); c.travelDaysLeft = (int) num(m, "travel-left");
             c.partyLocation = str(m, "party-loc"); c.casualtiesFed = (int) num(m, "cas-fed"); c.aarFiled = Boolean.TRUE.equals(m.get("aar"));
+            c.group = str(m, "group", "LAND"); c.hullWage = num(m, "hull-wage");
             return c;
         }
         public boolean live() { return "ACTIVE".equals(state) || "WARNING".equals(state); }
