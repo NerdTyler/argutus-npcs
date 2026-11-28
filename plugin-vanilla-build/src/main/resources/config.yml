@@ -51,6 +51,13 @@ purse:
   spend-goods-percent: 35          # goods listed by local players
   spend-services-percent: 25       # services at owner desks (returns to owner treasury/company)
 
+citizen-investing:
+  enabled: true                    # citizens may hold company shares (Companies SPEC 19.15, Tyler 2026-11-27)
+  min-purse: 500                   # savings threshold: only the purse ABOVE this is ever invested
+  invest-fraction-of-excess: 0.25  # share of the excess a citizen may spend on shares per day
+  max-shares-per-day: 25           # per-citizen daily purchase cap (Companies' own trade cap also applies)
+  spread-percent: 5                # sizing mirror of Companies' stock-market.spread-percent (Companies enforces the real charge)
+
 labor-pool:
   company-free-workers: 3          # a company may hire this many NPC workers with no population tie
   tenancy-fee-per-worker-per-day: 5  # per NPC worker above the free base, paid company -> host faction

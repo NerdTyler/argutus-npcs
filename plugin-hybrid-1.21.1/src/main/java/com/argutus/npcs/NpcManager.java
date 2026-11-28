@@ -70,6 +70,7 @@ public final class NpcManager implements Listener {
     private final com.argutus.npcs.hook.TraditionHook tradition;
     private final java.util.Set<String> traditionFed = new java.util.HashSet<>(); // "faction|deed" already fed this enable
     private MercenaryManager mercenary;
+    private CitizenInvestor citizenInvestor;
     private final BuildEngine build;
     private Economy economy;
     private NamespacedKey pdcKey;
@@ -1258,6 +1259,13 @@ public final class NpcManager implements Listener {
     }
 
     /** Test/admin entry point (also used by /npc admin daily). */
+    /** Citizen investing pass (Companies SPEC 19.15): savers above the purse
+     *  threshold buy listed shares at the close price. Called from runDaily. */
+    public void citizenInvestingDaily() {
+        if (citizenInvestor == null) citizenInvestor = new CitizenInvestor(this);
+        citizenInvestor.dailyPass();
+    }
+
     public void runDaily(String today) {
         playerCoupleBirths();
         fosterDaily();
@@ -1410,6 +1418,7 @@ public final class NpcManager implements Listener {
         projectsDaily();
         traditionProducersDaily();
         mercenary.mercenaryDaily();
+        citizenInvestingDaily();
         save();
     }
 
@@ -6623,6 +6632,29 @@ public final class NpcManager implements Listener {
     public double citizenPurse(UUID citizenId) {
         NpcRecord r = citizenId == null ? null : records.get(citizenId);
         return r == null ? -1 : r.purseBalance();
+    }
+
+    /** Companies §19.15 seam (citizen investors): withdraw from a citizen's
+     *  purse for a share purchase. The purse is the ONLY citizen money store -
+     *  Companies reaches it here, never through a shadow balance. Returns
+     *  false when the citizen is unknown, dead/departed, or cannot cover it. */
+    public boolean withdrawCitizenPurse(UUID citizenId, double amount) {
+        NpcRecord r = citizenId == null ? null : records.get(citizenId);
+        if (r == null || amount <= 0 || r.state() == NpcState.DEAD || r.state() == NpcState.QUIT) return false;
+        if (r.purseBalance() < amount - 1e-9) return false;
+        r.setPurseBalance(Math.round((r.purseBalance() - amount) * 100.0) / 100.0);
+        save();
+        return true;
+    }
+    /** Companies §19.15 seam: can a payout to this citizen actually land? */
+    public boolean citizenReceivable(UUID citizenId) {
+        NpcRecord r = citizenId == null ? null : records.get(citizenId);
+        return r != null && r.state() != NpcState.DEAD && r.state() != NpcState.QUIT;
+    }
+    /** Companies §19.15 seam: display name for the market registry, null when unknown. */
+    public String citizenName(UUID citizenId) {
+        NpcRecord r = citizenId == null ? null : records.get(citizenId);
+        return r == null ? null : r.name();
     }
 
     /** §28.10d ARENA registration API: sibling plugins register a building type into the designation catalog. */

@@ -43,6 +43,18 @@ class SeamSurfaceTest {
         m(NpcManager.class, "politicsCast", String.class);
     }
 
+    @Test void companiesCitizenInvestorSeamsExist() throws Exception {
+        // Companies 1.3.0 NpcsHook probes the manager's purse seam family
+        // (SPEC 19.15): balance read, withdraw, receivability, display name.
+        assertEquals(double.class, m(NpcManager.class, "citizenPurse", UUID.class).getReturnType());
+        assertEquals(boolean.class, m(NpcManager.class, "withdrawCitizenPurse", UUID.class, double.class).getReturnType());
+        assertEquals(boolean.class, m(NpcManager.class, "citizenReceivable", UUID.class).getReturnType());
+        assertEquals(String.class, m(NpcManager.class, "citizenName", UUID.class).getReturnType());
+        // Companies' own citizen API that NPCs' MarketHook consumes:
+        // (shapes live in ArgutusCompanies; asserted here as the contract record)
+        m(NpcManager.class, "citizenInvestingDaily");
+    }
+
     @Test void tournamentsPurseAndArenaSeamsExist() throws Exception {
         assertEquals(boolean.class, m(NpcManager.class, "depositCitizenPurse", UUID.class, double.class).getReturnType());
         m(NpcManager.class, "depositCitizenPurse", String.class, double.class);

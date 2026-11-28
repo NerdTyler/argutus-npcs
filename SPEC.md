@@ -4862,3 +4862,31 @@ SHIPPED:
   <citizen> [site] + officer decide (§25.3 surface). Building
   registration is an admin/RCON surface in addition (/npc building
   register), per the seam's sibling-plugin nature.
+
+## 31. Citizen investors — the NPCs side of Companies §19.15 (Tyler, 2026-11-27: "npcs can be investors")
+
+Citizens hold shares in ArgutusCompanies' registry under a CITIZEN
+holder key. This plugin owns the citizen and the money; Companies
+owns the registry and the trade. The full design lives in the
+Companies SPEC §19.15; the NPCs-side record:
+
+- **The purse is the only citizen money store.** Companies reaches
+  it through this manager's purse seam family (`citizenPurse`,
+  `depositCitizenPurse`, and — added by this pass —
+  `withdrawCitizenPurse`, `citizenReceivable`, `citizenName`),
+  the same family Tournaments' champion shares use. No shadow
+  balance exists anywhere.
+- **The investing pass** (`CitizenInvestor`, called from runDaily
+  after wages/spending/tax settle the purses): an adult citizen in
+  good standing (not a child, not band-owned, state ACTIVE) whose
+  purse exceeds `citizen-investing.min-purse` may spend
+  `citizen-investing.invest-fraction-of-excess` of the EXCESS —
+  never the threshold itself — on shares at the published close
+  price, one purchase per day, into the listing they hold least
+  of (`CitizenInvestMath`, unit-tested). Buy-and-hold: no citizen
+  selling in v1; dividends land in the purse at the Companies
+  close. Config under `citizen-investing:` — all DESIGN DEFAULTS.
+- **Named remainder:** a citizen's shares persist under their
+  registry key after death or departure; estate/exit handling for
+  shareholdings (the purse waterfall covers cash) is future work
+  on this side, flagged in the forks-pass report.
