@@ -698,6 +698,15 @@ selling to the market.
   torches, tools, building stock), **services 25%** (desk fees at the
   owner's Banker/Broker/Shopkeeper, company services — this share
   returns straight to the owner treasury/company).
+- **Destinations (audit A-4, implemented 1.3.2, `PurseMath.route`):**
+  every share is *credited*, none is deleted — services → the owner;
+  food → the owner's food-storage operator/treasury; goods → the
+  citizen's faction treasury as market purchases (owner fallback when
+  the citizen has no faction market). The loop's true sinks are the
+  burned admin fee and hire fees (plus the funeral cost on death);
+  the weekly purse tax is a transfer to the faction treasury. (Before
+  1.3.2 the food and goods shares — 75% of spend — were silently
+  burned while the docs called the loop closed; that was A-4.)
 - Citizens buy at **config prices from storage/listed goods only**.
   They never sell anything, never list anything, and never touch
   DivinityEconomy directly — prices cannot be crashed or pumped by

@@ -276,9 +276,17 @@ public final class NpcManager implements Listener {
     public ModifierStack.Result modifiersFor(NpcRecord r) {
         var f = factionContext(r);
         List<Modifiers> layers = new ArrayList<>();
+        java.util.List<String> traditionIds = java.util.List.of();
         if (f != null) {
             layers.add(GovNpcModifiers.forGovernment(f.governmentId()));
             layers.add(GovNpcModifiers.forDoctrine(f.doctrineId()));
+            // Tradition layer (Factions traditions addendum, channel 2; audit E-2):
+            // slotted between doctrine and company, fed by the citizen's faction
+            // traditions via the Factions hook. Inert until a faction holds one.
+            traditionIds = factions.traditionIdsOf(f.id());
+            layers.add(com.argutus.npcs.logic.TraditionModifiers.layerFor(traditionIds,
+                    plugin.getConfig().getDouble("traditions.bountiful-harvest-food-draw-mult", 0.9),
+                    plugin.getConfig().getDouble("traditions.hall-of-the-dead-strike-speed-mult", 0.9)));
         }
         if (r.ownerType() == OwnerType.COMPANY && companies.available()) {
             var co = companies.byId(UUID.fromString(r.ownerId()));
@@ -322,13 +330,16 @@ public final class NpcManager implements Listener {
                     * SeasonMath.farmingMultiplier(currentSeason(), seasonsEnabled())));
         }
         // v1.1 Veterans: a veteran in the same household gives a small training aura (cap +10%).
+        // Hall of the Dead (traditions addendum): the aura's STRENGTH is +25% for its factions.
+        double auraPercent = plugin.getConfig().getDouble("veterans.aura-percent", 5)
+                * com.argutus.npcs.logic.TraditionModifiers.veteranAuraMult(traditionIds,
+                        plugin.getConfig().getDouble("traditions.hall-of-the-dead-aura-mult", 1.25));
         if (r.ageDays() < plugin.getConfig().getInt("veterans.aura-min-age-days", 45)) {
             for (NpcRecord o : records.values()) {
                 if (o != r && o.ownerType() == r.ownerType() && o.ownerId().equals(r.ownerId())
                         && o.ageDays() >= plugin.getConfig().getInt("veterans.aura-min-age-days", 45)
                         && o.state() != NpcState.DEAD && o.state() != NpcState.QUIT) {
-                    rate = Math.min(0.50, rate * (1.0 + Math.min(0.10,
-                            plugin.getConfig().getDouble("veterans.aura-percent", 5) / 100.0)));
+                    rate = Math.min(0.50, rate * (1.0 + Math.min(0.10, auraPercent / 100.0)));
                     break;
                 }
             }
@@ -1320,7 +1331,10 @@ public final class NpcManager implements Listener {
                 r.setPurseBalance(r.purseBalance() + wage);
                 r.setUnpaidDays(0);
                 if (r.state() == NpcState.ON_STRIKE || r.state() == NpcState.UNPAID_WARNING) r.setState(NpcState.ACTIVE);
-                // Spending: services share returns to the owner; goods/food shares leave as local purchases.
+                // Spending (audit A-4): EVERY share circulates — services to the owner,
+                // food to the owner's food-storage operator/treasury, goods to the
+                // faction treasury as market purchases (owner fallback when the
+                // citizen has no faction market). Fractions/splits unchanged.
                 double spend = PurseMath.dailySpend(r.purseBalance(), wage,
                         plugin.getConfig().getDouble("purse.spend-fraction-of-income", 0.80));
                 var split = PurseMath.allocate(spend,
@@ -1328,7 +1342,10 @@ public final class NpcManager implements Listener {
                         plugin.getConfig().getDouble("purse.spend-goods-percent", 35),
                         plugin.getConfig().getDouble("purse.spend-services-percent", 25));
                 r.setPurseBalance(Math.max(0, r.purseBalance() - spend));
-                ownerDeposit(r.ownerType(), r.ownerId(), split.services());
+                var spendFaction = factionContext(r);
+                var route = PurseMath.route(split, spendFaction != null);
+                ownerDeposit(r.ownerType(), r.ownerId(), route.toOwnerRails());
+                if (route.goodsToFactionTreasury() > 0) factions.treasuryDeposit(spendFaction.id(), route.goodsToFactionTreasury());
                 if (r.ownerType() == OwnerType.FACTION && !r.bedRef().isBlank()) {
                     factionQualifying.computeIfAbsent(UUID.fromString(r.ownerId()), k -> new double[1])[0] += 1.0;
                 }
@@ -2045,6 +2062,9 @@ public final class NpcManager implements Listener {
             boolean temple = build.completedCount(fac.id(), "TEMPLE") > 0 || build.completedCount(fac.id(), "SHRINE") > 0;
             double gain = EducationMath.dailyGain(school, temple, true,
                     plugin.getConfig().getDouble("education.daily-gain", EducationMath.DEFAULT_DAILY_GAIN));
+            // Archivists (traditions addendum, NPC channel): education leveling speed +15%.
+            gain *= com.argutus.npcs.logic.TraditionModifiers.educationGainMult(factions.traditionIdsOf(fac.id()),
+                    plugin.getConfig().getDouble("traditions.archivists-education-mult", 1.15));
             if (gain <= 0) continue;
             if (GenerationMath.stageFor(r.ageDays(), plugin.getConfig().getInt("generations.child-days", 6),
                     plugin.getConfig().getInt("generations.elder-days", 60)) == GenerationMath.LifeStage.CHILD) {
@@ -2716,7 +2736,7 @@ public final class NpcManager implements Listener {
 
     // ---------- seeding (§25.12: SEEDED SMALL, respectful distance, never force-claimed) ----------
 
-    /** Seed the configured NPC factions once. Safe to call repeatedly; no-ops after the first success. */
+    /** Seed the configured NPC factions. Safe to call repeatedly; no-ops only once ALL intended seeds have landed (F-42). */
     public void seedNpcFactionsIfNeeded() {
         if (phase9.seeded) return;
         if (!plugin.getConfig().getBoolean("npc-faction.enabled", true)) return;
@@ -2728,14 +2748,25 @@ public final class NpcManager implements Listener {
         List<String> govs = plugin.getConfig().getStringList("npc-faction.seed-governments");
         if (govs.isEmpty()) govs = List.of("monarchy", "collective");
         int seededCount = 0;
-        for (int i = 0; i < want; i++) {
-            String gov = govs.get(i % govs.size());
+        // Only the MISSING seeds are attempted (F-42 retry): governments rotate
+        // from the already-landed count so a retry lands the intended next gov.
+        int startSize = phase9.npcFactions.size();
+        int missing = Math.max(0, want - startSize);
+        for (int i = 0; i < missing; i++) {
+            String gov = govs.get((startSize + i) % govs.size());
             if (seedOneNpcFaction(gov)) seededCount++;
         }
-        if (seededCount > 0 || !phase9.npcFactions.isEmpty()) {
+        // F-42: the seeded flag may ONLY be set when ALL intended seeds have
+        // landed. A partial seed keeps the flag down so the daily cycle
+        // retries and lands the missing faction(s) on a later pass.
+        if (com.argutus.npcs.logic.SeedMath.allSeedsLanded(phase9.npcFactions.size(), want)) {
             phase9.seeded = true;
             save();
-            plugin.getLogger().info("Phase 9: seeded " + seededCount + " NPC faction(s); total tracked: " + phase9.npcFactions.size());
+            plugin.getLogger().info("Phase 9: seeded " + seededCount + " NPC faction(s); total tracked: " + phase9.npcFactions.size() + " — seeding complete.");
+        } else if (seededCount > 0 || !phase9.npcFactions.isEmpty()) {
+            save();
+            plugin.getLogger().warning("Phase 9: PARTIAL seed — " + phase9.npcFactions.size() + " of " + want
+                    + " intended NPC factions landed. seeded flag stays DOWN; the daily cycle will retry for the rest (never force-claimed).");
         } else {
             plugin.getLogger().warning("Phase 9 seeding found no suitable land — will retry on the next daily cycle (never force-claimed).");
         }
@@ -5435,6 +5466,10 @@ public final class NpcManager implements Listener {
             String gov = f == null ? null : f.governmentId();
             double quality = gov == null ? 0.4 : HealthMath.healthcareQuality(gov);
             double propensity = gov == null ? 1.0 : HealthMath.plaguePropensity(gov);
+            // Bountiful Harvest (traditions addendum, NPC channel): plague outbreak roll modifier −25%.
+            if (f != null) propensity *= com.argutus.npcs.logic.TraditionModifiers.plaguePropensityMult(
+                    factions.traditionIdsOf(f.id()),
+                    plugin.getConfig().getDouble("traditions.bountiful-harvest-plague-mult", 0.75));
             double crowding = Math.min(1.0, group.size() / 20.0);
             Map<String, Object> st = town.plague.computeIfAbsent(key, k -> {
                 Map<String, Object> m = new LinkedHashMap<>();
@@ -5956,7 +5991,15 @@ public final class NpcManager implements Listener {
                 double spend = Math.round(r.purseBalance() * 0.05 * 100.0) / 100.0;
                 if (spend < 1) continue;
                 r.setPurseBalance(r.purseBalance() - spend);
-                ownerDeposit(r.ownerType(), r.ownerId(), spend * 0.25); // services share circulates home
+                // Market Day spend circulates on the same A-4 rails as daily spend.
+                var fSplit = PurseMath.allocate(spend,
+                        plugin.getConfig().getDouble("purse.spend-food-percent", 40),
+                        plugin.getConfig().getDouble("purse.spend-goods-percent", 35),
+                        plugin.getConfig().getDouble("purse.spend-services-percent", 25));
+                var fFaction = factionContext(r);
+                var fRoute = PurseMath.route(fSplit, fFaction != null);
+                ownerDeposit(r.ownerType(), r.ownerId(), fRoute.toOwnerRails());
+                if (fRoute.goodsToFactionTreasury() > 0) factions.treasuryDeposit(fFaction.id(), fRoute.goodsToFactionTreasury());
             }
             town.events.add(System.currentTimeMillis() + "|festival|Market Day|-|Market Day - purses loosen, services boom.");
         }
@@ -6490,22 +6533,12 @@ public final class NpcManager implements Listener {
         }
     }
 
-    /** §30.10: file the triumph through Crown's OWN ledger API when an append surface exists; false = ledger here instead. */
+    /** §30.10: file the triumph through Crown's OWN ledger API (see CrownTriumphFiler); false = ledger here instead. */
     private boolean fileCrownTriumph(UUID factionId, int delta, String label) {
         try {
             var p = Bukkit.getPluginManager().getPlugin("ArgutusCrown");
             if (p == null) return false;
-            for (String name : new String[]{"recordLegitimacyEvent", "appendLegitimacyEvent", "recordCrownEvent"}) {
-                for (var m : p.getClass().getMethods()) {
-                    if (!m.getName().equals(name)) continue;
-                    Class<?>[] pt = m.getParameterTypes();
-                    try {
-                        if (pt.length == 3 && pt[0] == UUID.class) { m.invoke(p, factionId, delta, label); return true; }
-                        if (pt.length == 2 && pt[0] == UUID.class) { m.invoke(p, factionId, label); return true; }
-                    } catch (ReflectiveOperationException | RuntimeException ignored) {}
-                }
-            }
-            return false;
+            return com.argutus.npcs.hook.CrownTriumphFiler.file(p, factionId, delta, label);
         } catch (RuntimeException e) { return false; }
     }
 

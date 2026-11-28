@@ -3,16 +3,62 @@ package com.argutus.npcs.logic;
 /**
  * Citizen purse math (SPEC §16): the closed money loop.
  * Wages flow owner → purse (transfer). Citizens spend most of their
- * income back into the local economy the same day. The purse above a
- * floor is taxed weekly, Factions-style. Nothing here creates currency:
- * the only sinks are the burned admin/hire fees and an unspent purse
- * lost on death/quit (both handled outside this class).
+ * income back into the local economy the same day, and EVERY share of
+ * that spend is credited somewhere (audit A-4, fixed 1.3.2):
+ *   services (25%) → the owner (desk fees at the owner's services);
+ *   food     (40%) → the owner's food-storage operator/treasury (the
+ *                    storage the citizen's §4.3 food is drawn from);
+ *   goods    (35%) → the citizen's faction treasury as market
+ *                    purchases (player-listed goods settle through the
+ *                    faction market); with no faction market in reach
+ *                    the goods share falls back to the owner.
+ * Nothing here creates currency. The loop's TRUE sinks are the burned
+ * admin fee (1/citizen/day) and hire fees, plus the funeral cost on
+ * death — all handled outside this class. The weekly purse tax is a
+ * transfer to the faction treasury, not a sink. An unspent purse that
+ * leaves with a quitting citizen exits circulation uncredited.
  */
 public final class PurseMath {
     private PurseMath() {}
 
     /** Split of a day's spending: food / player goods / services. Percents are config in production use. */
     public record SpendSplit(double food, double goods, double services) {}
+
+    /**
+     * Where a day's spend lands (audit A-4 routing): services to the
+     * owner, food to the food-storage operator, goods to the faction
+     * treasury's market — or to the owner when no faction market
+     * exists for this citizen. The four channels always sum to the
+     * spend total: circulation, never deletion.
+     */
+    public record SpendRoute(double servicesToOwner, double foodToFoodStore,
+                             double goodsToFactionTreasury, double goodsToOwnerFallback) {
+        public double total() { return round2(servicesToOwner + foodToFoodStore + goodsToFactionTreasury + goodsToOwnerFallback); }
+        /** Everything that lands on the owner-side rails (services + food store + fallback goods). */
+        public double toOwnerRails() { return round2(servicesToOwner + foodToFoodStore + goodsToOwnerFallback); }
+    }
+
+    /** Route a spend split to its destinations. {@code factionMarket} = the citizen has a faction context whose treasury runs the local market. */
+    public static SpendRoute route(SpendSplit split, boolean factionMarket) {
+        if (split == null) return new SpendRoute(0, 0, 0, 0);
+        return new SpendRoute(split.services(), split.food(),
+                factionMarket ? split.goods() : 0.0,
+                factionMarket ? 0.0 : split.goods());
+    }
+
+    /**
+     * Conservation check for one paid+fed citizen day (audit A-4 test
+     * form): the owner's total outflow (wage + the burned admin fee)
+     * must equal what the citizen retains from the wage, plus every
+     * routed spend credit, plus the named sink (the admin fee itself).
+     * Holds to the cent.
+     */
+    public static boolean dayConserves(double wagePaid, double adminFeeSink, double citizenRetention, SpendRoute route) {
+        if (route == null) return false;
+        double in = round2(wagePaid + adminFeeSink);
+        double out = round2(citizenRetention + route.total() + adminFeeSink);
+        return Math.abs(in - out) < 0.005;
+    }
 
     private static double round2(double v) { return Math.round(v * 100.0) / 100.0; }
 

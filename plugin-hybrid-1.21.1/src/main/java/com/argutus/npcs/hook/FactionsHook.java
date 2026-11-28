@@ -527,6 +527,38 @@ public final class FactionsHook {
         catch (ReflectiveOperationException | RuntimeException e) { return ""; }
     }
 
+    // ---------- Traditions (Factions 1.6.0 plugin-class seam) ----------
+
+    private Method pluginTraditionIdsMethod;
+    private Object factionsPluginObj;
+    private boolean traditionSeamResolved;
+
+    /** Held tradition ids of a faction (ArgutusFactions#traditionIdsOf — empty when the seam/faction is absent). */
+    @SuppressWarnings("unchecked")
+    public List<String> traditionIdsOf(UUID factionId) {
+        if (factionId == null) return List.of();
+        if (!traditionSeamResolved) {
+            traditionSeamResolved = true;
+            try {
+                Plugin p = Bukkit.getPluginManager().getPlugin("ArgutusFactions");
+                if (p != null) {
+                    pluginTraditionIdsMethod = p.getClass().getMethod("traditionIdsOf", UUID.class);
+                    factionsPluginObj = p;
+                }
+            } catch (ReflectiveOperationException | RuntimeException ignored) { pluginTraditionIdsMethod = null; }
+        }
+        if (pluginTraditionIdsMethod == null) return List.of();
+        try {
+            Object v = pluginTraditionIdsMethod.invoke(factionsPluginObj, factionId);
+            if (v instanceof List<?> list) {
+                List<String> out = new ArrayList<>();
+                for (Object o : list) if (o != null) out.add(String.valueOf(o));
+                return out;
+            }
+            return List.of();
+        } catch (ReflectiveOperationException | RuntimeException e) { return List.of(); }
+    }
+
     public boolean treasuryDeposit(UUID factionId, double amount) {
         if (!resolve() || amount <= 0) return false;
         try {

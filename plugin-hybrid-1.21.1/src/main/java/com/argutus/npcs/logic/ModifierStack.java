@@ -6,7 +6,9 @@ import java.util.List;
  * The single modifier pipeline every NPC runs through (SPEC §17.1):
  * base → personal trait → race tag (visual only, contributes NOTHING —
  * there is deliberately no race parameter) → faction government →
- * faction doctrine → company (industry / tier / climate) → hard caps.
+ * faction doctrine → faction tradition (TraditionModifiers, Factions
+ * traditions addendum channel 2) → company (industry / tier /
+ * climate) → hard caps.
  *
  * Hard caps enforced here: worker rate fraction never exceeds 50% of a
  * player (absolute ceiling, same as RateMath); strike-speed product is

@@ -47,9 +47,20 @@ purse:
   tax-floor: 250                   # purse balance below this is never taxed (mirrors Factions' 250 player floor)
   tax-percent-weekly: 10           # weekly tax on the balance ABOVE the floor, paid to the faction treasury
   spend-fraction-of-income: 0.80   # citizens spend this share of each day's income locally
-  spend-food-percent: 40           # of daily spending: food bought from owner storage / local farmers
-  spend-goods-percent: 35          # goods listed by local players
+  spend-food-percent: 40           # of daily spending: food — credited to the owner's food-storage operator/treasury (audit A-4)
+  spend-goods-percent: 35          # goods — credited to the faction treasury as market purchases (owner fallback, no faction)
   spend-services-percent: 25       # services at owner desks (returns to owner treasury/company)
+  # A-4 (1.3.2): every spend share is CREDITED on those rails — nothing is
+  # deleted. The loop's true sinks are the admin fee + hire fees only.
+
+# ---- Faction traditions, NPC channel (Factions SPEC traditions addendum;
+# DESIGN DEFAULTS from the addendum — the tradition layer of ModifierStack) ----
+traditions:
+  bountiful-harvest-food-draw-mult: 0.9    # Bountiful Harvest: citizen food draw x0.9
+  bountiful-harvest-plague-mult: 0.75      # Bountiful Harvest: plague outbreak roll -25%
+  hall-of-the-dead-strike-speed-mult: 0.9  # Hall of the Dead: citizen strike-speed x0.9
+  hall-of-the-dead-aura-mult: 1.25         # Hall of the Dead: veteran aura strength +25%
+  archivists-education-mult: 1.15          # Archivists: education leveling speed +15%
 
 citizen-investing:
   enabled: true                    # citizens may hold company shares (Companies SPEC 19.15, Tyler 2026-11-27)
