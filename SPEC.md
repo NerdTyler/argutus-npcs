@@ -3533,7 +3533,7 @@ project.
 
 ### 30.2 The project list
 
-Six project types. Siting for all of them is §30.3; bills and
+Seven project types. Siting for all of them is §30.3; bills and
 workforce are §§30.5–30.6; every benefit below is an input consumed
 by the cited system — this chapter defines the project's side of
 each contract and redefines nothing on the other side.
@@ -3569,7 +3569,12 @@ each contract and redefines nothing on the other side.
    Faith extends (FAITH-SPEC §F3 anti-duplication — cited, never
    duplicated here). Benefits are Faith's cathedral-tier effects
    (conversion radius, priest staffing, pilgrimage on the §24.6
-   network) plus the completion effects of §30.10.
+   network) plus the completion effects of §30.10. **Approval
+   gate (Tyler's ruling R24, 2026-11-27):** a cathedral project
+   may only be APPROVED once the faction's Faith settlement is
+   resolved — no longer settlement-pending; a cathedral IS a
+   state answer, and the state must have one first. (Argutus's
+   own settlement is still pending; its cathedral waits.)
 4. **GRAND HARBOR.** The monumental form of the §24 ports: docks,
    cranes, a warehouse row. Stages: quay → cranes & rigging →
    warehouse & lighthouse. Benefit: raises the port's **capacity**
@@ -3604,6 +3609,21 @@ each contract and redefines nothing on the other side.
    here. Secondary: the hall is the natural neighbor of the
    EMBASSY building type (§28 marriage chapter) and the prestige
    surface for §30.10's completion record.
+7. **THE GREAT WORK (masterwork forge-monument).** Added by
+   Tyler's ruling R7 (2026-11-27). A forge-monument: part
+   smithy-cathedral, part treasury sink, raised for one purpose —
+   on completion it PRODUCES exactly one artifact, minted through
+   the Artifacts spec's creation rules (Artifacts §A3.6: class and
+   name fixed at this project's dedication, commissioner = the
+   building faction, makers = the project's master crew). The
+   price is Tyler's own words — "extremely extremely expensive":
+   the bill and stage count run an ORDER beyond the cathedral
+   (`great-projects.great-work.bill-multiplier`, DESIGN DEFAULT
+   10× the cathedral's staged bills; stage table likewise
+   extended). The artifact IS the benefit — beyond §30.10's
+   completion record the Great Work grants nothing, and a faction
+   that cannot say why it needs a legend in physical form should
+   not start one.
 
 Government styling for every project comes from the §19 style
 table (layout/materials per government) exactly as catalog builds
@@ -3661,6 +3681,18 @@ never spans.
   and walls in their government flavor order; cathedrals only for
   Theocracies and faith-majority factions (their §28.16 log-level
   faith flavor, made structural here).
+- **Joint projects (Tyler's ruling R22, 2026-11-27):** ANY
+  project type may be raised JOINTLY by two or more factions —
+  not roads only. A joint project needs every partner leader's
+  approval (a joint proposal, recorded); its staged bills split
+  per the recorded agreement (default even split, DESIGN
+  DEFAULT), each partner drawing its share from its own chest
+  and treasury under §30.5; workforce draws from every partner
+  under §30.6 in each; completion credit is SHARED — every
+  partner takes the §30.10 Annals entry, and the Crown triumph
+  delta splits per the bill split. Siting still follows §30.3:
+  the project anchors in one partner's (the host's) claim; roads
+  keep their §20.1 segment rule.
 
 ### 30.5 The bill — staged draws, real materials, escrowed money
 
@@ -3681,6 +3713,17 @@ data on the project type, government style swaps materials per
   the material chest and auto-counted on deposit (§21.1). Players
   may deposit directly toward the open stage — credited as supply
   per §21.3.
+- **General contractors (Tyler's ruling R21, 2026-11-27):** a
+  faction may hire a COMPANY as general contractor for a stage
+  or for the whole project — the company's own citizen workforce
+  does the building, paid company labor rates out of the stage
+  escrow (Companies wage machinery — cited), under the same
+  staged bills and the same BuildEngine placement. Supply
+  contracts (above) and general contracting coexist: a faction
+  may supply its own stone and hire the crew, hire both, or use
+  its own citizens throughout. The zero-build guarantee (§30.1)
+  binds the hiring faction's LEADER — he places zero blocks
+  whoever swings the hammers.
 - Money: stage costs (contract escrows, hauler fees, any bought
   materials) are **faction treasury withdrawals, escrowed per
   stage**, under the GrowthLoop discipline — every spend a
@@ -3714,10 +3757,15 @@ in order, evaluated each cycle before any project draws a builder:
 3. **Projects take the remainder**, split across active projects
    in the leader-set priority order (surfaces, §30.13): the first
    project draws up to its stage's builder demand, then the next.
-   Concurrent active projects per faction are capped
-   (`great-projects.max-concurrent`, DESIGN DEFAULT 2) — a cap on
-   SPRAWL, not on ambition: finished and paused projects don't
-   count against it.
+   (A hired general contractor's crew, §30.5, is additional —
+   paid labor, outside this allocation.) Concurrent active
+   projects per faction are capped BY FACTION TIER (Tyler's
+   ruling R20, 2026-11-27; §16.3 tiers; DESIGN DEFAULTS:
+   `great-projects.max-concurrent-hamlet: 1`,
+   `great-projects.max-concurrent-town: 2`,
+   `great-projects.max-concurrent-city: 3`) — a cap on SPRAWL,
+   not on ambition: finished and paused projects don't count
+   against it.
 
 Site safety is a workforce fact, not an afterthought: a project
 site outside a claim's guarded interior may be **garrisoned** —
@@ -3770,6 +3818,14 @@ the ruin is dealt with. Two exits, both management acts:
   Demolition of a COMPLETED project works the same way — a faction
   may unbuild its own cathedral, and the Annals (§30.10) record
   that too.
+- **Conquest (Tyler's ruling R23, 2026-11-27):** a ruin or
+  in-progress project on land the faction LOSES passes to the
+  conqueror as an adoptable ruin under the Resume rule above —
+  WITH BUILDER CREDIT: the adoption record and the Annals name
+  the ORIGINAL builder faction permanently; the stone changes
+  hands, the credit does not. But the conqueror may choose
+  otherwise — raze it (Demolish, salvage to the conqueror) or
+  reset the plot — and that choice is likewise Annals-recorded.
 
 ### 30.9 War — damage, sabotage, repair
 
@@ -3814,7 +3870,12 @@ Completion is a faction milestone and lands in three places:
   entry and an in-world plaque at the site credit the faction and
   its citizens, never a plugin). Abandonments, demolitions of
   completed projects, and war destructions take Annals entries
-  too — the chronicle is not a highlight reel.
+  too — the chronicle is not a highlight reel. **Dedications
+  (Tyler's ruling R25, 2026-11-27):** a project may be DEDICATED
+  — named for a leader, a saint, a battle — the leader names it
+  at approval, and the dedication rides the Annals entry and the
+  plaque. Renaming is a REDEDICATION entry, never an edit: the
+  Annals are append-only.
 - **Crown legitimacy:** completion files a triumph-class event to
   Crown's legitimacy ledger (Crown SPEC §C4 — legitimacy is
   derived from the event ledger and triumphs are a named input;
@@ -3852,7 +3913,12 @@ project roads, gains a small speed effect
 with the existing §20.3 gate `roads.player-speed-enabled`
 becoming this benefit's master switch — default ON at the
 project tier, and a server that wants the old world back sets
-one config line). Non-members gain nothing: the road is faction
+one config line). The effect covers the member's RIDDEN HORSE
+as well as the member on foot (Tyler's ruling R26, 2026-11-27:
+"just do whatever is fun" — Gord's fun ruling under
+delegation, Tyler-confirmed 2026-11-27 20:53 EST: a highway
+you cannot gallop is a path, not a highway).
+Non-members gain nothing: the road is faction
 infrastructure, and outsiders' passage is priced by §24.6 tolls,
 not gifted as speed. The effect is a road-surface effect (on the
 road's blocks/segments, member of the owning faction) — it does
@@ -3866,7 +3932,11 @@ is just dirt. This closes Q13; §13 carries the resolution pointer.
 - `great-projects.enabled: true` (per-server master; per-faction
   availability follows the §28.10a NPC toggle — NPCs off, no
   workforce, no projects)
-- `great-projects.max-concurrent: 2`
+- `great-projects.max-concurrent-hamlet: 1` /
+  `great-projects.max-concurrent-town: 2` /
+  `great-projects.max-concurrent-city: 3` (tier-scaled cap, R20)
+- `great-projects.great-work.bill-multiplier: 10` (× the
+  cathedral's staged bills, R7)
 - `great-projects.workforce-job-floor-percent: 60`
 - `great-projects.salvage-fraction: 0.5`
 - `great-projects.repair-bill-fraction: 0.5`
@@ -3916,39 +3986,38 @@ eligibility (member × completed segment × undamaged). No Bukkit
 types; the BuildEngine/TownPlanner adapters consume it exactly
 as RoadPlanner consumes its math today.
 
-### 30.15 OPEN QUESTIONS for Tyler
+### 30.15 OPEN QUESTIONS — RULING PASS 1 (Tyler, 2026-11-27)
 
-- **Q-GP1.** Concurrency cap: is `max-concurrent: 2` the right
-  default sprawl limit, or should a City-tier faction earn a
-  third slot (tier-scaled cap)?
-- **Q-GP2.** General contractors: may a faction hire a COMPANY to
-  BUILD a project with the company's own workforce (Companies
-  labor, faction bill), or is building faction-labor-only with
-  companies limited to supply contracts (§30.5 draft position)?
-- **Q-GP3.** Joint projects beyond roads: §30.3 allows joint road
-  segments per §20.1. Should two allied factions be able to raise
-  a joint HARBOR or shared granary on a border claim, or are
-  roads the only shared stone (draft position: roads only)?
-- **Q-GP4.** Ruins forever: §30.8 has ruins stand until resumed
-  or demolished. Should a ruin on land the faction LOSES (claim
-  taken in war) pass to the conqueror as an adoptable ruin, or
-  be cleared with the conquest (draft position: it passes —
-  conquerors inherit stone)?
-- **Q-GP5.** Cathedral & state faith: must the faction's Faith
-  settlement be resolved (no longer settlement-pending) before a
-  cathedral project can be approved, or may a cathedral be raised
-  to the faction's majority faith while the state question is
-  still open (draft position: settlement must be resolved — a
-  cathedral IS a state answer)?
-- **Q-GP6.** Dedications: may a completed project be DEDICATED —
-  named for a leader, a saint, a battle — with the dedication in
-  its Annals entry and plaque (draft position: yes, leader names
-  it at approval; renaming costs a rededication entry, never an
-  edit — the Annals are append-only)?
-- **Q-GP7.** Road speed: is +10% the right size, and should the
-  §30.11 benefit extend to a member's HORSE while on the road
-  (draft position: player only — the road serves the citizen,
-  the horse has its own stats)?
+All seven questions were ruled in Ruling Pass 1 (2026-11-27
+20:46 EST) and the chapter amended to match. Nothing here
+remains open.
+
+- **Q-GP1. RESOLVED (R20):** the concurrency cap SCALES BY
+  FACTION TIER — Hamlet 1 / Town 2 / City 3 (DESIGN DEFAULTS;
+  §30.6, §30.12 amended).
+- **Q-GP2. RESOLVED (R21):** BOTH — companies may serve as
+  supply contractors AND as general contractors whose own
+  workforce builds the project (§30.5 amended).
+- **Q-GP3. RESOLVED (R22):** ANY project type may be a joint
+  project between factions — joint approval, bills split per
+  the recorded agreement, completion credit shared (§30.4
+  amended).
+- **Q-GP4. RESOLVED (R23):** a ruin on lost land passes to the
+  conqueror WITH BUILDER CREDIT to the original faction
+  recorded permanently — but the conqueror may choose
+  otherwise (raze/reset) (§30.8 amended).
+- **Q-GP5. RESOLVED (R24):** CONFIRMED — the faction's Faith
+  settlement must be resolved before a cathedral project can
+  be approved (§30.2 amended; Argutus's settlement is still
+  pending).
+- **Q-GP6. RESOLVED (R25):** YES — dedications stand as
+  drafted: named at approval, append-only, renaming is a
+  rededication entry (§30.10 amended).
+- **Q-GP7. RESOLVED (R26, Tyler-confirmed 2026-11-27
+  20:53 EST):** +10% stands, and the benefit
+  extends to the member's RIDDEN HORSE (Tyler: "just do
+  whatever is fun" — Gord's fun ruling under delegation;
+  §30.11 amended).
 
 ### 28.17 Phase 9 wave 2 — politics, suffrage, ideology, membership/graduation/regency (SHIPPED in v1.2.0 / 1.2.0-hybrid1, 2026-11-27)
 
@@ -4578,3 +4647,11 @@ seed pass died on its first candidate. Fix: placement candidates in
 pool-formation muster points) now skip unloaded chunks and guard
 the Y lookup per candidate. Rebuilt both variants (325/325 tests
 green), re-staged, re-pushed, redeployed.
+Second deploy pass (same night): the guard alone left band seeding
+at zero on hybrid — every legal muster ring around spawn was in
+unloaded chunks. `MercenaryManager.seedBandsIfNeeded` now chains
+candidates through `getChunkAtAsync` (no generation): loaded chunks
+evaluate immediately, unloaded ones resolve in the chunk callback,
+and the main thread never waits on a region load. NPC-faction
+capital search keeps the loaded-chunk guard (it lands
+opportunistically and retries on the daily cycle, as designed).

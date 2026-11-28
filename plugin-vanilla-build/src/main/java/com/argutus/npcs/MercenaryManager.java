@@ -187,48 +187,71 @@ public final class MercenaryManager {
         List<Location> capitals = new ArrayList<>();
         if (mgr.factions().available()) for (var f : mgr.factions().allFactions())
             if (f.hasHome() && f.homeWorld().equals(world.getName())) capitals.add(new Location(world, f.homeX(), f.homeY(), f.homeZ()));
+        seedNextBand(world, capitals, (int) live, want);
+    }
+
+    /** Seed one band, then chain to the next. Candidate chunks are requested
+     *  ASYNC (no generation) — on the hybrid (Youer) a synchronous
+     *  getHighestBlockYAt on an unloaded region throws or stalls the main
+     *  thread waiting on a region load, which hung the server thread at the
+     *  first Phase 9 deploy. Loaded chunks evaluate immediately; unloaded
+     *  ones resolve in the chunk callback (Phase 9 deploy fix, 2026-11-27). */
+    private void seedNextBand(World world, List<Location> capitals, int have, int want) {
+        if (have >= want) { mgr.save(); return; }
+        trySeedBandCandidate(world, capitals, have, want, 0);
+    }
+
+    private void trySeedBandCandidate(World world, List<Location> capitals, int have, int want, int attempt) {
         int minDist = cfgi("muster-min-distance-blocks", 500);
-        for (long i = live; i < want; i++) {
-            Location muster = null;
-            for (int attempt = 0; attempt < 12 && muster == null; attempt++) {
-                double angle = mgr.rng().nextDouble() * Math.PI * 2;
-                double dist = minDist + mgr.rng().nextInt(600);
-                int x = (int) (world.getSpawnLocation().getX() + Math.cos(angle) * dist);
-                int z = (int) (world.getSpawnLocation().getZ() + Math.sin(angle) * dist);
-                // Hybrid (Youer) region accessor throws on unloaded regions —
-                // skip those candidates instead of killing the whole seed pass
-                // (Phase 9 deploy fix, 2026-11-27).
-                if (!world.isChunkLoaded(x >> 4, z >> 4)) continue;
-                Location cand;
-                try { cand = new Location(world, x, world.getHighestBlockYAt(x, z) + 1, z); }
-                catch (RuntimeException e) { continue; }
-                boolean clear = true;
-                for (Location cap : capitals) if (cap.distance(cand) < minDist) { clear = false; break; }
-                if (clear && mgr.factions().available() && mgr.factions().claimOwnerAt(cand) != null) clear = false;
-                if (clear) muster = cand;
-            }
-            if (muster == null) continue;
-            MercenaryStore.BandRec b = new MercenaryStore.BandRec();
-            b.id = store().nextBandId();
-            b.name = MercenaryMath.bandNameFor(mgr.rng().nextLong());
-            while (store().bandByName(b.name) != null) b.name = MercenaryMath.bandNameFor(mgr.rng().nextLong());
-            b.kind = "NPC";
-            b.musterWorld = world.getName(); b.musterX = muster.getX(); b.musterY = muster.getY(); b.musterZ = muster.getZ();
-            b.foundedDay = day();
-            b.state = "AVAILABLE";
-            store().bands.put(b.id, b);
-            // Generated veteran captain + roster (§29.1 seeding).
-            NpcRecord captain = createBandCitizen(b, "CAPTAIN", 6, 6 + mgr.rng().nextInt(6), false);
-            b.captainKey = "NPC:" + captain.id();
-            b.captainName = captain.name();
-            int size = 5 + mgr.rng().nextInt(5);
-            String[] ranks = {"SERGEANT", "CORPORAL", "PRIVATE", "PRIVATE", "RECRUIT", "PRIVATE", "CORPORAL", "RECRUIT"};
-            for (int k = 0; k < size; k++)
-                createBandCitizen(b, ranks[k % ranks.length], 2 + mgr.rng().nextInt(4), mgr.rng().nextInt(5), false);
-            logBand(b, "Seeded at its muster point with Captain " + captain.name() + " and " + (size + 1) + " swords.");
-            mgr.postEvent("MERC_FOUNDED", displayName(b) + " musters under Captain " + captain.name() + " — " + (size + 1) + " swords for hire on the board.");
+        if (attempt >= 12) { seedNextBand(world, capitals, have + 1, want); return; } // no site found — move on, daily cycle retries
+        double angle = mgr.rng().nextDouble() * Math.PI * 2;
+        double dist = minDist + mgr.rng().nextInt(600);
+        int x = (int) (world.getSpawnLocation().getX() + Math.cos(angle) * dist);
+        int z = (int) (world.getSpawnLocation().getZ() + Math.sin(angle) * dist);
+        if (world.isChunkLoaded(x >> 4, z >> 4)) {
+            Location cand = clearCandidate(world, capitals, x, z, minDist);
+            if (cand != null) { placeSeedBand(world, cand); seedNextBand(world, capitals, have + 1, want); }
+            else trySeedBandCandidate(world, capitals, have, want, attempt + 1);
+            return;
         }
-        mgr.save();
+        world.getChunkAtAsync(x >> 4, z >> 4, false, chunk -> {
+            Location cand = chunk == null ? null : clearCandidate(world, capitals, x, z, minDist);
+            if (cand != null) { placeSeedBand(world, cand); seedNextBand(world, capitals, have + 1, want); }
+            else trySeedBandCandidate(world, capitals, have, want, attempt + 1);
+        });
+    }
+
+    /** A muster candidate at (x,z), or null when the site fails the distance /
+     *  claim discipline or the height lookup fails. Call ONLY with the chunk loaded. */
+    private Location clearCandidate(World world, List<Location> capitals, int x, int z, int minDist) {
+        Location cand;
+        try { cand = new Location(world, x, world.getHighestBlockYAt(x, z) + 1, z); }
+        catch (RuntimeException e) { return null; }
+        for (Location cap : capitals) if (cap.distance(cand) < minDist) return null;
+        if (mgr.factions().available() && mgr.factions().claimOwnerAt(cand) != null) return null;
+        return cand;
+    }
+
+    private void placeSeedBand(World world, Location muster) {
+        MercenaryStore.BandRec b = new MercenaryStore.BandRec();
+        b.id = store().nextBandId();
+        b.name = MercenaryMath.bandNameFor(mgr.rng().nextLong());
+        while (store().bandByName(b.name) != null) b.name = MercenaryMath.bandNameFor(mgr.rng().nextLong());
+        b.kind = "NPC";
+        b.musterWorld = world.getName(); b.musterX = muster.getX(); b.musterY = muster.getY(); b.musterZ = muster.getZ();
+        b.foundedDay = day();
+        b.state = "AVAILABLE";
+        store().bands.put(b.id, b);
+        // Generated veteran captain + roster (§29.1 seeding).
+        NpcRecord captain = createBandCitizen(b, "CAPTAIN", 6, 6 + mgr.rng().nextInt(6), false);
+        b.captainKey = "NPC:" + captain.id();
+        b.captainName = captain.name();
+        int size = 5 + mgr.rng().nextInt(5);
+        String[] ranks = {"SERGEANT", "CORPORAL", "PRIVATE", "PRIVATE", "RECRUIT", "PRIVATE", "CORPORAL", "RECRUIT"};
+        for (int k = 0; k < size; k++)
+            createBandCitizen(b, ranks[k % ranks.length], 2 + mgr.rng().nextInt(4), mgr.rng().nextInt(5), false);
+        logBand(b, "Seeded at its muster point with Captain " + captain.name() + " and " + (size + 1) + " swords.");
+        mgr.postEvent("MERC_FOUNDED", displayName(b) + " musters under Captain " + captain.name() + " — " + (size + 1) + " swords for hire on the board.");
     }
 
     /** New bands form from discharged veterans rallying + deserters washing in (§29.1 lifecycle). */
