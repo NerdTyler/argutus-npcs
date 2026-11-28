@@ -53,7 +53,7 @@ public final class NpcHub implements Listener {
     }
 
     public void openHub(Player p) {
-        Inventory i = inv("Hub", 36);
+        Inventory i = inv("Hub", 45);
         i.setItem(10, item(Material.IRON_PICKAXE, "§eMy Workers", "§7Hire, assign and manage workers"));
         i.setItem(12, item(Material.EMERALD, "§eCitizens", "§7Residents and service desks"));
         i.setItem(14, item(Material.WRITTEN_BOOK, "§eHire", "§7Bring in a new citizen or worker"));
@@ -77,6 +77,13 @@ public final class NpcHub implements Listener {
                     "§7Click to toggle (cooldown applies)."));
         }
         i.setItem(34, item(Material.BRICKS, "§eDesignate building", "§7Use YOUR OWN build as a school/prison/temple/... (checklist-gated)"));
+        i.setItem(35, item(Material.LECTERN, "§eFaction Director", "§7Mandate, growth posture, briefing, activity log,", "§7claim-approval queue — claims are NEVER auto-bought"));
+        i.setItem(36, item(Material.MAP, "§eNPC Factions", "§7Seeded NPC factions: stage, population, control"));
+        i.setItem(37, item(Material.BOOK, "§ePolitics & Standing", "§7Your NPC-faction standing (full math), leader/persona,", "§7alliances, civil wars, officer proposals, abdication"));
+        i.setItem(38, item(Material.PAPER, "§eBallots", "§7Open votes in your NPC faction — one ballot each,", "§7changeable until close; abstention is the default (§25.10)"));
+        i.setItem(39, item(Material.COMPASS, "§eIdeology", "§7Citizen sympathy, movements, campaigns and defenses (§26)"));
+        i.setItem(40, item(Material.SPYGLASS, "§eEspionage", "§7Citizen agents, banded reports, missions, sweeps (§25.11)", "§7Leader/officer only — reports are handler secrets"));
+        i.setItem(41, item(Material.IRON_SWORD, "§eMercenary Board", "§7Bands, contracts, sellsword membership, founded bands (§29)", "§7One board, one law, posted prices — also /merc and /f mercenary"));
         p.openInventory(i);
     }
 
@@ -399,8 +406,179 @@ public final class NpcHub implements Listener {
                 openHub(p);
             }
             else if (name.contains("Designate building")) openDesignate(p);
+            else if (name.contains("Faction Director")) openDirector(p);
+            else if (name.contains("NPC Factions")) openFactions(p);
+            else if (name.contains("Politics & Standing")) openPolitics(p);
+            else if (name.contains("Ballots")) openBallots(p);
+            else if (name.contains("Espionage")) openEspionage(p);
+            else if (name.contains("Ideology")) openIdeology(p);
+            else if (name.contains("Mercenary Board")) { manager.mercenary().openBoard(p); return; }
             return;
         }
+        if (title.endsWith("Politics")) {
+            var pf = factionOf(p);
+            if (name.contains("Abdicate")) {
+                String err = manager.abdicate(p);
+                p.sendMessage(err == null ? "§aAbdicated — the Director resumes control; existing land is never stripped." : "§c" + err);
+            } else if (name.contains("Propose WAR")) {
+                String err = manager.officerPropose(p, "WAR", "officer proposal from the Politics panel");
+                p.sendMessage(err == null ? "§aWar proposal recorded (officers propose; they cannot declare)." : "§c" + err);
+            } else if (name.contains("Propose ALLIANCE")) {
+                String err = manager.officerPropose(p, "ALLIANCE", "officer proposal from the Politics panel");
+                p.sendMessage(err == null ? "§aAlliance proposal recorded — it feeds the Director's daily diplomacy." : "§c" + err);
+            } else if (name.contains("Open Ballots")) { openBallots(p); return; }
+            else if (name.contains("Open Ideology")) { openIdeology(p); return; }
+            else return;
+            openPolitics(p);
+            return;
+        }
+        if (title.endsWith("Ballots")) {
+            // Option buttons carry the ballot id in lore ("§8ballot:<id>"); the button name is the option.
+            String bid = null;
+            if (clicked.getItemMeta().getLore() != null) for (String l : clicked.getItemMeta().getLore()) if (l.startsWith("§8ballot:")) bid = l.substring(9);
+            if (bid != null && name.startsWith("§eVote: ")) {
+                String err = manager.castBallot(p, bid, name.substring("§eVote: ".length()));
+                p.sendMessage(err == null ? "§aBallot cast — exactly one vote, no privilege. Changeable until close." : "§c" + err);
+                openBallots(p);
+            }
+            return;
+        }
+        if (title.endsWith("Ideology")) {
+            String tid = idFromLore(clicked);
+            if (name.startsWith("§eTarget: ") && tid != null) {
+                ideologyTarget.put(p.getUniqueId(), tid);
+                openIdeology(p);
+                return;
+            }
+            String targetName = null;
+            String tid2 = ideologyTarget.get(p.getUniqueId());
+            if (tid2 != null) {
+                for (var o : manager.factions().allFactions()) if (o.id().toString().equals(tid2)) targetName = o.name();
+            }
+            if (name.contains("Start campaign")) {
+                if (targetName == null) { p.sendMessage("§cPick a target faction first (the map items above)."); return; }
+                String err = manager.startCampaign(p, targetName, "");
+                p.sendMessage(err == null ? "§aCampaign running toward " + targetName + "." : "§c" + err);
+            } else if (name.contains("Stop campaign")) {
+                if (targetName == null) { p.sendMessage("§cPick a target faction first."); return; }
+                String err = manager.stopCampaign(p, targetName);
+                p.sendMessage(err == null ? "§aCampaign stopped." : "§c" + err);
+            } else if (name.contains("Censorship")) {
+                var ef = factionOf(p);
+                var ee = ef == null ? null : manager.sympathyEntry(ef, !manager.phase9().isNpcFaction(ef.id().toString()));
+                String err = manager.setDefense(p, "censorship", String.valueOf(ee == null || !ee.censorship));
+                p.sendMessage(err == null ? "§aCensorship toggled." + (ef != null && ef.governmentId().equalsIgnoreCase("republic") ? " §eRepublic liberty cost: citizen strike risk rises while active — named, not hidden." : "") : "§c" + err);
+            } else if (name.contains("Border controls")) {
+                var ef = factionOf(p);
+                var ee = ef == null ? null : manager.sympathyEntry(ef, !manager.phase9().isNpcFaction(ef.id().toString()));
+                String err = manager.setDefense(p, "borders", String.valueOf(ee == null || !ee.borderControls));
+                p.sendMessage(err == null ? "§aBorder controls toggled (vectors cut; trade pays the price)." : "§c" + err);
+            } else if (name.contains("Counter-propaganda +10")) {
+                var ef = factionOf(p);
+                var ee = ef == null ? null : manager.sympathyEntry(ef, !manager.phase9().isNpcFaction(ef.id().toString()));
+                String err = manager.setDefense(p, "counter", String.valueOf((ee == null ? 0 : ee.counterPropagandaPerDay) + 10));
+                p.sendMessage(err == null ? "§aCounter-propaganda raised by 10/day (treasury-funded drift war)." : "§c" + err);
+            } else if (name.contains("Purge movement")) {
+                var ef = factionOf(p);
+                var ee = ef == null ? null : manager.sympathyEntry(ef, !manager.phase9().isNpcFaction(ef.id().toString()));
+                String chal = ee == null ? "" : com.argutus.npcs.logic.IdeologyPressure.leadingChallenger(ee.sympathy, ef == null ? "" : ef.governmentId());
+                if (chal.isBlank()) { p.sendMessage("§cNo challenger movement to purge."); return; }
+                String err = manager.setDefense(p, "purge", chal);
+                p.sendMessage(err == null ? "§aPurge carried out — sympathy falls, Dread rises, the roads out are busy." : "§c" + err);
+            } else return;
+            openIdeology(p);
+            return;
+        }
+        if (title.endsWith("Espionage")) {
+            if (clicked.getItemMeta().getLore() != null) for (String l : clicked.getItemMeta().getLore())
+                if (l.startsWith("§8agent:")) { spyAgent.put(p.getUniqueId(), l.substring(8)); p.sendMessage("§aAgent selected: " + l.substring(8)); openEspionage(p); return; }
+            String tid = idFromLore(clicked);
+            if (name.startsWith("§eTarget: ") && tid != null) { spyTarget.put(p.getUniqueId(), tid); openEspionage(p); return; }
+            String targetName = null;
+            String tid2 = spyTarget.get(p.getUniqueId());
+            if (tid2 != null && manager.factions().available())
+                for (var o : manager.factions().allFactions()) if (o.id().toString().equals(tid2)) targetName = o.name();
+            String agentName = spyAgent.get(p.getUniqueId());
+            if (name.contains("Plant selected citizen")) {
+                var sel = selectedNpc.get(p.getUniqueId());
+                var rec = sel == null ? null : manager.recordById(sel.toString());
+                if (rec == null) { p.sendMessage("§cSelect a citizen first (Citizens page → click the citizen)."); return; }
+                if (targetName == null) { p.sendMessage("§cPick a target faction first (the map items above)."); return; }
+                String err = manager.plantAgent(p, rec.name(), targetName);
+                p.sendMessage(err == null ? "§aPlanted: " + rec.name() + " now lives in " + targetName + " under cover." : "§c" + err);
+            } else if (name.contains("Recall selected agent")) {
+                if (agentName == null) { p.sendMessage("§cSelect an agent first (the heads above)."); return; }
+                String err = manager.recallAgent(p, agentName);
+                p.sendMessage(err == null ? "§a" + agentName + " recalled home." : "§c" + err);
+            } else if (name.contains("Cycle mission")) {
+                if (agentName == null) { p.sendMessage("§cSelect an agent first (the heads above)."); return; }
+                var f2 = factionOf(p);
+                String cur = "OBSERVE";
+                if (f2 != null) for (NpcRecord a : manager.agentsOf(f2.id())) if (a.name().equals(agentName)) cur = a.coverMission().isBlank() ? "OBSERVE" : a.coverMission();
+                String[] cycle = {"OBSERVE", "STEAL_FUNDS", "STEAL_DOCUMENTS", "SABOTAGE", "BOOST"};
+                int idx = java.util.Arrays.asList(cycle).indexOf(cur);
+                String next = cycle[(idx + 1) % cycle.length];
+                String err = manager.setAgentMission(p, agentName, next);
+                p.sendMessage(err == null ? "§a" + agentName + "'s mission: " + next + " (resolves daily; exposure rolls apply)." : "§c" + err);
+            } else if (name.contains("Pull report")) {
+                if (targetName == null) { p.sendMessage("§cPick a target faction first."); return; }
+                String err = manager.demandReport(p, targetName);
+                p.sendMessage(err == null ? "§aReport compiled — read it here or with /npc spy reports." : "§c" + err);
+            } else if (name.contains("Fund sweeps")) {
+                var f2 = factionOf(p);
+                double cur = f2 == null ? 0 : manager.espionage().sweepFunding.getOrDefault(f2.id().toString(), 0.0);
+                String err = manager.fundSweep(p, cur + 25);
+                p.sendMessage(err == null ? "§aSweep funding: " + (long) (cur + 25) + "/day." : "§c" + err);
+            } else if (name.contains("Stop sweeps")) {
+                String err = manager.fundSweep(p, 0);
+                p.sendMessage(err == null ? "§aSweeps stopped." : "§c" + err);
+            } else return;
+            openEspionage(p);
+            return;
+        }
+        if (title.endsWith("Director")) {
+            var f = factionOf(p);
+            if (f == null) return;
+            if (manager.phase9().isNpcFaction(f.id().toString())) return; // NPC factions: read-only panel
+            boolean leader = f.leader() != null && f.leader().equals(p.getUniqueId());
+            var de = manager.phase9().directorFor(f.id().toString());
+            if (name.contains("Mandate:")) {
+                if (!leader) { p.sendMessage("§cOnly the faction leader sets the mandate."); return; }
+                var vals = com.argutus.npcs.logic.FactionDirectorMath.Mandate.values();
+                var next = vals[(de.mandate.ordinal() + 1) % vals.length];
+                var cap = com.argutus.npcs.logic.FactionDirectorMath.mandateCap(f.governmentId());
+                if (next.ordinal() > cap.ordinal()) next = com.argutus.npcs.logic.FactionDirectorMath.Mandate.OFF;
+                de.mandate = next;
+                manager.save();
+                p.sendMessage("§aDirector mandate: " + next);
+            } else if (name.contains("Posture:")) {
+                if (!leader) { p.sendMessage("§cOnly the faction leader sets the posture."); return; }
+                var vals = com.argutus.npcs.logic.GrowthLoopMath.Posture.values();
+                de.posture = vals[(de.posture.ordinal() + 1) % vals.length];
+                manager.save();
+                p.sendMessage("§aGrowth posture: " + de.posture);
+            } else if (name.contains("Approve claim")) {
+                if (!leader) { p.sendMessage("§cClaims are the leader's signature."); return; }
+                String err = manager.approveQueuedClaim(p);
+                p.sendMessage(err == null ? "§aClaim approved and bought." : "§c" + err);
+            } else if (name.contains("Undo last")) {
+                if (!leader) { p.sendMessage("§cOnly the leader can undo Director actions."); return; }
+                String err = manager.undoDirectorAction(p);
+                p.sendMessage(err == null ? "§aUndone." : "§c" + err);
+            } else if (name.contains("Approve state company")) {
+                if (!leader) { p.sendMessage("§cOnly the leader approves state companies."); return; }
+                String done = manager.foundStateCompany(f, de.stateCompanyMax, de.stateCompanyBudgetCap, de.industryWhitelist, null);
+                if (done == null) p.sendMessage("§cCould not found a state company (government gate, caps, budget, or no CEO available).");
+                else {
+                    com.argutus.npcs.store.NpcFactionStore.logActivity(de, manager.town().dayIndex, "FOUND_COMPANY", 0, "Panel-approved: " + done, "-", "-");
+                    manager.save();
+                    p.sendMessage("§aFounded: " + done);
+                }
+            } else return;
+            openDirector(p);
+            return;
+        }
+        if (title.endsWith("NPC Factions")) return;
         if (title.contains("Gazette")) {
             if (name.contains("Gazette next")) { gazettePage.merge(p.getUniqueId(), 1, Integer::sum); openGazette(p); }
             else if (name.contains("Gazette prev")) { gazettePage.merge(p.getUniqueId(), -1, (a, b) -> Math.max(0, a + b)); openGazette(p); }
@@ -707,6 +885,175 @@ public final class NpcHub implements Listener {
     private final Map<UUID, String> swapArm = new HashMap<>();
     private final Map<UUID, String> executeArm = new HashMap<>();
     private final Map<UUID, String> selectedInfra = new HashMap<>();
+
+    /** Director panel (Phase 9, SS25.7/SS25.12): mandate, posture, briefing, log, claim queue — full parity with /npc director. */
+    public void openDirector(Player p) {
+        var f = factionOf(p);
+        Inventory i = inv("Director", 54);
+        if (f == null) {
+            i.setItem(4, item(Material.BARRIER, "§cNo faction", "§7Directors serve factions."));
+            i.setItem(49, item(Material.ARROW, "§7Back"));
+            p.openInventory(i);
+            return;
+        }
+        var lines = manager.directorPanelLines(f);
+        int slot = 0;
+        for (String line : lines) {
+            if (slot >= 36) break;
+            i.setItem(slot++, item(Material.PAPER, "§f" + (line.length() > 48 ? line.substring(0, 48) : line), "§7" + line));
+        }
+        boolean npc = manager.phase9().isNpcFaction(f.id().toString());
+        if (!npc) {
+            var e = manager.phase9().directorFor(f.id().toString());
+            i.setItem(45, item(Material.LECTERN, "§eMandate: " + e.mandate, "§7Leader only — click to cycle OFF → ADVISOR → STEWARD → VICEROY"));
+            i.setItem(46, item(Material.COMPASS, "§ePosture: " + e.posture, "§7Leader only — click to cycle MAINTAIN → GROW → CONSOLIDATE"));
+            i.setItem(47, item(Material.MAP, "§eApprove claim (" + e.claimQueue.size() + " queued)", "§7Leader only — the ONLY way a queued claim is bought"));
+            i.setItem(48, item(Material.BARRIER, "§eUndo last Director action", "§7Leader only — cancels an open contract (escrow refunded), a queued claim, or an active queued project"));
+            i.setItem(50, item(Material.EMERALD, "§eApprove state company", "§7Leader one-click approval of the advisor proposal (SS25.8)"));
+        }
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    /** NPC-faction overview (Phase 9): seeded factions, stage, population — parity with /npc factions. */
+    public void openFactions(Player p) {
+        Inventory i = inv("NPC Factions", 54);
+        int slot = 0;
+        for (String line : manager.npcFactionOverviewLines()) {
+            if (slot >= 45) break;
+            i.setItem(slot++, item(Material.MAP, "§e" + (line.length() > 48 ? line.substring(0, 48) : line), "§7" + line));
+        }
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    private final Map<UUID, String> ideologyTarget = new HashMap<>();
+
+    /** Politics page (Phase 9 wave 2): standing (full math) + politics lines + officer/leader actions — parity with /npc standing + /npc politics. */
+    public void openPolitics(Player p) {
+        Inventory i = inv("Politics", 54);
+        List<String> lines = new ArrayList<>();
+        var f = factionOf(p);
+        if (f != null && manager.phase9().isNpcFaction(f.id().toString())) lines.addAll(manager.standingLines(p));
+        lines.addAll(manager.politicsLines(p));
+        int slot = 0;
+        for (String line : lines) {
+            if (slot >= 36) break;
+            i.setItem(slot++, item(Material.PAPER, "§f" + (line.length() > 48 ? line.substring(0, 48) : line), "§7" + line));
+        }
+        i.setItem(45, item(Material.BARRIER, "§eAbdicate (graduated leader)", "§7Formal abdication: Director resumes control,", "§7existing land is never stripped (§25.5)"));
+        i.setItem(46, item(Material.IRON_SWORD, "§ePropose WAR (officers)", "§7Officers PROPOSE wars — they cannot declare (§25.3)"));
+        i.setItem(47, item(Material.EMERALD, "§ePropose ALLIANCE (officers)", "§7Feeds the Director's daily diplomacy (§25.9)"));
+        i.setItem(48, item(Material.PAPER, "§eOpen Ballots", "§7Your faction's open votes (§25.10)"));
+        i.setItem(50, item(Material.COMPASS, "§eOpen Ideology", "§7Sympathy, movements, campaigns, defenses (§26)"));
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    /** Ballots page (§25.10): every open ballot with one button per option — parity with /npc vote. */
+    public void openBallots(Player p) {
+        Inventory i = inv("Ballots", 54);
+        var f = factionOf(p);
+        int slot = 0;
+        if (f == null || !manager.phase9().isNpcFaction(f.id().toString())) {
+            i.setItem(4, item(Material.BARRIER, "§cNo NPC-faction ballots", "§7Ballots belong to members of NPC factions (§25.10)."));
+        } else {
+            for (String line : manager.ballotLines(p)) {
+                if (slot >= 27) break;
+                i.setItem(slot++, item(Material.PAPER, "§f" + (line.length() > 48 ? line.substring(0, 48) : line), "§7" + line));
+            }
+            slot = 27;
+            for (var b : manager.phase9().openBallots(f.id().toString())) {
+                for (String opt : b.options) {
+                    if (slot >= 45) break;
+                    ItemStack it = item(Material.PAPER, "§eVote: " + opt,
+                            "§7" + b.kind + ": " + (b.question.length() > 40 ? b.question.substring(0, 40) : b.question),
+                            "§7Your current ballot: " + b.playerBallots.getOrDefault(p.getUniqueId().toString(), "(abstaining)"),
+                            "§8ballot:" + b.id);
+                    i.setItem(slot++, it);
+                }
+            }
+        }
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    /** Ideology page (§26): own sympathy exact / foreign public-only, target picker, campaign + defense buttons — parity with /npc ideology. */
+    public void openIdeology(Player p) {
+        Inventory i = inv("Ideology", 54);
+        String tid = ideologyTarget.get(p.getUniqueId());
+        String targetName = null;
+        if (tid != null && manager.factions().available())
+            for (var o : manager.factions().allFactions()) if (o.id().toString().equals(tid)) targetName = o.name();
+        List<String> lines = manager.ideologyLines(p, targetName);
+        int slot = 0;
+        for (String line : lines) {
+            if (slot >= 27) break;
+            i.setItem(slot++, item(Material.PAPER, "§f" + (line.length() > 48 ? line.substring(0, 48) : line), "§7" + line));
+        }
+        slot = 27;
+        if (manager.factions().available()) {
+            for (var o : manager.factions().allFactions()) {
+                if (slot >= 36) break;
+                ItemStack it = item(Material.MAP, "§eTarget: " + o.name(),
+                        "§7" + o.governmentId() + " — click to target campaigns / view",
+                        "§8id:" + o.id());
+                i.setItem(slot++, it);
+            }
+        }
+        i.setItem(45, item(Material.WRITTEN_BOOK, "§eStart campaign", "§7Toward the targeted faction, pushing YOUR government;", "§7needs a channel; cost scales with target population + distance"));
+        i.setItem(46, item(Material.BARRIER, "§eStop campaign", "§7Ends your campaign toward the targeted faction"));
+        i.setItem(47, item(Material.SHIELD, "§eCounter-propaganda +10/day", "§7Treasury-funded drift war against incoming pressure"));
+        i.setItem(48, item(Material.IRON_BARS, "§eBorder controls (toggle)", "§7Cuts people vectors — and costs trade"));
+        i.setItem(50, item(Material.TNT, "§ePurge movement", "§7A Dread action: sympathy drops fast; grievance + migration-out spike"));
+        i.setItem(51, item(Material.PAPER, "§eCensorship (toggle)", "§7Cheap/strong for Fascist/Junta/Theocracy;", "§7Republics pay a LIBERTY COST: citizen strike risk rises"));
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    private final Map<UUID, String> spyTarget = new HashMap<>();
+    private final Map<UUID, String> spyAgent = new HashMap<>();
+
+    /** Espionage page (§25.11): agents, banded reports, plant/recall, mission cycling, report pull, sweep funding — parity with /npc spy. */
+    public void openEspionage(Player p) {
+        Inventory i = inv("Espionage", 54);
+        List<String> lines = manager.espionageLines(p);
+        int slot = 0;
+        for (String line : lines) {
+            if (slot >= 18) break;
+            i.setItem(slot++, item(Material.PAPER, "§f" + (line.length() > 48 ? line.substring(0, 48) : line), "§7" + line));
+        }
+        slot = 18;
+        var f = factionOf(p);
+        if (f != null) {
+            for (NpcRecord a : manager.agentsOf(f.id())) {
+                if (slot >= 27) break;
+                ItemStack it = item(Material.PLAYER_HEAD, "§eAgent: " + a.name(),
+                        "§7Access " + manager.accessOf(a) + " · mission " + (a.coverMission().isBlank() ? "OBSERVE" : a.coverMission()),
+                        "§7Click to select for mission cycling / recall",
+                        "§8agent:" + a.name());
+                i.setItem(slot++, it);
+            }
+        }
+        slot = 27;
+        if (manager.factions().available()) {
+            for (var o : manager.factions().allFactions()) {
+                if (slot >= 36) break;
+                ItemStack it = item(Material.MAP, "§eTarget: " + o.name(),
+                        "§7" + o.governmentId() + " — click to target plant / report pull",
+                        "§8id:" + o.id());
+                i.setItem(slot++, it);
+            }
+        }
+        i.setItem(45, item(Material.SPYGLASS, "§ePlant selected citizen", "§7Select a citizen in the Citizens page first,", "§7pick a target above, then plant — they move in and live there"));
+        i.setItem(46, item(Material.BARRIER, "§eRecall selected agent", "§7Ends the selected agent's cover and brings them home"));
+        i.setItem(47, item(Material.WRITTEN_BOOK, "§eCycle mission (selected agent)", "§7OBSERVE → STEAL FUNDS → STEAL DOCUMENTS → SABOTAGE → BOOST", "§7There is NO assassination mission (§25.11)"));
+        i.setItem(48, item(Material.PAPER, "§ePull report (target)", "§7Full report set from your deepest agent there (cooldown applies)"));
+        i.setItem(50, item(Material.SHIELD, "§eFund sweeps +25/day", "§7Counter-intelligence in YOUR faction: catch chance scales", "§7with guards/investigators (Technocracy/Fascist bonuses apply)"));
+        i.setItem(51, item(Material.BARRIER, "§eStop sweeps", "§7Sweep funding to zero"));
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
 
     private FactionsHook.FactionInfo factionOf(Player p) {
         return manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;

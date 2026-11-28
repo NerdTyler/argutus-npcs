@@ -203,6 +203,23 @@ class NewSystemsTest {
         assertTrue(MigrationMath.accepts(true, "demon", "demon", false, true));
     }
 
+    @Test void effectiveRaceTagSubraceUnity() {
+        assertEquals("DWARF", MigrationMath.effectiveRaceTag("DWARF", ""));
+        assertEquals("DWARF", MigrationMath.effectiveRaceTag("DWARF", "  "));
+        assertEquals("DWARF", MigrationMath.effectiveRaceTag("DWARF", null));
+        assertEquals("VAMPIRE", MigrationMath.effectiveRaceTag("DWARF", "VAMPIRE"));
+        assertEquals("HUMAN", MigrationMath.effectiveRaceTag("HUMAN", null));
+    }
+
+    @Test void acceptanceUsesEffectiveRaceTag() {
+        String vampireTag = MigrationMath.effectiveRaceTag("DWARF", "VAMPIRE"); // turned dwarf reads VAMPIRE
+        assertTrue(MigrationMath.accepts(true, vampireTag, "VAMPIRE", false, true));
+        assertFalse(MigrationMath.accepts(true, vampireTag, "DWARF", false, true));
+        String plainTag = MigrationMath.effectiveRaceTag("DWARF", "");
+        assertTrue(MigrationMath.accepts(true, plainTag, "DWARF", false, true));
+        assertFalse(MigrationMath.accepts(true, plainTag, "VAMPIRE", false, true));
+    }
+
     @Test void companyRelocationAndCooldown() {
         assertTrue(MigrationMath.companyRelocationEligible(true, false, 0, 3, false, false));
         assertTrue(MigrationMath.companyRelocationEligible(false, false, 3, 3, false, false));

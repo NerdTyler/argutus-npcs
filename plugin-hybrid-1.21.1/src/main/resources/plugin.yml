@@ -1,10 +1,10 @@
 name: ArgutusNpcs
-version: 1.1.0-hybrid1
+version: 1.2.0-hybrid1
 main: com.argutus.npcs.ArgutusNpcs
 api-version: '1.21'
 author: Gord (for Argutus Gaming)
 description: ArgutusNpcs - an addon for ArgutusFactions. Citizens, paid workers, NPC companies, town building and roads. Optional addon - ArgutusFactions runs unchanged without it.
-softdepend: [ArgutusFactions, ArgutusCompanies, ArgutusCore, ArgutusFaith, Vault]
+softdepend: [ArgutusFactions, ArgutusCompanies, ArgutusCore, ArgutusFaith, ArgutusCrown, ArgutusJustice, Vault]
 commands:
   npc:
     description: ArgutusNpcs hub - hire and manage citizens & workers
@@ -13,6 +13,10 @@ commands:
   gazette:
     description: Your faction's NPC bulletin, compiled on demand (never auto-posted)
     usage: /gazette
+    permission: argutusnpcs.use
+  merc:
+    description: The mercenary board - bands, contracts, sellsword membership, founded bands (SPEC S29)
+    usage: /merc [board|hire|renew|release|contracts|join|leave|standing|calls|answer|found|band|offers|status]
     permission: argutusnpcs.use
 permissions:
   argutusnpcs.use:

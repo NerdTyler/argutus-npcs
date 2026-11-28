@@ -7,6 +7,7 @@ import org.bukkit.plugin.Plugin;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -43,6 +44,8 @@ public final class FactionsHook {
     private boolean ok;
     private Object manager;
     private Method factionOfMethod, byIdMethod, claimOwnerAtMethod, warsMethod, allFactionsMethod;
+    private Method createSystemMethod, claimLimitMethod, mgrSaveMethod, fSetHome, fClaimTimes;
+    private java.lang.reflect.Field claimOwnerField;
     private Method fId, fName, fGov, fDoctrine, fLeader, fClaims, fTreasury, fHasHome, fHomeWorld, fHomeX, fHomeY, fHomeZ;
     private Method fCompositionStatus, fCompositionRace, fCursedActive;
     private Method tBalance, tDeposit, tWithdraw;
@@ -66,6 +69,11 @@ public final class FactionsHook {
             claimOwnerAtMethod = mgr.getMethod("claimOwnerAt", Location.class);
             try { warsMethod = mgr.getMethod("wars"); } catch (NoSuchMethodException ignored) { warsMethod = null; }
             try { allFactionsMethod = mgr.getMethod("factions"); } catch (NoSuchMethodException ignored) { allFactionsMethod = null; }
+            // Phase 9: system-faction founding + programmatic claims (FactionManager, verified against 1.2.x source).
+            try { createSystemMethod = mgr.getMethod("createSystemFaction", String.class, String.class, String.class, UUID.class, java.util.Collection.class); } catch (NoSuchMethodException ignored) { createSystemMethod = null; }
+            try { claimLimitMethod = mgr.getMethod("claimLimit", Class.forName("com.argutus.factions.model.Faction")); } catch (ReflectiveOperationException ignored) { claimLimitMethod = null; }
+            try { mgrSaveMethod = mgr.getMethod("save"); } catch (NoSuchMethodException ignored) { mgrSaveMethod = null; }
+            try { claimOwnerField = mgr.getDeclaredField("claimOwner"); claimOwnerField.setAccessible(true); } catch (ReflectiveOperationException ignored) { claimOwnerField = null; }
             Class<?> factionClass = Class.forName("com.argutus.factions.model.Faction");
             fId = factionClass.getMethod("id");
             fName = factionClass.getMethod("name");
@@ -82,6 +90,8 @@ public final class FactionsHook {
             try { fCompositionStatus = factionClass.getMethod("compositionStatus"); } catch (NoSuchMethodException ignored) {}
             try { fCompositionRace = factionClass.getMethod("compositionRace"); } catch (NoSuchMethodException ignored) {}
             try { fCursedActive = factionClass.getMethod("cursedActive"); } catch (NoSuchMethodException ignored) {}
+            try { fSetHome = factionClass.getMethod("setHome", String.class, double.class, double.class, double.class, float.class, float.class); } catch (NoSuchMethodException ignored) { fSetHome = null; }
+            try { fClaimTimes = factionClass.getMethod("claimTimes"); } catch (NoSuchMethodException ignored) { fClaimTimes = null; }
             ok = true;
             logger.info("ArgutusFactions hooked - claims/government/treasury layer live.");
             return true;
@@ -181,6 +191,340 @@ public final class FactionsHook {
         if (!resolve() || loc == null) return null;
         try { return info(claimOwnerAtMethod.invoke(manager, loc), null); }
         catch (ReflectiveOperationException e) { return null; }
+    }
+
+    // ---------- Phase 9: system factions + programmatic claims ----------
+
+    public boolean systemFoundingAvailable() { return available() && createSystemMethod != null; }
+
+    /** Create a system faction via FactionManager.createSystemFaction (civil-war/seed path — no physical founder). */
+    public FactionInfo createSystemFaction(String name, String governmentId, String title, UUID leaderId, java.util.Collection<UUID> members) {
+        if (!resolve() || createSystemMethod == null) return null;
+        try {
+            Object f = createSystemMethod.invoke(manager, name, governmentId, title, leaderId,
+                    members == null ? List.of() : members);
+            return info(f, null);
+        } catch (ReflectiveOperationException e) {
+            logger.warning("createSystemFaction failed: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /** Factions' own claim limit for a faction (government-aware), or -1 when unavailable. */
+    public int claimLimitOf(UUID factionId) {
+        if (!resolve() || claimLimitMethod == null) return -1;
+        try {
+            Object f = byIdMethod.invoke(manager, factionId);
+            if (f == null) return -1;
+            return ((Number) claimLimitMethod.invoke(manager, f)).intValue();
+        } catch (ReflectiveOperationException e) { return -1; }
+    }
+
+    /** Set a faction's home point (Faction.setHome). */
+    public boolean setFactionHome(UUID factionId, Location loc) {
+        if (!resolve() || fSetHome == null || loc == null) return false;
+        try {
+            Object f = byIdMethod.invoke(manager, factionId);
+            if (f == null) return false;
+            fSetHome.invoke(f, loc.getWorld().getName(), loc.getX(), loc.getY(), loc.getZ(), loc.getYaw(), loc.getPitch());
+            if (mgrSaveMethod != null) mgrSaveMethod.invoke(manager);
+            return true;
+        } catch (ReflectiveOperationException e) { return false; }
+    }
+
+    public enum ClaimResult { CLAIMED, ALREADY_OWNED, CLAIMED_BY_OTHER, AT_CAP, NOT_CONTIGUOUS, UNAVAILABLE }
+
+    /**
+     * Programmatic claim for a faction with NO Player actor (the Director's
+     * territory step + leader-approved player-faction claims). Mirrors
+     * FactionManager.claimChunk's bookkeeping (claims set + claimTimes +
+     * claimOwner index + save) minus the Player payment/message path —
+     * the CALLER withdraws the claim cost from the treasury first.
+     * Contiguity follows Factions' own isAdjacentToOwn rule; the founding
+     * (first) claim is exempt, exactly as in claimChunk.
+     */
+    @SuppressWarnings("unchecked")
+    public ClaimResult claimForFaction(UUID factionId, Location loc, int claimCap) {
+        if (!resolve() || loc == null || claimOwnerField == null) return ClaimResult.UNAVAILABLE;
+        try {
+            Object f = byIdMethod.invoke(manager, factionId);
+            if (f == null) return ClaimResult.UNAVAILABLE;
+            String key = loc.getWorld().getName() + ":" + (loc.getBlockX() >> 4) + ":" + (loc.getBlockZ() >> 4);
+            Map<String, UUID> claimOwner = (Map<String, UUID>) claimOwnerField.get(manager);
+            UUID owner = claimOwner.get(key);
+            if (factionId.equals(owner)) return ClaimResult.ALREADY_OWNED;
+            if (owner != null) return ClaimResult.CLAIMED_BY_OTHER;
+            Set<String> claims = (Set<String>) fClaims.invoke(f);
+            if (claimCap >= 0 && claims.size() >= claimCap) return ClaimResult.AT_CAP;
+            if (!claims.isEmpty()) {
+                boolean adjacent = false;
+                String[] parts = key.split(":");
+                int cx = Integer.parseInt(parts[1]), cz = Integer.parseInt(parts[2]);
+                for (int dx = -1; dx <= 1 && !adjacent; dx++) for (int dz = -1; dz <= 1; dz++) {
+                    if (dx == 0 && dz == 0) continue;
+                    if (factionId.equals(claimOwner.get(parts[0] + ":" + (cx + dx) + ":" + (cz + dz)))) { adjacent = true; break; }
+                }
+                if (!adjacent) return ClaimResult.NOT_CONTIGUOUS;
+            }
+            claims.add(key);
+            if (fClaimTimes != null) ((Map<String, Long>) fClaimTimes.invoke(f)).put(key, System.currentTimeMillis());
+            claimOwner.put(key, factionId);
+            if (mgrSaveMethod != null) mgrSaveMethod.invoke(manager);
+            return ClaimResult.CLAIMED;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            logger.warning("claimForFaction failed: " + e.getMessage());
+            return ClaimResult.UNAVAILABLE;
+        }
+    }
+
+    /** A contiguous unclaimed neighbour location of a faction's land (for expansion/queueing), or null. */
+    public Location nextExpansionLocation(UUID factionId, org.bukkit.World world) {
+        if (!resolve() || claimOwnerField == null || world == null) return null;
+        try {
+            Object f = byIdMethod.invoke(manager, factionId);
+            if (f == null) return null;
+            Set<String> claims = (Set<String>) fClaims.invoke(f);
+            @SuppressWarnings("unchecked")
+            Map<String, UUID> claimOwner = (Map<String, UUID>) claimOwnerField.get(manager);
+            for (String key : claims) {
+                String[] parts = key.split(":");
+                if (parts.length != 3 || !parts[0].equals(world.getName())) continue;
+                int cx = Integer.parseInt(parts[1]), cz = Integer.parseInt(parts[2]);
+                int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+                for (int[] d : dirs) {
+                    String nk = parts[0] + ":" + (cx + d[0]) + ":" + (cz + d[1]);
+                    if (!claimOwner.containsKey(nk)) {
+                        int bx = (cx + d[0]) * 16 + 8, bz = (cz + d[1]) * 16 + 8;
+                        return new Location(world, bx, world.getHighestBlockYAt(bx, bz) + 1, bz);
+                    }
+                }
+            }
+            return null;
+        } catch (ReflectiveOperationException | RuntimeException e) { return null; }
+    }
+
+    // ---------- Phase 9 wave 2: membership, ranks, government, relations ----------
+
+    private Method fMembers, fSetLeader, fSetGovernment, mgrSetRelation, mgrRelationBetween, mgrSave2;
+    private Class<?> rankClass, relationClass;
+    private java.lang.reflect.Field mdRank, mdJoinedAt, mdContribution;
+    private Object militaryHookObj; private Method mhPlayerRank, mhPlayerArrears, mhActiveSoldiers, mhEspionage;
+    private boolean wave2Resolved;
+
+    private boolean resolveWave2() {
+        if (wave2Resolved) return fMembers != null;
+        wave2Resolved = true;
+        if (!resolve()) return false;
+        try {
+            Class<?> factionClass = Class.forName("com.argutus.factions.model.Faction");
+            fMembers = factionClass.getMethod("members");
+            try { fSetLeader = factionClass.getMethod("setLeader", UUID.class); } catch (NoSuchMethodException ignored) {}
+            try { fSetGovernment = factionClass.getMethod("setGovernmentId", String.class); } catch (NoSuchMethodException ignored) {}
+            rankClass = Class.forName("com.argutus.factions.model.Rank");
+            Class<?> mdClass = Class.forName("com.argutus.factions.model.Faction$MemberData");
+            mdRank = mdClass.getField("rank");
+            mdJoinedAt = mdClass.getField("joinedAt");
+            mdContribution = mdClass.getField("lifetimeContribution");
+            Class<?> mgr = manager.getClass();
+            try { relationClass = Class.forName("com.argutus.factions.model.Relation"); } catch (ReflectiveOperationException ignored) {}
+            if (relationClass != null) {
+                try { mgrSetRelation = mgr.getMethod("setRelation", factionClass, factionClass, relationClass); } catch (NoSuchMethodException ignored) {}
+                try { mgrRelationBetween = mgr.getMethod("relationBetween", factionClass, factionClass); } catch (NoSuchMethodException ignored) {}
+            }
+            try { mgrSave2 = mgr.getMethod("save"); } catch (NoSuchMethodException ignored) {}
+            // MilitaryHook + espionage live on the PLUGIN class (ArgutusFactions#militaryHook / #espionageAccessLevel).
+            try {
+                Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusFactions");
+                Object hook = plugin.getClass().getMethod("militaryHook").invoke(plugin);
+                if (hook != null) {
+                    militaryHookObj = hook;
+                    mhPlayerRank = hook.getClass().getMethod("playerRank", UUID.class, UUID.class);
+                    mhPlayerArrears = hook.getClass().getMethod("playerArrears", UUID.class, UUID.class);
+                    mhActiveSoldiers = hook.getClass().getMethod("activeSoldiers", UUID.class);
+                    mhEspionage = hook.getClass().getMethod("espionageAccessLevel", UUID.class, UUID.class);
+                }
+            } catch (ReflectiveOperationException | RuntimeException ignored) { militaryHookObj = null; }
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            logger.warning("Factions wave-2 hook partially unavailable: " + e.getMessage());
+            return fMembers != null;
+        }
+    }
+
+    private Object rawFaction(UUID factionId) {
+        if (!resolve() || factionId == null) return null;
+        try { return byIdMethod.invoke(manager, factionId); } catch (ReflectiveOperationException e) { return null; }
+    }
+
+    private void saveMgr() { try { if (mgrSave2 != null) mgrSave2.invoke(manager); } catch (ReflectiveOperationException ignored) {} }
+
+    /** Player members of a faction: uuid -> rank name (empty when the hook is unavailable). */
+    @SuppressWarnings("unchecked")
+    public Map<UUID, String> playerMembers(UUID factionId) {
+        Map<UUID, String> out = new LinkedHashMap<>();
+        if (!resolveWave2()) return out;
+        Object f = rawFaction(factionId);
+        if (f == null) return out;
+        try {
+            Map<UUID, Object> ms = (Map<UUID, Object>) fMembers.invoke(f);
+            for (var e : ms.entrySet()) {
+                Object rank = mdRank.get(e.getValue());
+                out.put(e.getKey(), rank == null ? "RECRUIT" : rank.toString());
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        return out;
+    }
+
+    public String rankOf(UUID factionId, UUID player) { return playerMembers(factionId).get(player); }
+
+    /** Epoch millis the player joined the faction (0 when unknown). */
+    public long joinedAt(UUID factionId, UUID player) {
+        if (!resolveWave2()) return 0;
+        Object f = rawFaction(factionId);
+        if (f == null) return 0;
+        try {
+            @SuppressWarnings("unchecked") Map<UUID, Object> ms = (Map<UUID, Object>) fMembers.invoke(f);
+            Object md = ms.get(player);
+            return md == null ? 0 : mdJoinedAt.getLong(md);
+        } catch (ReflectiveOperationException | RuntimeException e) { return 0; }
+    }
+
+    /** Factions' lifetime money contribution record for a member — the readable taxes/contributions source (§25.2). */
+    public double lifetimeContribution(UUID factionId, UUID player) {
+        if (!resolveWave2()) return 0;
+        Object f = rawFaction(factionId);
+        if (f == null) return 0;
+        try {
+            @SuppressWarnings("unchecked") Map<UUID, Object> ms = (Map<UUID, Object>) fMembers.invoke(f);
+            Object md = ms.get(player);
+            return md == null ? 0 : mdContribution.getDouble(md);
+        } catch (ReflectiveOperationException | RuntimeException e) { return 0; }
+    }
+
+    /** Set a member's rank on the Factions ladder (promotion/demotion execution). LEADER also moves faction leadership. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public boolean setMemberRank(UUID factionId, UUID player, String rankName) {
+        if (!resolveWave2() || rankClass == null) return false;
+        Object f = rawFaction(factionId);
+        if (f == null) return false;
+        try {
+            Map<UUID, Object> ms = (Map<UUID, Object>) fMembers.invoke(f);
+            Object md = ms.get(player);
+            if (md == null) return false;
+            Object rank = Enum.valueOf((Class<Enum>) rankClass, rankName.toUpperCase());
+            mdRank.set(md, rank);
+            if ("LEADER".equalsIgnoreCase(rankName) && fSetLeader != null) fSetLeader.invoke(f, player);
+            saveMgr();
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) { return false; }
+    }
+
+    /** Remove a player from a faction's member map (expulsion execution). Returns false when absent/hook down. */
+    @SuppressWarnings("unchecked")
+    public boolean removeMember(UUID factionId, UUID player) {
+        if (!resolveWave2()) return false;
+        Object f = rawFaction(factionId);
+        if (f == null) return false;
+        try {
+            Map<UUID, Object> ms = (Map<UUID, Object>) fMembers.invoke(f);
+            boolean had = ms.remove(player) != null;
+            if (had) saveMgr();
+            return had;
+        } catch (ReflectiveOperationException | RuntimeException e) { return false; }
+    }
+
+    /** Change a faction's government (ideology flip / coup shift — NPC factions only at the call sites). */
+    public boolean setGovernment(UUID factionId, String governmentId) {
+        if (!resolveWave2() || fSetGovernment == null) return false;
+        Object f = rawFaction(factionId);
+        if (f == null) return false;
+        try { fSetGovernment.invoke(f, governmentId); saveMgr(); return true; }
+        catch (ReflectiveOperationException | RuntimeException e) { return false; }
+    }
+
+    /** Faction claims as "world:x:z" keys (civil-war edge-claim transfer source). */
+    @SuppressWarnings("unchecked")
+    public List<String> claimKeys(UUID factionId) {
+        if (!resolve()) return List.of();
+        Object f = rawFaction(factionId);
+        if (f == null) return List.of();
+        try {
+            Set<String> claims = (Set<String>) fClaims.invoke(f);
+            return claims == null ? List.of() : new ArrayList<>(claims);
+        } catch (ReflectiveOperationException | RuntimeException e) { return List.of(); }
+    }
+
+    /** Move one claim key between factions in the claimOwner index + both claim sets (civil-war split). */
+    @SuppressWarnings("unchecked")
+    public boolean transferClaim(UUID fromId, UUID toId, String claimKey) {
+        if (!resolve() || claimOwnerField == null) return false;
+        try {
+            Object from = rawFaction(fromId), to = rawFaction(toId);
+            if (from == null || to == null) return false;
+            Map<String, UUID> claimOwner = (Map<String, UUID>) claimOwnerField.get(manager);
+            if (!fromId.equals(claimOwner.get(claimKey))) return false;
+            Set<String> fromClaims = (Set<String>) fClaims.invoke(from);
+            Set<String> toClaims = (Set<String>) fClaims.invoke(to);
+            fromClaims.remove(claimKey); toClaims.add(claimKey);
+            claimOwner.put(claimKey, toId);
+            saveMgr();
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) { return false; }
+    }
+
+    /** Set the Factions relation between two factions (ALLY / ENEMY / NEUTRAL / TRUCE). False when no seam. */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public boolean setRelation(UUID a, UUID b, String relationName) {
+        if (!resolveWave2() || mgrSetRelation == null || relationClass == null) return false;
+        Object fa = rawFaction(a), fb = rawFaction(b);
+        if (fa == null || fb == null) return false;
+        try {
+            Object rel = Enum.valueOf((Class<Enum>) relationClass, relationName.toUpperCase());
+            mgrSetRelation.invoke(manager, fa, fb, rel);
+            saveMgr();
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) { return false; }
+    }
+
+    public String relationBetween(UUID a, UUID b) {
+        if (!resolveWave2() || mgrRelationBetween == null) return "";
+        Object fa = rawFaction(a), fb = rawFaction(b);
+        if (fa == null || fb == null) return "";
+        try {
+            Object r = mgrRelationBetween.invoke(manager, fa, fb);
+            return r == null ? "" : r.toString();
+        } catch (ReflectiveOperationException | RuntimeException e) { return ""; }
+    }
+
+    // ---- MilitaryHook (Factions 1.5.0) + espionage access, reflective ----
+
+    public boolean militaryAvailable() { return resolveWave2() && militaryHookObj != null; }
+
+    /** A player's enlisted military rank in a faction ("" when not enlisted / hook down). */
+    public String militaryRank(UUID factionId, UUID player) {
+        if (!militaryAvailable()) return "";
+        try { Object r = mhPlayerRank.invoke(militaryHookObj, factionId, player); return r == null ? "" : String.valueOf(r); }
+        catch (ReflectiveOperationException | RuntimeException e) { return ""; }
+    }
+
+    /** Unpaid military wages owed to a player soldier — arrears feed coup pressure (§25.9/§7 crisis interplay). */
+    public double militaryArrears(UUID factionId, UUID player) {
+        if (!militaryAvailable()) return 0;
+        try { Object r = mhPlayerArrears.invoke(militaryHookObj, factionId, player); return r instanceof Number n ? n.doubleValue() : 0; }
+        catch (ReflectiveOperationException | RuntimeException e) { return 0; }
+    }
+
+    public int activeSoldiers(UUID factionId) {
+        if (!militaryAvailable()) return 0;
+        try { Object r = mhActiveSoldiers.invoke(militaryHookObj, factionId); return r instanceof Number n ? n.intValue() : 0; }
+        catch (ReflectiveOperationException | RuntimeException e) { return 0; }
+    }
+
+    /** Best espionage access level name of actor inside target (NONE/BASIC/DEEP/...) — "" when the seam is absent. */
+    public String espionageAccessLevel(UUID actorFactionId, UUID targetFactionId) {
+        if (!militaryAvailable()) return "";
+        try { Object r = mhEspionage.invoke(militaryHookObj, actorFactionId, targetFactionId); return r == null ? "" : r.toString(); }
+        catch (ReflectiveOperationException | RuntimeException e) { return ""; }
     }
 
     public boolean treasuryDeposit(UUID factionId, double amount) {

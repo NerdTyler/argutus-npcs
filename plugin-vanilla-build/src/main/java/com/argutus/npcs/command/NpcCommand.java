@@ -71,6 +71,35 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                     sender.sendMessage(proj == null ? "Could not start that road." : "Road project started — builders will lay it from the material chest.");
                 }
             }
+            case "factions" -> {
+                // NPC-faction overview (console-safe: the RCON/admin status surface).
+                if (args.length >= 2 && args[1].equalsIgnoreCase("seed")) {
+                    if (!sender.hasPermission("argutusnpcs.admin")) { sender.sendMessage("Admin only."); return true; }
+                    manager.seedNpcFactionsIfNeeded();
+                    sender.sendMessage("NPC faction seeding checked (seeds once; see /npc factions).");
+                }
+                manager.npcFactionOverviewLines().forEach(sender::sendMessage);
+            }
+            case "director" -> director(sender, args);
+            case "spy" -> spy(sender, args);
+            case "merc" -> {
+                // The /npc hub's door onto the §29 board (the board itself lives on /merc + /f mercenary).
+                if (args.length >= 2 && args[1].equalsIgnoreCase("status")) manager.mercenary().statusLines().forEach(sender::sendMessage);
+                else if (sender instanceof Player p) manager.mercenary().openBoard(p);
+                else manager.mercenary().statusLines().forEach(sender::sendMessage);
+            }
+            case "standing" -> {
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
+                manager.standingLines(p).forEach(sender::sendMessage);
+            }
+            case "vote" -> vote(sender, args);
+            case "politics" -> politics(sender, args);
+            case "ideology" -> ideology(sender, args);
+            case "toggle" -> {
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                String err = manager.toggleNpcs(p);
+                sender.sendMessage(err == null ? "Toggled." : err);
+            }
             case "daily" -> {
                 if (!sender.hasPermission("argutusnpcs.admin")) { sender.sendMessage("Admin only."); return true; }
                 String today = LocalDate.now(ZoneId.of(manager.plugin().getConfig().getString("timezone", "America/Detroit"))).toString();
@@ -194,6 +223,251 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
         return true;
     }
 
+    /** /npc spy ... — FULL text parity with the hub Espionage page (§25.11). Leader/officer-gated; reports are handler secrets. */
+    private void spy(CommandSender sender, String[] args) {
+        if (args.length >= 2 && args[1].equalsIgnoreCase("status")) {
+            manager.spyStatusLines().forEach(sender::sendMessage);
+            return;
+        }
+        if (!(sender instanceof Player p)) { sender.sendMessage("Players only (status is console-safe: /npc spy status)."); return; }
+        if (args.length < 2) { manager.espionageLines(p).forEach(sender::sendMessage); return; }
+        switch (args[1].toLowerCase()) {
+            case "plant" -> {
+                if (args.length < 4) { sender.sendMessage("Usage: /npc spy plant <citizen name> <target faction> — the citizen moves into the target and lives there under cover."); return; }
+                String err = manager.plantAgent(p, args[2], String.join(" ", java.util.Arrays.copyOfRange(args, 3, args.length)));
+                sender.sendMessage(err == null ? "Planted. " + args[2] + " now lives in the target under cover (mission: OBSERVE). Reports file on the daily cycle." : err);
+            }
+            case "recall" -> {
+                if (args.length < 3) { sender.sendMessage("Usage: /npc spy recall <citizen name>"); return; }
+                String err = manager.recallAgent(p, String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length)));
+                sender.sendMessage(err == null ? "Recalled home — cover ended cleanly." : err);
+            }
+            case "mission" -> {
+                if (args.length < 4) { sender.sendMessage("Usage: /npc spy mission <citizen name> observe|steal-funds|steal-documents|sabotage|boost — there is NO assassination mission."); return; }
+                String err = manager.setAgentMission(p, args[2], args[3]);
+                sender.sendMessage(err == null ? "Mission set: " + args[3].toUpperCase() + " (resolves on the daily cycle; every mission rolls exposure)." : err);
+            }
+            case "reports" -> manager.reportLines(p).forEach(sender::sendMessage);
+            case "report" -> {
+                if (args.length < 3) { sender.sendMessage("Usage: /npc spy report <target faction> — pull a full report set now (cooldown applies)."); return; }
+                String err = manager.demandReport(p, String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length)));
+                sender.sendMessage(err == null ? "Report compiled — see /npc spy reports." : err);
+            }
+            case "sweep" -> {
+                if (args.length < 3) { sender.sendMessage("Usage: /npc spy sweep <treasury/day> (0 stops) — fund counter-intelligence sweeps in YOUR faction."); return; }
+                try {
+                    String err = manager.fundSweep(p, Double.parseDouble(args[2]));
+                    sender.sendMessage(err == null ? "Sweep funding set — sweeps resolve on the daily cycle against foreign agents resident here." : err);
+                } catch (NumberFormatException e) { sender.sendMessage("Amount must be a number."); }
+            }
+            default -> manager.espionageLines(p).forEach(sender::sendMessage);
+        }
+    }
+
+    /** /npc director ... — FULL text parity with the Director panel in the hub. Leader-only mutations. */
+    private void director(CommandSender sender, String[] args) {
+        if (args.length >= 2 && args[1].equalsIgnoreCase("status")) {
+            manager.directorStatusLines().forEach(sender::sendMessage);
+            return;
+        }
+        if (!(sender instanceof Player p)) { sender.sendMessage("Players only (status is console-safe: /npc director status)."); return; }
+        var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+        if (f == null) { sender.sendMessage("Directors serve factions — join one first."); return; }
+        boolean leader = f.leader() != null && f.leader().equals(p.getUniqueId());
+        var entry = manager.phase9().directorFor(f.id().toString());
+        if (args.length < 2) {
+            manager.directorPanelLines(f).forEach(sender::sendMessage);
+            return;
+        }
+        switch (args[1].toLowerCase()) {
+            case "mandate" -> {
+                if (!leader) { sender.sendMessage("Only the faction leader sets the mandate."); return; }
+                if (args.length < 3) { sender.sendMessage("Usage: /npc director mandate off|advisor|steward|viceroy"); return; }
+                try {
+                    var m = com.argutus.npcs.logic.FactionDirectorMath.Mandate.valueOf(args[2].toUpperCase());
+                    var cap = com.argutus.npcs.logic.FactionDirectorMath.mandateCap(f.governmentId());
+                    if (m.ordinal() > cap.ordinal()) { sender.sendMessage("Anarchist directors cap at " + cap + " (a coordinator, not a state)."); return; }
+                    entry.mandate = m;
+                    manager.save();
+                    sender.sendMessage("Director mandate set to " + m + ". Revocable instantly, here or in the panel.");
+                } catch (IllegalArgumentException e) { sender.sendMessage("Unknown mandate: " + args[2]); }
+            }
+            case "posture" -> {
+                if (!leader) { sender.sendMessage("Only the faction leader sets the growth posture."); return; }
+                if (args.length < 3) { sender.sendMessage("Usage: /npc director posture maintain|grow|consolidate"); return; }
+                try {
+                    entry.posture = com.argutus.npcs.logic.GrowthLoopMath.Posture.valueOf(args[2].toUpperCase());
+                    manager.save();
+                    sender.sendMessage("Growth posture: " + entry.posture + " (claims are NEVER auto-bought — GROW queues them for your approval).");
+                } catch (IllegalArgumentException e) { sender.sendMessage("Unknown posture: " + args[2]); }
+            }
+            case "target" -> {
+                if (!leader) { sender.sendMessage("Only the faction leader sets the population target."); return; }
+                if (args.length < 3) { sender.sendMessage("Usage: /npc director target <citizens>"); return; }
+                try { entry.populationTarget = Math.max(0, Integer.parseInt(args[2])); manager.save(); sender.sendMessage("Population target: " + entry.populationTarget); }
+                catch (NumberFormatException e) { sender.sendMessage("Not a number: " + args[2]); }
+            }
+            case "budget" -> {
+                if (!leader) { sender.sendMessage("Only the faction leader sets budget caps."); return; }
+                if (args.length < 3) { sender.sendMessage("Usage: /npc director budget <daily cap> [per-action cap] — the Director NEVER overspends these."); return; }
+                try {
+                    entry.dailyBudgetCap = Math.max(0, Double.parseDouble(args[2]));
+                    if (args.length >= 4) entry.actionCap = Math.max(0, Double.parseDouble(args[3]));
+                    manager.save();
+                    sender.sendMessage("Director budgets: daily " + (long) entry.dailyBudgetCap + ", per-action " + (long) entry.actionCap + ".");
+                } catch (NumberFormatException e) { sender.sendMessage("Not a number."); }
+            }
+            case "briefing" -> { if (entry.briefing.isEmpty()) sender.sendMessage("No briefing yet — the first lands at the daily cycle."); else entry.briefing.forEach(sender::sendMessage); }
+            case "log" -> { if (entry.activityLog.isEmpty()) sender.sendMessage("The Director has done nothing yet."); else entry.activityLog.forEach(l -> sender.sendMessage("· " + l)); }
+            case "approveclaim" -> {
+                if (!leader) { sender.sendMessage("Claims are the leader's signature — only the leader approves."); return; }
+                String err = manager.approveQueuedClaim(p);
+                sender.sendMessage(err == null ? "Claim approved and bought from the treasury." : err);
+            }
+            case "undo" -> {
+                if (!leader) { sender.sendMessage("Only the faction leader can undo Director actions."); return; }
+                String err = manager.undoDirectorAction(p);
+                sender.sendMessage(err == null ? "Undone (escrow refunded / queue entry removed / project cancelled)." : err);
+            }
+            case "statecompany" -> {
+                if (!leader) { sender.sendMessage("Only the faction leader approves state companies."); return; }
+                if (manager.phase9().isNpcFaction(f.id().toString())) { sender.sendMessage("NPC factions found state companies on their own Director cycle."); return; }
+                // Advisor-proposal one-click approval path (SS25.8): leader approval substitutes for VICEROY.
+                String form = com.argutus.npcs.logic.GrowthLoopMath.stateCompanyForm(f.governmentId());
+                if (form == null) { sender.sendMessage("Your government founds no state companies (Republic/Oligarchy manage charters instead; Anarchist has no state)."); return; }
+                java.util.List<String> wl = args.length >= 3 ? java.util.List.of(args[2].toLowerCase()) : entry.industryWhitelist;
+                String done = manager.foundStateCompany(f, entry.stateCompanyMax, entry.stateCompanyBudgetCap, wl, null);
+                if (done == null) sender.sendMessage("Could not found a state company (caps, budget, CEO availability, or Companies offline).");
+                else {
+                    com.argutus.npcs.store.NpcFactionStore.logActivity(entry, manager.town().dayIndex, "FOUND_COMPANY", 0, "Leader-approved: " + done, "-", "-");
+                    manager.save();
+                    sender.sendMessage("Founded: " + done);
+                }
+            }
+            case "plan" -> {
+                if (!leader) { sender.sendMessage("Only the faction leader approves the building plan."); return; }
+                if (args.length >= 4 && args[2].equalsIgnoreCase("add")) {
+                    entry.approvedPlan.add(args[3].toUpperCase());
+                    manager.save();
+                    sender.sendMessage("Added " + args[3].toUpperCase() + " to the leader-approved plan (VICEROY queues from this list).");
+                } else if (args.length >= 3 && args[2].equalsIgnoreCase("clear")) {
+                    entry.approvedPlan.clear();
+                    manager.save();
+                    sender.sendMessage("Approved plan cleared.");
+                } else sender.sendMessage("Approved plan: " + entry.approvedPlan + " — /npc director plan add <TEMPLATE> | clear");
+            }
+            default -> sender.sendMessage("Usage: /npc director [mandate|posture|target|budget|briefing|log|approveclaim|undo|statecompany|plan|status]");
+        }
+    }
+
+    /** /npc vote — ballot surface (parity with the hub Ballots page). The Director never touches a ballot; only cast writes one. */
+    private void vote(CommandSender sender, String[] args) {
+        if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return; }
+        if (args.length >= 4 && args[1].equalsIgnoreCase("cast")) {
+            String err = manager.castBallot(p, args[2], String.join(" ", java.util.Arrays.copyOfRange(args, 3, args.length)));
+            sender.sendMessage(err == null ? "Ballot cast. It counts exactly once — no weight, no privilege (§25.10). Change it any time before the window closes." : err);
+            return;
+        }
+        manager.ballotLines(p).forEach(sender::sendMessage);
+    }
+
+    /** /npc politics — politics page as text + the §25.3/§25.9 player actions. */
+    private void politics(CommandSender sender, String[] args) {
+        if (args.length >= 2 && args[1].equalsIgnoreCase("status")) {
+            // Console-safe overview of every NPC faction's politics (RCON surface).
+            for (var e : manager.phase9().npcFactions.values()) {
+                if (e.factionId.startsWith("shadow:")) continue;
+                sender.sendMessage(e.name + " (" + e.governmentId + ") · control " + e.control + " · leader " + e.leaderName
+                        + " · persona " + e.persona + " · alliances " + e.alliances.size()
+                        + " · civil war " + (e.civilWarWith.isBlank() ? "no" : "YES") + " · members " + manager.phase9().membersOf(e.factionId).size());
+            }
+            sender.sendMessage("Open ballots: " + manager.phase9().ballots.stream().filter(b -> b.open).count());
+            return;
+        }
+        if (!(sender instanceof Player p)) { sender.sendMessage("Players only (status is console-safe: /npc politics status)."); return; }
+        if (args.length < 2) { manager.politicsLines(p).forEach(sender::sendMessage); return; }
+        switch (args[1].toLowerCase()) {
+            case "abdicate" -> {
+                String err = manager.abdicate(p);
+                sender.sendMessage(err == null ? "Abdicated. The Director resumes control; your land is untouched — NPC caps bind only NEW claims." : err);
+            }
+            case "propose" -> {
+                if (args.length < 4) { sender.sendMessage("Usage: /npc politics propose war|alliance <detail> — officers PROPOSE; the Director/daily diplomacy decides."); return; }
+                String err = manager.officerPropose(p, args[2], String.join(" ", java.util.Arrays.copyOfRange(args, 3, args.length)));
+                sender.sendMessage(err == null ? "Proposal recorded — it feeds the Director's daily diplomacy. Officers cannot declare." : err);
+            }
+            case "decide" -> {
+                if (args.length < 4) { sender.sendMessage("Usage: /npc politics decide <request-id> approve|deny — officer power over citizen/transit requests (§25.3)."); return; }
+                String err = manager.officerDecideRequest(p, args[2], args[3].equalsIgnoreCase("approve"));
+                sender.sendMessage(err == null ? "Decided." : err);
+            }
+            case "support" -> {
+                if (args.length < 4) { sender.sendMessage("Usage: /npc politics support <npc faction name> <amount> — fund its opposition (deniable; attribution = grievance)."); return; }
+                try {
+                    String err = manager.supportOpposition(p, String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length - 1)), Double.parseDouble(args[args.length - 1]));
+                    sender.sendMessage(err == null ? "Done — see the faction log; if the money trail surfaces, a grievance stands." : err);
+                } catch (NumberFormatException e) { sender.sendMessage("Amount must be a number (last argument)."); }
+            }
+            case "recognize", "mediate" -> {
+                String err = manager.civilWarStance(p, String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length)), args[1]);
+                sender.sendMessage(err == null ? "Stance recorded." : err);
+            }
+            case "record" -> {
+                // Admin: record an admin-verified contribution source (contracts/materials/caravans/defense have
+                // no per-player sibling record — this is the honest feed, see SPEC §28.17).
+                if (!sender.hasPermission("argutusnpcs.admin")) { sender.sendMessage("Admin only."); return; }
+                if (args.length < 5) { sender.sendMessage("Usage: /npc politics record <player> <contracts|materials|caravans|defense> <count>"); return; }
+                var target = manager.plugin().getServer().getOfflinePlayer(args[2]);
+                var tf = manager.factions().available() ? manager.factions().factionOf(target.getUniqueId()) : null;
+                if (tf == null || !manager.phase9().isNpcFaction(tf.id().toString())) { sender.sendMessage("That player is not in an NPC faction."); return; }
+                var me = manager.phase9().member(tf.id().toString(), target.getUniqueId().toString());
+                try {
+                    int n = Integer.parseInt(args[4]);
+                    switch (args[3].toLowerCase()) {
+                        case "contracts" -> me.contractsCompleted += n;
+                        case "materials" -> me.materialsSupplied += n;
+                        case "caravans" -> me.caravanRuns += n;
+                        case "defense" -> me.defenseActions += n;
+                        default -> { sender.sendMessage("Sources: contracts|materials|caravans|defense"); return; }
+                    }
+                    manager.save();
+                    sender.sendMessage("Recorded. " + args[2] + "'s contribution is now " + manager.contributionOf(me) + " (full math in their /npc standing).");
+                } catch (NumberFormatException e) { sender.sendMessage("Count must be a number."); }
+            }
+            default -> manager.politicsLines(p).forEach(sender::sendMessage);
+        }
+    }
+
+    /** /npc ideology — ideology page as text + campaign/defense actions (parity with the hub Ideology page). */
+    private void ideology(CommandSender sender, String[] args) {
+        if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return; }
+        if (args.length < 2) { manager.ideologyLines(p, null).forEach(sender::sendMessage); return; }
+        switch (args[1].toLowerCase()) {
+            case "view" -> manager.ideologyLines(p, args.length >= 3 ? String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length)) : null).forEach(sender::sendMessage);
+            case "campaign" -> {
+                if (args.length < 3) { sender.sendMessage("Usage: /npc ideology campaign <target faction> [ideology] — needs a channel (border/trade/tunnel/subway/espionage); cost scales with target population + distance."); return; }
+                // Last arg is the ideology only if it names a government; otherwise the whole tail is the faction name.
+                String[] govs = {"republic", "collective", "technocracy", "feudal", "theocracy", "junta", "fascist", "monarchy", "warband", "anarchist", "oligarchy"};
+                String last = args[args.length - 1].toLowerCase();
+                boolean lastIsGov = java.util.Arrays.asList(govs).contains(last);
+                String target = String.join(" ", java.util.Arrays.copyOfRange(args, 2, lastIsGov ? args.length - 1 : args.length));
+                String err = manager.startCampaign(p, target, lastIsGov ? last : "");
+                sender.sendMessage(err == null ? "Campaign running — treasury pays daily; stop it with /npc ideology stop <faction>." : err);
+            }
+            case "stop" -> {
+                if (args.length < 3) { sender.sendMessage("Usage: /npc ideology stop <target faction>"); return; }
+                String err = manager.stopCampaign(p, String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length)));
+                sender.sendMessage(err == null ? "Campaign stopped." : err);
+            }
+            case "defense" -> {
+                if (args.length < 4) { sender.sendMessage("Usage: /npc ideology defense counter <amount/day> | borders <true/false> | censorship <true/false> | purge <ideology>"); return; }
+                String err = manager.setDefense(p, args[2], args[3]);
+                sender.sendMessage(err == null ? "Defense set." : err);
+            }
+            default -> manager.ideologyLines(p, String.join(" ", java.util.Arrays.copyOfRange(args, 1, args.length))).forEach(sender::sendMessage);
+        }
+    }
+
     private void help(CommandSender s) {
         s.sendMessage("ArgutusNpcs — citizens & workers addon for ArgutusFactions");
         s.sendMessage("/npc — open the GUI hub (hire, payroll, standing, town, stores)");
@@ -207,13 +481,35 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
         s.sendMessage("/npc foster <child> <faction> · /npc foster approve <child> — fosterage; /npc heraldry [shield] — your line's arms");
         s.sendMessage("/npc road a|b — mark a road between two points (faction)");
         s.sendMessage("/npc info — counts; /npc daily — admin: run the 04:00 processing now");
+        s.sendMessage("/npc director — the Faction Director panel as text: mandate|posture|target|budget|briefing|log|approveclaim|undo|statecompany|plan|status");
+        s.sendMessage("/npc factions — NPC-faction overview (seeded factions, stage, population); /npc factions seed — admin seeding check");
+        s.sendMessage("/npc standing — YOUR full contribution math in your NPC faction (points, tenure, next rank — nothing hidden)");
+        s.sendMessage("/npc vote [cast <ballot-id> <option>] — open ballots in your NPC faction (§25.10; one ballot, changeable, abstention is the default)");
+        s.sendMessage("/npc politics — your faction's politics page; propose war|alliance <detail> (officers), decide <request-id> approve|deny (officers), abdicate (graduated leader), support <faction> <amount>, recognize|mediate <faction>, status (console-safe)");
+        s.sendMessage("/npc ideology [view <faction>] — sympathy, movements, defenses; campaign <faction> [ideology], stop <faction>, defense counter|borders|censorship|purge ...");
+        s.sendMessage("/npc spy — your espionage network (§25.11, leader/officer): plant <citizen> <faction> · recall <citizen> · mission <citizen> observe|steal-funds|steal-documents|sabotage|boost · reports · report <faction> · sweep <amount/day> · status (console-safe). NO assassination mission exists.");
+        s.sendMessage("/npc merc — the mercenary board (§29; full surface on /merc: board|hire|join|found|band|status). UNPAID = THEY LEAVE.");
     }
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         if (args.length == 1) return List.of("help", "hire", "list", "road", "info", "daily", "gazette",
-                "transport", "prisoners", "family", "requests", "health", "season",
+                "transport", "prisoners", "family", "requests", "health", "season", "director", "factions", "toggle",
+                "standing", "vote", "politics", "ideology", "spy", "merc",
                 "marry", "heir", "ambassador", "transfers", "propose", "accept", "divorce", "dynasty", "foster", "heraldry");
+        if (args.length == 2 && args[0].equalsIgnoreCase("spy")) return List.of("plant", "recall", "mission", "reports", "report", "sweep", "status");
+        if (args.length == 4 && args[0].equalsIgnoreCase("spy") && args[1].equalsIgnoreCase("mission")) return List.of("observe", "steal-funds", "steal-documents", "sabotage", "boost");
+        if (args.length == 2 && args[0].equalsIgnoreCase("vote")) return List.of("cast");
+        if (args.length == 2 && args[0].equalsIgnoreCase("politics")) return List.of("propose", "decide", "abdicate", "support", "recognize", "mediate", "record", "status");
+        if (args.length == 3 && args[0].equalsIgnoreCase("politics") && args[1].equalsIgnoreCase("propose")) return List.of("war", "alliance");
+        if (args.length == 4 && args[0].equalsIgnoreCase("politics") && args[1].equalsIgnoreCase("record")) return List.of("contracts", "materials", "caravans", "defense");
+        if (args.length == 2 && args[0].equalsIgnoreCase("ideology")) return List.of("view", "campaign", "stop", "defense");
+        if (args.length == 3 && args[0].equalsIgnoreCase("ideology") && args[1].equalsIgnoreCase("defense")) return List.of("counter", "borders", "censorship", "purge");
+        if (args.length == 2 && args[0].equalsIgnoreCase("director")) return List.of("mandate", "posture", "target", "budget", "briefing", "log", "approveclaim", "undo", "statecompany", "plan", "status");
+        if (args.length == 3 && args[0].equalsIgnoreCase("director") && args[1].equalsIgnoreCase("mandate")) return List.of("off", "advisor", "steward", "viceroy");
+        if (args.length == 3 && args[0].equalsIgnoreCase("director") && args[1].equalsIgnoreCase("posture")) return List.of("maintain", "grow", "consolidate");
+        if (args.length == 3 && args[0].equalsIgnoreCase("director") && args[1].equalsIgnoreCase("plan")) return List.of("add", "clear");
+        if (args.length == 2 && args[0].equalsIgnoreCase("factions")) return List.of("seed");
         if (args.length == 2 && args[0].equalsIgnoreCase("hire")) {
             List<String> out = new ArrayList<>();
             for (NpcRole r : NpcRole.values()) out.add(r.name().toLowerCase());

@@ -7,6 +7,8 @@ import com.argutus.npcs.hook.FaithHook;
 import com.argutus.npcs.hook.NpcEvents;
 import com.argutus.npcs.logic.*;
 import com.argutus.npcs.model.*;
+import com.argutus.npcs.store.EspionageStore;
+import com.argutus.npcs.store.NpcFactionStore;
 import com.argutus.npcs.store.NpcStore;
 import com.argutus.npcs.store.TownStore;
 import net.milkbowl.vault.economy.Economy;
@@ -54,9 +56,16 @@ public final class NpcManager implements Listener {
     private final JavaPlugin plugin;
     private final NpcStore store;
     final TownStore town;
+    final NpcFactionStore phase9;
     private final FactionsHook factions;
     private final CompaniesHook companies;
     private final FaithHook faith;
+    private final com.argutus.npcs.hook.CrownHook crown;
+    private final com.argutus.npcs.hook.JusticeHook justice;
+    final com.argutus.npcs.store.EspionageStore esp;
+    final com.argutus.npcs.store.MercenaryStore merc;
+    private final com.argutus.npcs.hook.MilitaryHook military;
+    private MercenaryManager mercenary;
     private final BuildEngine build;
     private Economy economy;
     private NamespacedKey pdcKey;
@@ -75,8 +84,15 @@ public final class NpcManager implements Listener {
         this.factions = factions;
         this.companies = companies;
         this.faith = faith;
+        this.crown = new com.argutus.npcs.hook.CrownHook(plugin.getLogger());
+        this.justice = new com.argutus.npcs.hook.JusticeHook(plugin.getLogger());
+        this.esp = new com.argutus.npcs.store.EspionageStore(plugin.getDataFolder());
+        this.merc = new com.argutus.npcs.store.MercenaryStore(plugin.getDataFolder());
+        this.military = new com.argutus.npcs.hook.MilitaryHook(plugin.getLogger());
+        this.mercenary = new MercenaryManager(this);
         this.store = new NpcStore(plugin.getDataFolder());
         this.town = new TownStore(plugin.getDataFolder());
+        this.phase9 = new NpcFactionStore(plugin.getDataFolder());
         this.build = new BuildEngine(plugin, town, factions, companies);
     }
 
@@ -95,7 +111,16 @@ public final class NpcManager implements Listener {
     public FactionsHook factions() { return factions; }
     public CompaniesHook companies() { return companies; }
     public FaithHook faith() { return faith; }
+    public com.argutus.npcs.hook.CrownHook crown() { return crown; }
+    public com.argutus.npcs.hook.JusticeHook justice() { return justice; }
+    public com.argutus.npcs.store.EspionageStore espionage() { return esp; }
+    public com.argutus.npcs.store.MercenaryStore mercStore() { return merc; }
+    public com.argutus.npcs.hook.MilitaryHook military() { return military; }
+    public MercenaryManager mercenary() { return mercenary; }
+    public Economy economy() { return economy; }
+    public Random rng() { return random; }
     public TownStore town() { return town; }
+    public NpcFactionStore phase9() { return phase9; }
     public Collection<NpcRecord> records() { return records.values(); }
     public PopulationTiers.Tier tierOf(UUID factionId) { return factionTiers.getOrDefault(factionId, PopulationTiers.Tier.NONE); }
 
@@ -103,6 +128,9 @@ public final class NpcManager implements Listener {
         pdcKey = new NamespacedKey(plugin, "npc-id");
         for (NpcRecord r : store.load()) records.put(r.id(), r);
         town.load();
+        phase9.load();
+        esp.load();
+        merc.load();
         if (Bukkit.getPluginManager().getPlugin("Vault") != null) {
             var rsp = Bukkit.getServicesManager().getRegistration(Economy.class);
             if (rsp != null) economy = rsp.getProvider();
@@ -119,6 +147,7 @@ public final class NpcManager implements Listener {
         }
         Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 20L, 20L);
         Bukkit.getScheduler().runTaskTimer(plugin, this::minuteTick, 1200L, 1200L);
+        Bukkit.getScheduler().runTaskLater(plugin, this::seedNpcFactionsIfNeeded, 200L);
         plugin.getLogger().info("ArgutusNpcs runtime live: " + records.size() + " NPC records loaded, "
                 + town.npcCompanies.size() + " NPC companies, " + town.projects.size() + " build projects, "
                 + town.roads.size() + " roads.");
@@ -130,6 +159,9 @@ public final class NpcManager implements Listener {
         try {
             store.save(new ArrayList<>(records.values()));
             town.save();
+            phase9.save();
+            esp.save();
+            merc.save();
         } catch (IOException e) {
             plugin.getLogger().warning("Failed to save NPC data: " + e.getMessage());
         }
@@ -140,12 +172,14 @@ public final class NpcManager implements Listener {
     public static String playerKey(UUID u) { return "PLAYER:" + u; }
     public static String factionKey(UUID u) { return "FACTION:" + u; }
     public static String companyKey(UUID u) { return "COMPANY:" + u; }
+    public static String bandKey(String bandId) { return "BAND:" + bandId; }
 
     public String ownerKeyOf(NpcRecord r) {
         return switch (r.ownerType()) {
             case PLAYER -> playerKey(UUID.fromString(r.ownerId()));
             case FACTION -> factionKey(UUID.fromString(r.ownerId()));
             case COMPANY -> companyKey(UUID.fromString(r.ownerId()));
+            case BAND -> bandKey(r.ownerId());
         };
     }
 
@@ -161,6 +195,12 @@ public final class NpcManager implements Listener {
             }
             case FACTION -> factions.available() && factions.treasuryWithdraw(UUID.fromString(ownerId), amount);
             case COMPANY -> companies.available() && companies.companyTreasuryWithdraw(UUID.fromString(ownerId), amount);
+            case BAND -> {
+                var band = merc.band(ownerId);
+                if (band == null || band.purse < amount) yield false;
+                band.purse = Math.round((band.purse - amount) * 100.0) / 100.0;
+                yield true;
+            }
         };
     }
 
@@ -172,6 +212,10 @@ public final class NpcManager implements Listener {
             }
             case FACTION -> { if (factions.available()) factions.treasuryDeposit(UUID.fromString(ownerId), amount); }
             case COMPANY -> { if (companies.available()) companies.companyTreasuryDeposit(UUID.fromString(ownerId), amount); }
+            case BAND -> {
+                var band = merc.band(ownerId);
+                if (band != null) band.purse = Math.round((band.purse + amount) * 100.0) / 100.0;
+            }
         }
     }
 
@@ -185,6 +229,10 @@ public final class NpcManager implements Listener {
             case COMPANY -> {
                 var c = companies.available() ? companies.byId(UUID.fromString(ownerId)) : null;
                 yield c == null ? 0 : c.treasury();
+            }
+            case BAND -> {
+                var band = merc.band(ownerId);
+                yield band == null ? 0 : band.purse;
             }
         };
     }
@@ -200,7 +248,8 @@ public final class NpcManager implements Listener {
     /** Theater/gazette event post (bridge + town log via NpcEvents sink). */
     /** Events of record also enter the ANNALS (Core's append-only chronicle) when Core is present. */
     private static final java.util.Set<String> ANNALS_TYPES = java.util.Set.of(
-            "MARRIAGE", "DISSOLUTION", "TRANSFER", "EXPELLED", "FOSTERED", "HOSTAGE", "FOSTER_RETURN", "HEIR");
+            "MARRIAGE", "DISSOLUTION", "TRANSFER", "EXPELLED", "FOSTERED", "HOSTAGE", "FOSTER_RETURN", "HEIR",
+            "MERC_EPITHET", "MERC_CONTRACT", "MERC_CAPTAINCY", "MERC_DESTRUCTION", "MERC_FOUNDED");
 
     public void postEvent(String type, String detail) {
         com.argutus.npcs.hook.NpcEvents.emit(plugin, type.toLowerCase(), "-", "-", detail);
@@ -627,6 +676,10 @@ public final class NpcManager implements Listener {
                 var c = companies.byId(UUID.fromString(r.ownerId()));
                 yield c == null ? "" : " §8· " + c.name();
             }
+            case BAND -> {
+                var b = merc.band(r.ownerId());
+                yield b == null ? "" : " §8· " + b.name;
+            }
             case PLAYER -> "";
         };
     }
@@ -684,6 +737,21 @@ public final class NpcManager implements Listener {
             }
             // Death-purse waterfall runs for EVERY death (killer gets nothing from the purse).
             runDeathWaterfall(r, ownKill);
+            // §25.6 insider Dread: a MEMBER of an NPC faction who kills its own citizens accrues
+            // insider Dread on their membership book — at the config threshold the citizens may
+            // call an expulsion ballot (membershipDaily). The graduated leader is exempt here:
+            // their own-kills run the faction Dread track, not the member track.
+            if (killer != null && civilian && r.ownerType() == OwnerType.FACTION && phase9.isNpcFaction(r.ownerId())) {
+                var kf2 = factions.available() ? factions.factionOf(killer.getUniqueId()) : null;
+                var entry2 = phase9.npcFaction(r.ownerId());
+                if (kf2 != null && kf2.id().toString().equals(r.ownerId()) && entry2 != null
+                        && !entry2.leaderPlayer.equals(killer.getUniqueId().toString())) {
+                    var me2 = phase9.member(r.ownerId(), killer.getUniqueId().toString());
+                    me2.insiderDread++;
+                    NpcFactionStore.logFaction(entry2, town.dayIndex, "Insider Dread: " + killer.getName()
+                            + " killed a citizen of their own faction (" + r.name() + ") — insider Dread now " + me2.insiderDread + ".");
+                }
+            }
             // v1.1 Faith interlock (FAITH-SPEC §F11): killing a civilian of your own faction's
             // state faith is the worst ledger class — always an atrocity (war exemption does
             // not apply) and it feeds ArgutusFaith's persecution ledger toward a religious CB.
@@ -736,9 +804,10 @@ public final class NpcManager implements Listener {
         double purse = r.purseBalance();
         var f = factionContext(r);
         List<String> crew = new ArrayList<>();
-        if (r.ownerType() == OwnerType.COMPANY) {
+        if (r.ownerType() == OwnerType.COMPANY || r.ownerType() == OwnerType.BAND) {
+            // §29.1: for a band soldier, the BAND is the crew in the death-purse waterfall.
             for (NpcRecord o : records.values()) {
-                if (o != r && o.ownerType() == OwnerType.COMPANY && o.ownerId().equals(r.ownerId())
+                if (o != r && o.ownerType() == r.ownerType() && o.ownerId().equals(r.ownerId())
                         && o.state() != NpcState.DEAD && o.state() != NpcState.QUIT) crew.add("NPC:" + o.id());
             }
         }
@@ -753,6 +822,7 @@ public final class NpcManager implements Listener {
             case PLAYER -> "PLAYER:" + r.ownerId();
             case FACTION -> "FACTION:" + r.ownerId();
             case COMPANY -> null; // a company with no crew left has no household fallback here
+            case BAND -> "BAND:" + r.ownerId();
         };
         // v1.1 Generations: living children are the FIRST heirs (SPEC §28.1).
         List<String> children = new ArrayList<>();
@@ -1190,6 +1260,8 @@ public final class NpcManager implements Listener {
         // 1) Wages, food, spending per NPC.
         for (NpcRecord r : new ArrayList<>(records.values())) {
             if (r.state() == NpcState.DEAD || r.state() == NpcState.QUIT || r.state() == NpcState.DISABLED) continue;
+            // Band soldiers run on the mercenary cycle (§29): the band is their employer and paymaster.
+            if (r.ownerType() == OwnerType.BAND) continue;
             var mods = modifiersFor(r);
             // v1.1 aging: everyone ages a day; past life expectancy the reaper rolls daily.
             r.setAgeDays(r.ageDays() + 1);
@@ -1322,6 +1394,9 @@ public final class NpcManager implements Listener {
         requestsDaily();
         festivalsDaily(today);
         caravansDaily();
+        directorDaily();
+        espionageDaily();
+        mercenary.mercenaryDaily();
         save();
     }
 
@@ -1482,8 +1557,15 @@ public final class NpcManager implements Listener {
         }
         boolean oligarchy = (origin != null && "oligarchy".equalsIgnoreCase(origin.governmentId()))
                 || "oligarchy".equalsIgnoreCase(dest.governmentId());
-        return MigrationMath.destinationScore(new MigrationMath.DestFacts(payRel, foodSec,
+        double score = MigrationMath.destinationScore(new MigrationMath.DestFacts(payRel, foodSec,
                 dreadStacks(factionKey(dest.id())), tierOf(dest.id()).ordinal(), dist, 0), oligarchy);
+        // Persona steering (§25.9, wave 2): a POPULIST/MERCHANT-led town pulls harder; a MISER's barely pulls.
+        var destEntry = phase9.npcFaction(dest.id().toString());
+        if (destEntry != null && !destEntry.persona.isBlank()) {
+            try { score *= PoliticsMath.personaEffects(PoliticsMath.Persona.valueOf(destEntry.persona)).migrationOpennessMult(); }
+            catch (IllegalArgumentException ignored) {}
+        }
+        return score;
     }
 
     /**
@@ -1522,7 +1604,7 @@ public final class NpcManager implements Listener {
             }
             boolean room = destCitizens < plugin.getConfig().getInt("caps.citizens-per-faction", 20);
             boolean war = origin != null && factions.atWarBetween(origin.id(), cand.id());
-            if (!MigrationMath.accepts(cand.ethnostate(), r.race(), cand.compositionRace(), war, room)) continue;
+            if (!MigrationMath.accepts(cand.ethnostate(), MigrationMath.effectiveRaceTag(r.race(), r.subrace()), cand.compositionRace(), war, room)) continue;
             double score = pullScore(cand, origin);
             if (score > bestScore) { bestScore = score; best = cand; }
         }
@@ -2096,7 +2178,7 @@ public final class NpcManager implements Listener {
         var fac = a.ownerType() == OwnerType.FACTION ? factions.byId(UUID.fromString(a.ownerId())) : null;
         if (fac != null && fac.compositionRace() != null) playerRace = fac.compositionRace();
         long seed = random.nextLong();
-        String race = MarriageMath.childRace(playerRace, a.race(), random.nextDouble());
+        String race = MarriageMath.childRace(playerRace, MigrationMath.effectiveRaceTag(a.race(), a.subrace()), random.nextDouble());
         NpcRecord child = new NpcRecord(UUID.randomUUID(), NpcKind.CITIZEN, NpcRole.RESIDENT,
                 a.ownerType(), a.ownerId(), Names.pickName(race, seed));
         child.setRace(race);
@@ -2513,6 +2595,2503 @@ public final class NpcManager implements Listener {
             postEvent("BORN", child.name() + " was born to two players of the realm — of both their lines (dual dynasty).");
         }
     }
+
+    // ------------------------------------------------------------ Phase 9: NPC factions + the Faction Director (SPEC §25)
+
+    /** The NPC handicap block, from config npc-faction.* (locked spec numbers are the defaults). */
+    public FactionDirectorMath.Handicap handicap() {
+        var c = plugin.getConfig();
+        return new FactionDirectorMath.Handicap(
+                c.getDouble("npc-faction.claim-cap-fraction", 1.0 / 3.0),
+                c.getInt("npc-faction.citizen-cap", 15),
+                c.getDouble("npc-faction.build-cadence-mult", 0.7),
+                c.getDouble("npc-faction.bid-penalty-extra", 0.10),
+                c.getInt("npc-faction.expansion-interval-days", 3),
+                c.getDouble("npc-faction.reserve-ratio", 0.35));
+    }
+
+    public List<NpcRecord> citizensOf(UUID factionId) {
+        List<NpcRecord> out = new ArrayList<>();
+        for (NpcRecord r : records.values()) {
+            if (r.ownerType() == OwnerType.FACTION && r.ownerId().equals(factionId.toString())
+                    && r.state() != NpcState.DEAD && r.state() != NpcState.QUIT) out.add(r);
+        }
+        return out;
+    }
+
+    private int foodUnitsOf(UUID factionId) {
+        Map<String, String> store = town.storeFor(factionKey(factionId));
+        Inventory inv = BuildEngine.chestInventoryAt(store.getOrDefault("food", ""));
+        if (inv == null) return 0;
+        int units = 0;
+        for (ItemStack it : inv.getContents()) if (it != null && it.getType().isEdible()) units += it.getAmount();
+        return units;
+    }
+
+    /** Days of food on hand: stock / (citizens × units-per-day). No citizens = no drain = MAX. */
+    public int foodDaysOf(UUID factionId, int citizens) {
+        if (citizens <= 0) return Integer.MAX_VALUE;
+        double perDay = citizens * plugin.getConfig().getDouble("citizens.food-units-per-day", 2);
+        return FoodMath.daysOfFood(foodUnitsOf(factionId), perDay);
+    }
+
+    private int unemployedOf(List<NpcRecord> citizens) {
+        int n = 0;
+        for (NpcRecord r : citizens) if (!isChild(r) && !isElder(r) && r.role() == NpcRole.RESIDENT) n++;
+        return n;
+    }
+
+    /** Bed capacity: housed citizens + slack from completed houses (2 per house beyond its occupants). */
+    public int bedCapacityOf(UUID factionId, List<NpcRecord> citizens) {
+        int bedded = 0;
+        for (NpcRecord r : citizens) if (!r.bedRef().isBlank()) bedded++;
+        return bedded + 2 * build.completedCount(factionId, "CITIZEN_HOUSE") + 2 * build.completedCount(factionId, "HUT");
+    }
+
+    public GrowthLoopMath.Dashboard dashboardFor(FactionsHook.FactionInfo f, boolean npcFaction) {
+        List<NpcRecord> citizens = citizensOf(f.id());
+        int beds;
+        var entry = phase9.npcFaction(f.id().toString());
+        if (npcFaction && entry != null) {
+            entry.beds = Math.max(entry.beds, bedCapacityOf(f.id(), citizens));
+            beds = entry.beds;
+        } else beds = bedCapacityOf(f.id(), citizens);
+        double ratio = npcFaction ? handicap().reserveRatio()
+                : plugin.getConfig().getDouble("director.reserve-ratio", 0.25);
+        // Persona steering (§25.9, wave 2): the leader persona moves the reserve target every cycle.
+        if (npcFaction && entry != null && !entry.persona.isBlank()) {
+            try {
+                ratio = Math.max(0.05, Math.min(0.9, ratio
+                        + PoliticsMath.personaEffects(PoliticsMath.Persona.valueOf(entry.persona)).reserveRatioDelta()));
+            } catch (IllegalArgumentException ignored) {}
+        }
+        double floor = GrowthLoopMath.reserveFloor(f.treasuryBalance(), ratio,
+                plugin.getConfig().getDouble("director.reserve-floor", 100));
+        int cap;
+        if (npcFaction) {
+            int playerCap = factions.claimLimitOf(f.id());
+            int base = playerCap > 0 ? playerCap : 30;
+            if (entry != null && entry.control == ContributionMath.Control.REGENCY) {
+                cap = f.claimCount(); // §25.5: regency FREEZES caps at current claims — no expansion
+            } else if (entry != null && entry.graduatedDay >= 0) {
+                // §25.4 graduation lift: the claim fraction rises toward 1.0 at the config rate.
+                double frac = FactionDirectorMath.liftedClaimFraction(handicap().claimCapFraction(),
+                        plugin.getConfig().getDouble("membership.graduation-claim-lift-per-day", 0.02),
+                        (int) Math.max(0, town.dayIndex - entry.graduatedDay));
+                cap = Math.max(1, (int) Math.floor(base * frac));
+            } else {
+                cap = FactionDirectorMath.npcClaimCap(base, handicap());
+            }
+        } else {
+            int playerCap = factions.claimLimitOf(f.id());
+            cap = playerCap > 0 ? playerCap : Integer.MAX_VALUE;
+        }
+        boolean deficit = !citizens.isEmpty() && foodUnitsOf(f.id()) <= 0;
+        return new GrowthLoopMath.Dashboard(citizens.size(), beds, foodDaysOf(f.id(), citizens.size()),
+                unemployedOf(citizens), f.treasuryBalance(), floor, f.claimCount(), cap, deficit,
+                build.activeProject(f.id()) != null);
+    }
+
+    // ---------- seeding (§25.12: SEEDED SMALL, respectful distance, never force-claimed) ----------
+
+    /** Seed the configured NPC factions once. Safe to call repeatedly; no-ops after the first success. */
+    public void seedNpcFactionsIfNeeded() {
+        if (phase9.seeded) return;
+        if (!plugin.getConfig().getBoolean("npc-faction.enabled", true)) return;
+        if (!factions.available() || !factions.systemFoundingAvailable()) {
+            plugin.getLogger().info("Phase 9 seeding deferred: ArgutusFactions system-faction API unavailable.");
+            return;
+        }
+        int want = plugin.getConfig().getInt("npc-faction.seed-count", 2);
+        List<String> govs = plugin.getConfig().getStringList("npc-faction.seed-governments");
+        if (govs.isEmpty()) govs = List.of("monarchy", "collective");
+        int seededCount = 0;
+        for (int i = 0; i < want; i++) {
+            String gov = govs.get(i % govs.size());
+            if (seedOneNpcFaction(gov)) seededCount++;
+        }
+        if (seededCount > 0 || !phase9.npcFactions.isEmpty()) {
+            phase9.seeded = true;
+            save();
+            plugin.getLogger().info("Phase 9: seeded " + seededCount + " NPC faction(s); total tracked: " + phase9.npcFactions.size());
+        } else {
+            plugin.getLogger().warning("Phase 9 seeding found no suitable land — will retry on the next daily cycle (never force-claimed).");
+        }
+    }
+
+    private Location findCapitalLocation() {
+        World world = Bukkit.getWorlds().isEmpty() ? null : Bukkit.getWorlds().get(0);
+        if (world == null) return null;
+        int minDist = plugin.getConfig().getInt("npc-faction.capital-min-distance-blocks", 750);
+        int maxTry = plugin.getConfig().getInt("npc-faction.capital-search-tries", 40);
+        Location spawn = world.getSpawnLocation();
+        List<FactionsHook.FactionInfo> all = factions.allFactions();
+        for (int t = 0; t < maxTry; t++) {
+            double angle = random.nextDouble() * Math.PI * 2;
+            double dist = minDist + random.nextDouble() * minDist;
+            int x = spawn.getBlockX() + (int) (Math.cos(angle) * dist);
+            int z = spawn.getBlockZ() + (int) (Math.sin(angle) * dist);
+            Location cand = new Location(world, x, world.getHighestBlockYAt(x, z) + 1, z);
+            if (factions.claimOwnerAt(cand) != null) continue;
+            boolean tooClose = false;
+            for (var f : all) {
+                if (!f.hasHome() || !f.homeWorld().equals(world.getName())) continue;
+                if (Math.hypot(f.homeX() - x, f.homeZ() - z) < minDist) { tooClose = true; break; }
+            }
+            if (tooClose) continue;
+            for (var e : phase9.npcFactions.values()) {
+                Location cap = BuildEngine.parseLoc(e.capitalRef);
+                if (cap != null && cap.getWorld() != null && cap.getWorld().equals(world)
+                        && cap.distance(cand) < minDist) { tooClose = true; break; }
+            }
+            if (!tooClose) return cand;
+        }
+        return null;
+    }
+
+    private boolean seedOneNpcFaction(String governmentId) {
+        Location capital = findCapitalLocation();
+        if (capital == null) {
+            plugin.getLogger().warning("Phase 9 seed: no unclaimed capital site at respectful distance for " + governmentId + " — seeding fewer.");
+            return false;
+        }
+        int seedPop = plugin.getConfig().getInt("npc-faction.seed-population", 5);
+        UUID founderId = UUID.randomUUID();
+        String[] suffixes = {"Reach", "March", "Commons", "Covenant", "Hold", "Freehold"};
+        String govName = governmentId.substring(0, 1).toUpperCase() + governmentId.substring(1).toLowerCase();
+        String name = govName + " " + suffixes[random.nextInt(suffixes.length)] + " " + (100 + random.nextInt(900));
+        var f = factions.createSystemFaction(name, governmentId, "Founder", founderId, List.of(founderId));
+        if (f == null) return false;
+        factions.setFactionHome(f.id(), capital);
+        // Founding claim (first claim — free under Factions' founding-claim law; our hook charges nothing).
+        var claim = factions.claimForFaction(f.id(), capital, Integer.MAX_VALUE);
+        if (claim != FactionsHook.ClaimResult.CLAIMED && claim != FactionsHook.ClaimResult.ALREADY_OWNED) {
+            plugin.getLogger().warning("Phase 9 seed: capital claim failed for " + name + " (" + claim + ") — faction founded without land; Director will queue expansion.");
+        }
+        // Town machinery: designate the capital plot + one (empty) town chest as food/material store.
+        Map<String, String> store = town.storeFor(factionKey(f.id()));
+        store.put("plot", BuildEngine.locRef(capital));
+        try {
+            Location chestLoc = capital.clone().add(1, 0, 0);
+            if (chestLoc.getBlock().getType() == Material.AIR) chestLoc.getBlock().setType(Material.CHEST);
+            String ref = BuildEngine.locRef(chestLoc);
+            store.put("food", ref);
+            store.put("material", ref);
+        } catch (RuntimeException e) {
+            plugin.getLogger().warning("Phase 9 seed: town chest placement failed for " + name + ": " + e.getMessage());
+        }
+        // Founding population: founder + seedPop citizens, real NpcRecords homed at the capital.
+        var entry = new NpcFactionStore.FactionEntry();
+        entry.factionId = f.id().toString();
+        entry.name = name;
+        entry.governmentId = governmentId;
+        entry.control = ContributionMath.Control.DIRECTOR;
+        entry.origin = "SEEDED";
+        entry.foundedDay = town.dayIndex;
+        entry.capitalRef = BuildEngine.locRef(capital);
+        entry.founderNpcId = founderId.toString();
+        entry.stage = GrowthLoopMath.Stage.SEEDLING;
+        for (int i = 0; i <= seedPop; i++) {
+            long seed = random.nextLong();
+            String race = Names.pickRace(seed);
+            NpcRecord r = new NpcRecord(i == 0 ? founderId : UUID.randomUUID(), NpcKind.CITIZEN,
+                    i == 0 ? NpcRole.RESIDENT : (i == 1 ? NpcRole.FARMER : NpcRole.RESIDENT),
+                    OwnerType.FACTION, f.id().toString(), Names.pickName(race, seed));
+            r.setRace(race);
+            r.setTrait(Names.pickTrait(seed).name());
+            r.setAgeDays(22 + random.nextInt(12));
+            r.setCreatedDay(town.dayIndex);
+            r.setAnchorRef(BuildEngine.locRef(capital));
+            r.setZoneRef(BuildEngine.locRef(capital));
+            r.setBedRef(BuildEngine.locRef(capital));
+            r.setWage(plugin.getConfig().getDouble("citizens.daily-wage", 10));
+            records.put(r.id(), r);
+            if (capital.getWorld().isChunkLoaded(capital.getBlockX() >> 4, capital.getBlockZ() >> 4)) spawn(r);
+        }
+        entry.beds = seedPop + 1;
+        phase9.npcFactions.put(entry.factionId, entry);
+        NpcFactionStore.logFaction(entry, town.dayIndex, "Seeded as a Seedling town: founder + " + seedPop
+                + " citizens, " + governmentId + " government, capital claimed at respectful distance from player capitals.");
+        postEvent("founded", name + " founded (" + governmentId + ") — a new Seedling town rises in the wilds.");
+        plugin.getLogger().info("Phase 9 seed: " + name + " (" + governmentId + ") at "
+                + capital.getBlockX() + "," + capital.getBlockZ() + " with " + (seedPop + 1) + " citizens.");
+        return true;
+    }
+
+    // ---------- the daily Director cycle ----------
+
+    /** Phase 9 daily pass: seed retry, NPC-faction loops, player-faction mandates. Called from runDaily. */
+    public void directorDaily() {
+        if (!factions.available()) return;
+        if (!phase9.seeded) seedNpcFactionsIfNeeded();
+        // NPC factions (full-auto under the handicap block).
+        for (var entry : new ArrayList<>(phase9.npcFactions.values())) {
+            UUID fid;
+            try { fid = UUID.fromString(entry.factionId); } catch (IllegalArgumentException e) { continue; }
+            var f = factions.byId(fid);
+            if (f == null) continue;
+            if (entry.spentDay != town.dayIndex) { entry.spentDay = town.dayIndex; entry.spentToday = 0; }
+            runNpcFactionDirector(entry, f);
+        }
+        // Player factions with a mandate (the MIRROR — same loop, leader's law).
+        for (var f : factions.allFactions()) {
+            if (phase9.isNpcFaction(f.id().toString())) continue;
+            var entry = phase9.directorIfPresent(f.id().toString());
+            if (entry == null || entry.mandate == FactionDirectorMath.Mandate.OFF) continue;
+            if (!npcsEnabled(factionKey(f.id()))) {
+                entry.briefing = List.of("NPCs are OFF for this faction — no growth engine runs (§28 toggle).");
+                continue;
+            }
+            if (entry.spentDay != town.dayIndex) { entry.spentDay = town.dayIndex; entry.spentToday = 0; }
+            runPlayerDirector(entry, f);
+        }
+        // Phase 9 wave 2: membership, politics, suffrage, ideology — same daily cycle, no new clock.
+        politicsDaily();
+    }
+
+    private void runNpcFactionDirector(NpcFactionStore.FactionEntry entry, FactionsHook.FactionInfo f) {
+        // Regency freezes expansion (politics wave owns transitions; storage honors them here).
+        boolean regency = entry.control == ContributionMath.Control.REGENCY;
+        var dash = dashboardFor(f, true);
+        var h = handicap();
+        boolean expansionDay = !regency && FactionDirectorMath.expansionDay(
+                (int) Math.max(0, town.dayIndex - entry.foundedDay), h) && entry.lastExpansionDay != town.dayIndex;
+        int reserveDays = plugin.getConfig().getInt("npc-faction.food-reserve-days", 5);
+        double claimCost = plugin.getConfig().getDouble("npc-faction.claim-cost", 50);
+        var plan = GrowthLoopMath.decide(dash, true, FactionDirectorMath.Mandate.VICEROY,
+                GrowthLoopMath.Posture.GROW, handicap().citizenCap(), reserveDays, expansionDay, claimCost);
+        String gov = f.governmentId() == null ? "" : f.governmentId().toLowerCase();
+        // Persona steering (§25.9, wave 2): the Director reads the leader persona EVERY cycle.
+        double personaBuild = 1.0, personaCompany = 1.0;
+        if (!entry.persona.isBlank()) {
+            try {
+                var fx = PoliticsMath.personaEffects(PoliticsMath.Persona.valueOf(entry.persona));
+                personaBuild = fx.buildCadenceMult(); personaCompany = fx.companyAppetiteMult();
+            } catch (IllegalArgumentException ignored) {}
+        }
+        final double pBuild = personaBuild, pCompany = personaCompany;
+        // Government flavor (light touches, honestly scoped): Collective equalizes first —
+        // it runs the jobs step before any founding; Warband keeps a guard share posted.
+        for (GrowthLoopMath.Step step : plan.steps()) {
+            switch (step) {
+                case SECURE_FOOD -> directorSecureFood(f, dash, null, entry);
+                case SECURE_HOUSING -> directorSecureHousing(f, dash, null, entry, true);
+                case GROW_POPULATION -> {
+                    if (dash.citizens() < h.citizenCap() && random.nextDouble() < h.buildCadenceMult() * pBuild) {
+                        if (hireCitizenForFaction(f)) NpcFactionStore.logFaction(entry, town.dayIndex,
+                                "Recruited a citizen from the unaligned pool (handicapped cadence; cap " + h.citizenCap() + ").");
+                    }
+                }
+                case ASSIGN_JOBS -> directorAssignJobs(f, dash, gov.equals("warband"));
+                case FOUND_STATE_COMPANY -> {
+                    if (random.nextDouble() > pCompany) { NpcFactionStore.logFaction(entry, town.dayIndex, "Persona " + entry.persona + " has little appetite for a new state company today — founding deferred."); break; }
+                    int max = plugin.getConfig().getInt("npc-faction.state-company-max", 2);
+                    double cap = plugin.getConfig().getDouble("director.state-company-budget-cap", 1000);
+                    String done = foundStateCompany(f, max, cap, List.of(), form ->
+                            NpcFactionStore.logFaction(entry, town.dayIndex, form));
+                    if (done != null) NpcFactionStore.logFaction(entry, town.dayIndex, "Founded state company: " + done);
+                }
+                case EXPAND_TERRITORY -> {
+                    if (directorBuyClaim(f, dash, claimCost)) {
+                        entry.lastExpansionDay = town.dayIndex;
+                        NpcFactionStore.logFaction(entry, town.dayIndex, "Claimed a contiguous chunk (treasury held claim cost + reserve floor).");
+                    }
+                }
+                case QUEUE_INSTITUTION -> directorInstitutions(f, null, entry, true);
+                default -> { }
+            }
+        }
+        // Feudal flavor (light touch): note fief pressure in the log when claims outgrow the capital.
+        if (gov.equals("feudal") && f.claimCount() >= 6) {
+            NpcFactionStore.logFaction(entry, town.dayIndex, "Feudal note: outlying claims are held as fiefs of the capital (flavor bookkeeping; full fief splintering is a later wave).");
+        }
+        if (gov.equals("theocracy")) {
+            var faiths = new HashSet<String>();
+            for (NpcRecord r : citizensOf(f.id())) if (!r.faith().isBlank()) faiths.add(r.faith());
+            if (!faiths.isEmpty()) NpcFactionStore.logFaction(entry, town.dayIndex,
+                    "Theocracy note: the town follows its faith (" + String.join(", ", faiths) + "); growth follows faith spread.");
+        }
+        // Stage tracking + gazette tier-ups.
+        var stage = GrowthLoopMath.stageFor(dash.citizens(), plugin.getConfig().getInt("population.hamlet-at", 5),
+                plugin.getConfig().getInt("population.town-at", 10), plugin.getConfig().getInt("population.city-at", 20));
+        if (stage != entry.stage) {
+            entry.stage = stage;
+            postEvent("tier", f.name() + " grew to " + stage.name() + " (" + dash.citizens() + " citizens).");
+            NpcFactionStore.logFaction(entry, town.dayIndex, "Stage: " + stage.name());
+        }
+        for (String pause : plan.pauseReasons()) NpcFactionStore.logFaction(entry, town.dayIndex, "Paused: " + pause);
+    }
+
+    private void runPlayerDirector(NpcFactionStore.DirectorEntry entry, FactionsHook.FactionInfo f) {
+        // Anarchist cap: mandate above STEWARD is clamped to STEWARD (§25.8).
+        var mandate = FactionDirectorMath.Mandate.valueOf(entry.mandate.name());
+        if (mandate.ordinal() > FactionDirectorMath.mandateCap(f.governmentId()).ordinal()) mandate = FactionDirectorMath.mandateCap(f.governmentId());
+        var dash = dashboardFor(f, false);
+        int reserveDays = plugin.getConfig().getInt("director.food-reserve-days", 5);
+        double claimCost = plugin.getConfig().getDouble("npc-faction.claim-cost", 50);
+        var plan = GrowthLoopMath.decide(dash, false, mandate, entry.posture,
+                entry.populationTarget, reserveDays, true, claimCost);
+        entry.briefing = buildBriefing(f, dash, plan, mandate);
+        entry.lastPauseReason = plan.pauseReasons().isEmpty() ? "" : plan.pauseReasons().get(0);
+        boolean leaderOnline = f.leader() != null && Bukkit.getPlayer(f.leader()) != null;
+        double pauseThreshold = plugin.getConfig().getDouble("director.online-pause-threshold", 100);
+        for (GrowthLoopMath.Step step : plan.steps()) {
+            switch (step) {
+                case SECURE_FOOD -> { if (mandate != FactionDirectorMath.Mandate.ADVISOR) directorSecureFood(f, dash, entry, null); }
+                case SECURE_HOUSING -> { if (mandate != FactionDirectorMath.Mandate.ADVISOR) directorSecureHousing(f, dash, entry, null, false); }
+                case GROW_POPULATION -> {
+                    // VICEROY only (decide() already gates); online-pause applies to the hire fee.
+                    double fee = plugin.getConfig().getDouble("citizens.hire-fee", 50);
+                    if (leaderOnline && fee > pauseThreshold) {
+                        NpcFactionStore.logActivity(entry, town.dayIndex, "PAUSED", 0,
+                                "Leader online — recruitment above the online-pause threshold waits for the night shift", "-", "-");
+                    } else if (directorCanSpend(entry, fee) && hireCitizenForFaction(f)) {
+                        entry.spentToday += fee;
+                        NpcFactionStore.logActivity(entry, town.dayIndex, "HIRE_CITIZENS", fee,
+                                "Recruited toward target " + entry.populationTarget, "-", "-");
+                    }
+                }
+                case ASSIGN_JOBS -> directorAssignJobs(f, dash, false);
+                case FOUND_STATE_COMPANY -> {
+                    if (mandate == FactionDirectorMath.Mandate.VICEROY) {
+                        String done = foundStateCompany(f, entry.stateCompanyMax, entry.stateCompanyBudgetCap,
+                                entry.industryWhitelist, null);
+                        if (done != null) NpcFactionStore.logActivity(entry, town.dayIndex, "FOUND_COMPANY", 0, done, "-", "-");
+                    }
+                }
+                case QUEUE_CLAIM -> {
+                    Location loc = factions.nextExpansionLocation(f.id(),
+                            f.hasHome() ? Bukkit.getWorld(f.homeWorld()) : (Bukkit.getWorlds().isEmpty() ? null : Bukkit.getWorlds().get(0)));
+                    if (loc != null && entry.claimQueue.size() < 5) {
+                        String q = loc.getWorld().getName() + "," + loc.getBlockX() + "," + loc.getBlockZ() + "," + town.dayIndex;
+                        if (entry.claimQueue.stream().noneMatch(s -> s.startsWith(loc.getWorld().getName() + "," + loc.getBlockX() + "," + loc.getBlockZ()))) {
+                            entry.claimQueue.add(q);
+                            NpcFactionStore.logActivity(entry, town.dayIndex, "QUEUE_CLAIM", 0,
+                                    "Claim queued for leader approval at " + loc.getBlockX() + "," + loc.getBlockZ() + " (never auto-bought)", "QUEUE", q);
+                        }
+                    }
+                }
+                case QUEUE_INSTITUTION -> { if (mandate != FactionDirectorMath.Mandate.ADVISOR) directorInstitutions(f, entry, null, false); }
+                default -> { }
+            }
+        }
+        // STEWARD standing orders: wage-shortfall alert + request auto-approve under the value cap.
+        if (mandate == FactionDirectorMath.Mandate.STEWARD || mandate == FactionDirectorMath.Mandate.VICEROY) {
+            long unpaid = citizensOf(f.id()).stream().filter(r -> r.unpaidDays() > 0).count();
+            if (unpaid > 0) NpcFactionStore.logActivity(entry, town.dayIndex, "ALERT", 0,
+                    "Wage shortfall: " + unpaid + " citizen(s) unpaid — payroll health in the briefing", "-", "-");
+            for (Map<String, Object> q : town.infRequests) {
+                if (!"PENDING".equals(q.get("state"))) continue;
+                if (!f.id().toString().equals(String.valueOf(q.get("target")))) continue;
+                double offer = q.get("offer") instanceof Number n ? n.doubleValue() : 0;
+                if (offer <= entry.requestAutoApproveCap) {
+                    q.put("state", "APPROVED");
+                    NpcFactionStore.logActivity(entry, town.dayIndex, "APPROVE_REQUEST", 0,
+                            "Auto-approved infrastructure request (offer " + (long) offer + " ≤ cap " + (long) entry.requestAutoApproveCap + ")", "-", "-");
+                }
+            }
+            // Road maintenance queue: note worn roads for the leader (execution rides BuildEngine.dailyRoads).
+            long worn = town.roads.stream().filter(r -> f.id().toString().equals(String.valueOf(r.get("faction-id")))
+                    && !"GOOD".equals(String.valueOf(r.getOrDefault("grade", "GOOD")))).count();
+            if (worn > 0) NpcFactionStore.logActivity(entry, town.dayIndex, "MAINTAIN_ROADS", 0,
+                    worn + " road segment(s) below grade — maintenance runs on the daily roads pass", "-", "-");
+        }
+    }
+
+    private List<String> buildBriefing(FactionsHook.FactionInfo f, GrowthLoopMath.Dashboard dash,
+                                       GrowthLoopMath.Plan plan, FactionDirectorMath.Mandate mandate) {
+        List<String> b = new ArrayList<>();
+        List<NpcRecord> citizens = citizensOf(f.id());
+        long unpaid = citizens.stream().filter(r -> r.unpaidDays() > 0).count();
+        b.add("Payroll: " + (unpaid == 0 ? "healthy — every citizen paid" : unpaid + " citizen(s) UNPAID"));
+        b.add("Food: " + (dash.foodDays() == Integer.MAX_VALUE ? "no mouths to feed" : dash.foodDays() + " day(s) on hand")
+                + " · Beds: " + dash.beds() + " for " + dash.citizens() + " citizens (" + dash.freeBeds() + " free)");
+        b.add("Jobs: " + dash.unemployed() + " unemployed · Treasury: " + (long) dash.treasury()
+                + " (reserve floor " + (long) dash.reserveFloor() + (dash.belowReserveFloor() ? " — BELOW FLOOR" : " — held") + ")");
+        long arrivals = town.migrations.values().stream()
+                .filter(m -> f.id().toString().equals(String.valueOf(m.get("dest-faction")))).count();
+        b.add("Migration: " + arrivals + " tracked arrival(s) · pull score " + (f == null ? 0 : (long) pullScore(f, null)));
+        var active = build.activeProject(f.id());
+        b.add("Projects: " + (active == null ? "none active" : "building " + active.get("template") + " (" + active.get("state") + ")"));
+        for (String pause : plan.pauseReasons()) b.add("Paused: " + pause);
+        if (mandate == FactionDirectorMath.Mandate.ADVISOR || mandate == FactionDirectorMath.Mandate.STEWARD) {
+            if (GrowthLoopMath.stateCompanyForm(f.governmentId()) != null) {
+                b.add("Suggested: found a state " + GrowthLoopMath.stateCompanyForm(f.governmentId())
+                        + " — one-click approve with /npc director statecompany <industry> (VICEROY founds directly).");
+            } else if (f.governmentId() != null && (f.governmentId().equalsIgnoreCase("republic") || f.governmentId().equalsIgnoreCase("oligarchy"))) {
+                b.add("Charters: Republic/Oligarchy directors do not found state companies — contract priorities and charters are managed instead (briefing-only this wave).");
+            }
+            if (dash.foodDays() < plugin.getConfig().getInt("director.food-reserve-days", 5)) b.add("Suggested: approve a food buy contract (STEWARD+ posts it automatically within budget).");
+            if (dash.freeBeds() <= 0) b.add("Suggested: queue housing — beds do not exceed citizens.");
+        }
+        if (!plan.steps().isEmpty()) b.add("Today's plan: " + plan.steps());
+        return b;
+    }
+
+    private boolean directorCanSpend(NpcFactionStore.DirectorEntry entry, double cost) {
+        return FactionDirectorMath.withinBudget(cost, entry.spentToday, entry.actionCap, entry.dailyBudgetCap);
+    }
+
+    /** (1) Food security: buy contract on shortfall, paid from the treasury — never spawned food. */
+    private void directorSecureFood(FactionsHook.FactionInfo f, GrowthLoopMath.Dashboard dash,
+                                      NpcFactionStore.DirectorEntry entry, NpcFactionStore.FactionEntry npcEntry) {
+        if (!companies.available()) return;
+        int reserveDays = plugin.getConfig().getInt(entry != null ? "director.food-reserve-days" : "npc-faction.food-reserve-days", 5);
+        int target = GrowthLoopMath.foodReserveUnits(Math.max(1, dash.citizens()),
+                plugin.getConfig().getDouble("citizens.food-units-per-day", 2), reserveDays);
+        int shortfall = target - foodUnitsOf(f.id());
+        if (shortfall <= 0) return;
+        double price = plugin.getConfig().getDouble("director.food-unit-price", 2);
+        double reward = Math.ceil(shortfall * price);
+        if (entry != null) {
+            if (!directorCanSpend(entry, reward)) {
+                NpcFactionStore.logActivity(entry, town.dayIndex, "PAUSED", 0, "Food contract " + (long) reward + " exceeds the Director budget caps", "-", "-");
+                return;
+            }
+        } else if (dash.treasury() - reward < dash.reserveFloor()) return; // NPC directors defend the reserve floor
+        if (!factions.treasuryWithdraw(f.id(), reward)) return;
+        UUID ct = companies.postDeliveryContract("FACTION", f.id(), f.name(), f.governmentId(),
+                "BREAD", shortfall, "Director food reserve for " + f.name(), reward, 72);
+        if (ct == null) { factions.treasuryDeposit(f.id(), reward); return; }
+        if (entry != null) {
+            entry.spentToday += reward;
+            NpcFactionStore.logActivity(entry, town.dayIndex, "POST_BUY_CONTRACT", reward,
+                    "Food reserve: " + shortfall + " BREAD", "CONTRACT", ct.toString());
+        } else if (npcEntry != null) {
+            NpcFactionStore.logFaction(npcEntry, town.dayIndex, "Posted a food buy contract: " + shortfall + " BREAD for " + (long) reward + " (treasury-funded, no spawned food).");
+        }
+    }
+
+    /** (2) Housing: start the planner's next project (houses first) + material contract on shortfall. */
+    private void directorSecureHousing(FactionsHook.FactionInfo f, GrowthLoopMath.Dashboard dash,
+                                         NpcFactionStore.DirectorEntry entry, NpcFactionStore.FactionEntry npcEntry, boolean npc) {
+        if (npc && random.nextDouble() > handicap().buildCadenceMult()) return; // ×0.7 build cadence
+        build.checkAutoStart(f, tierOf(f.id()), industriesOfFaction(f.id()));
+        // Material shortfall for the next queued project → buy contract (same machinery as food).
+        if (!companies.available()) return;
+        Map<String, String> store = town.storeFor(factionKey(f.id()));
+        Inventory inv = BuildEngine.chestInventoryAt(store.getOrDefault("material", ""));
+        var queue = TownPlanner.buildQueue(tierOf(f.id()), f.governmentId(), f.doctrineId(),
+                industriesOfFaction(f.id()), BuildEngine.chestTotals(inv));
+        for (var proj : queue) {
+            if (proj.shortfall().isEmpty()) continue;
+            var first = proj.shortfall().entrySet().iterator().next();
+            double reward = Math.min(plugin.getConfig().getDouble("director.material-contract-cap", 200), first.getValue() * 2.0);
+            if (entry != null && !directorCanSpend(entry, reward)) return;
+            if (entry == null && dash.treasury() - reward < dash.reserveFloor()) return;
+            if (!factions.treasuryWithdraw(f.id(), reward)) return;
+            UUID ct = companies.postDeliveryContract("FACTION", f.id(), f.name(), f.governmentId(),
+                    first.getKey(), first.getValue(), "Director materials for " + proj.template() + " in " + f.name(), reward, 72);
+            if (ct == null) { factions.treasuryDeposit(f.id(), reward); return; }
+            if (entry != null) {
+                entry.spentToday += reward;
+                NpcFactionStore.logActivity(entry, town.dayIndex, "POST_BUY_CONTRACT", reward,
+                        "Materials for " + proj.template() + ": " + first.getValue() + " " + first.getKey(), "CONTRACT", ct.toString());
+            } else if (npcEntry != null) {
+                NpcFactionStore.logFaction(npcEntry, town.dayIndex, "Posted a materials contract for " + proj.template() + " (" + first.getValue() + " " + first.getKey() + ").");
+            }
+            return;
+        }
+    }
+
+    /** (4) Jobs: residents take the missing industry posts (farmer first when food is short; Warband keeps guards). */
+    private void directorAssignJobs(FactionsHook.FactionInfo f, GrowthLoopMath.Dashboard dash, boolean warband) {
+        List<NpcRecord> citizens = citizensOf(f.id());
+        Set<String> have = industriesOfFaction(f.id());
+        List<String> want = new ArrayList<>();
+        if (dash.foodDays() < plugin.getConfig().getInt("director.food-reserve-days", 5)) { want.add("farmer"); want.add("fisher"); }
+        for (String ind : INDUSTRIES) if (!have.contains(ind)) want.add(ind);
+        if (warband) want.add(0, "hunter"); // Warband guard-post flavor: hunters hold the posts (raids stay within war law — no offensive war vs players, ever)
+        for (NpcRecord r : citizens) {
+            if (want.isEmpty()) return;
+            if (isChild(r) || isElder(r) || r.role() != NpcRole.RESIDENT || r.state() != NpcState.ACTIVE) continue;
+            String ind = want.remove(0);
+            setRoleInternal(r, roleOfIndustry(ind));
+        }
+    }
+
+    /** (5) NPC territory: one contiguous claim, cost + reserve floor held, cap enforced. Returns true on a claim. */
+    private boolean directorBuyClaim(FactionsHook.FactionInfo f, GrowthLoopMath.Dashboard dash, double claimCost) {
+        World world = f.hasHome() ? Bukkit.getWorld(f.homeWorld()) : (Bukkit.getWorlds().isEmpty() ? null : Bukkit.getWorlds().get(0));
+        if (world == null) return false;
+        Location loc = factions.nextExpansionLocation(f.id(), world);
+        if (loc == null) return false;
+        if (claimCost > 0 && !factions.treasuryWithdraw(f.id(), claimCost)) return false;
+        var res = factions.claimForFaction(f.id(), loc, dash.claimCap());
+        if (res != FactionsHook.ClaimResult.CLAIMED) {
+            if (claimCost > 0) factions.treasuryDeposit(f.id(), claimCost);
+            return false;
+        }
+        return true;
+    }
+
+    /** (6) Institutions: leader-approved plan first (player VICEROY), else the TownPlanner auto-start. */
+    private void directorInstitutions(FactionsHook.FactionInfo f, NpcFactionStore.DirectorEntry entry,
+                                      NpcFactionStore.FactionEntry npcEntry, boolean npc) {
+        if (entry != null && !entry.approvedPlan.isEmpty() && build.activeProject(f.id()) == null) {
+            Map<String, String> store = town.storeFor(factionKey(f.id()));
+            Location plot = BuildEngine.parseLoc(store.getOrDefault("plot", ""));
+            if (plot == null) {
+                NpcFactionStore.logActivity(entry, town.dayIndex, "PAUSED", 0,
+                        "Approved plan waits: no build plot designated (any officer may mark one — a management act, not construction)", "-", "-");
+                return;
+            }
+            for (String template : entry.approvedPlan) {
+                if (build.completedCount(f.id(), template) > 0) continue;
+                var proj = build.startProject(f, template, plot, store.getOrDefault("cancelMode", "stay"));
+                if (proj != null) {
+                    NpcFactionStore.logActivity(entry, town.dayIndex, "QUEUE_BUILDING", 0,
+                            "Queued approved-plan building: " + template, "PROJECT", String.valueOf(proj.get("id")));
+                    return;
+                }
+            }
+        }
+        if (npc && random.nextDouble() > handicap().buildCadenceMult()) return;
+        build.checkAutoStart(f, tierOf(f.id()), industriesOfFaction(f.id()));
+    }
+
+    /** Hire one citizen from the unaligned pool for a faction, fee burned from its treasury (no spawned money). */
+    public boolean hireCitizenForFaction(FactionsHook.FactionInfo f) {
+        if (records.size() >= plugin.getConfig().getInt("caps.npcs-per-server", 80)) return false;
+        double fee = plugin.getConfig().getDouble("citizens.hire-fee", 50);
+        if (!factions.treasuryWithdraw(f.id(), fee)) return false; // fee is BURNED, exactly like a player hire
+        Location anchor = f.hasHome() ? new Location(Bukkit.getWorld(f.homeWorld()), f.homeX(), f.homeY(), f.homeZ())
+                : BuildEngine.parseLoc(town.storeFor(factionKey(f.id())).getOrDefault("plot", ""));
+        if (anchor == null || anchor.getWorld() == null) { factions.treasuryDeposit(f.id(), fee); return false; }
+        long seed = random.nextLong();
+        String race = Names.pickRace(seed);
+        NpcRecord r = new NpcRecord(UUID.randomUUID(), NpcKind.CITIZEN, NpcRole.RESIDENT,
+                OwnerType.FACTION, f.id().toString(), Names.pickName(race, seed));
+        r.setRace(race);
+        r.setTrait(Names.pickTrait(seed).name());
+        r.setAgeDays(20 + random.nextInt(15));
+        r.setCreatedDay(town.dayIndex);
+        r.setAnchorRef(BuildEngine.locRef(anchor));
+        r.setZoneRef(BuildEngine.locRef(anchor));
+        if (dashboardFor(f, phase9.isNpcFaction(f.id().toString())).freeBeds() > 0) r.setBedRef(BuildEngine.locRef(anchor));
+        r.setWage(plugin.getConfig().getDouble("citizens.daily-wage", 10));
+        records.put(r.id(), r);
+        if (anchor.getWorld().isChunkLoaded(anchor.getBlockX() >> 4, anchor.getBlockZ() >> 4)) spawn(r);
+        return true;
+    }
+
+    /**
+     * §25.8 state companies: founds via the existing NPC-company path under
+     * Companies law, government-gated, whitelist + simultaneous + budget caps.
+     * Returns a description on success, null otherwise (Republic/Oligarchy
+     * found NOTHING here — their directors manage charters, briefing-only).
+     */
+    public String foundStateCompany(FactionsHook.FactionInfo f, int maxSimultaneous, double budgetCap,
+                                    List<String> whitelist, java.util.function.Consumer<String> npcLog) {
+        String form = GrowthLoopMath.stateCompanyForm(f.governmentId());
+        if (form == null || !FactionDirectorMath.governmentFoundsStateCompanies(f.governmentId())) return null;
+        if (!companies.available()) return null;
+        long existing = phase9.stateCompanies.stream()
+                .filter(c -> f.id().toString().equals(String.valueOf(c.get("faction-id")))).count();
+        if (existing >= Math.max(0, maxSimultaneous)) return null;
+        double loan = plugin.getConfig().getDouble("npc-companies.founding-loan", 1000);
+        if (loan > budgetCap) return null;
+        List<String> candidates = whitelist != null && !whitelist.isEmpty() ? whitelist : INDUSTRIES;
+        for (String industry : candidates) {
+            boolean already = town.npcCompanies.values().stream().anyMatch(c ->
+                    f.id().toString().equals(String.valueOf(c.get("faction-id")))
+                            && industry.equals(String.valueOf(c.get("industry"))) && "ACTIVE".equals(c.get("state")));
+            if (already) continue;
+            if (!foundNpcCompany(f, industry)) continue;
+            // Tag the fresh book as a STATE company.
+            for (Map<String, Object> book : town.npcCompanies.values()) {
+                if (f.id().toString().equals(String.valueOf(book.get("faction-id")))
+                        && industry.equals(String.valueOf(book.get("industry"))) && "ACTIVE".equals(book.get("state"))) {
+                    book.put("state-company", true);
+                    book.put("form", form);
+                    Map<String, Object> sc = new LinkedHashMap<>();
+                    sc.put("company-id", book.get("company-id"));
+                    sc.put("faction-id", f.id().toString());
+                    sc.put("form", form);
+                    sc.put("industry", industry);
+                    sc.put("founded-day", town.dayIndex);
+                    phase9.stateCompanies.add(sc);
+                    return form + " (" + industry + ") in " + f.name();
+                }
+            }
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------ Phase 9 wave 2: membership, politics, suffrage, ideology (SPEC §25.1-25.6, §25.9, §25.10, §26)
+
+    private ContributionMath.Weights membershipWeights() {
+        var c = plugin.getConfig();
+        return new ContributionMath.Weights(
+                c.getDouble("membership.tenure-per-day", 2), c.getDouble("membership.tax-per-unit", 0.01),
+                c.getDouble("membership.per-contract", 25), c.getDouble("membership.per-material-unit", 0.1),
+                c.getDouble("membership.per-caravan-run", 15), c.getDouble("membership.per-defense-action", 20));
+    }
+
+    private double rankThreshold(String rank) {
+        return switch (rank) {
+            case "MEMBER" -> plugin.getConfig().getDouble("membership.member-threshold", 100);
+            case "OFFICER" -> plugin.getConfig().getDouble("membership.officer-threshold", 400);
+            case "LEADER" -> plugin.getConfig().getDouble("membership.leader-threshold", 1200);
+            default -> Double.MAX_VALUE;
+        };
+    }
+
+    private int rankMinTenure(String rank) {
+        return switch (rank) {
+            case "MEMBER" -> plugin.getConfig().getInt("membership.member-min-tenure-days", 3);
+            case "OFFICER" -> plugin.getConfig().getInt("membership.officer-min-tenure-days", 10);
+            case "LEADER" -> plugin.getConfig().getInt("membership.leader-min-tenure-days", 30);
+            default -> 0;
+        };
+    }
+
+    /** Full standing math for one member — the SAME numbers the panel and the command show (no hidden standing). */
+    public ContributionMath.Sources sourcesOf(NpcFactionStore.MemberEntry me) {
+        int tenure = (int) Math.max(0, town.dayIndex - me.joinedDay);
+        return new ContributionMath.Sources(tenure, me.taxesPaid, me.contractsCompleted,
+                me.materialsSupplied, me.caravanRuns, me.defenseActions);
+    }
+
+    public double contributionOf(NpcFactionStore.MemberEntry me) {
+        return ContributionMath.score(sourcesOf(me), membershipWeights());
+    }
+
+    /**
+     * Daily membership pass for one NPC faction: sync the membership
+     * book from Factions' member map, accrue the readable sources,
+     * execute promotions (points AND minimum tenure), demotions only
+     * on the §25.2 warrants, graduation and regency transitions.
+     * Readable sources: tenure (join day), taxes/contributions
+     * (Factions MemberData.lifetimeContribution deltas). Contracts /
+     * materials / caravans / defense have no per-player record in any
+     * sibling plugin — those counters stay at their recorded values
+     * (fed by the admin record command) and are NAMED REMAINDERS in
+     * SPEC §28.17; nothing is faked.
+     */
+    private void membershipDaily(NpcFactionStore.FactionEntry entry, FactionsHook.FactionInfo f) {
+        Map<UUID, String> live = factions.playerMembers(f.id());
+        // Sync: new joiners enter the book at their Factions rank; departed players drop out (record kept if expelled).
+        for (var e : live.entrySet()) {
+            var me = phase9.memberIfPresent(entry.factionId, e.getKey().toString());
+            if (me == null) {
+                me = phase9.member(entry.factionId, e.getKey().toString());
+                me.joinedDay = town.dayIndex;
+                long joined = factions.joinedAt(f.id(), e.getKey());
+                if (joined > 0) me.joinedDay = Math.max(0, town.dayIndex - (System.currentTimeMillis() - joined) / 86_400_000L);
+                me.rank = e.getValue();
+                me.lastContributionReading = factions.lifetimeContribution(f.id(), e.getKey());
+                me.taxesPaid = 0;
+                var p = Bukkit.getOfflinePlayer(e.getKey());
+                me.playerName = p.getName() == null ? e.getKey().toString().substring(0, 8) : p.getName();
+                NpcFactionStore.logFaction(entry, town.dayIndex, me.playerName + " joined " + f.name() + " as " + me.rank + " — the contribution ladder starts (tenure 2/day, full math in /npc standing).");
+            }
+            if (Bukkit.getPlayer(e.getKey()) != null) me.lastActiveDay = town.dayIndex;
+            // Taxes/contributions: accrue only POSITIVE deltas of the Factions record.
+            double reading = factions.lifetimeContribution(f.id(), e.getKey());
+            if (reading > me.lastContributionReading) me.taxesPaid += reading - me.lastContributionReading;
+            me.lastContributionReading = reading;
+            // Insider Dread accrues at the kill site (onDeath -> membership book), not here.
+        }
+        // Departed: remove book entries for players no longer in the faction (unless expelled — the record is kept).
+        phase9.members.values().removeIf(me -> me.factionId.equals(entry.factionId)
+                && !live.containsKey(UUID.fromString(me.player)) && !me.expelled);
+        // Promotions / demotions / graduation.
+        for (var me : phase9.membersOf(entry.factionId)) {
+            UUID pu;
+            try { pu = UUID.fromString(me.player); } catch (IllegalArgumentException ex) { continue; }
+            if (!live.containsKey(pu)) continue;
+            double score = contributionOf(me);
+            int tenure = (int) Math.max(0, town.dayIndex - me.joinedDay);
+            // Demotion ONLY for atrocity/outlaw or config inactivity (§25.2) — never arbitrary.
+            int inactive = (int) Math.max(0, town.dayIndex - me.lastActiveDay);
+            boolean warrant = ContributionMath.demotionWarranted(isOutlaw(pu),
+                    inactive, plugin.getConfig().getInt("membership.demotion-inactivity-days", 30));
+            if (warrant && !"RECRUIT".equals(me.rank) && !"LEADER".equals(me.rank)) {
+                String lower = "OFFICER".equals(me.rank) ? "MEMBER" : "RECRUIT";
+                me.rank = lower;
+                factions.setMemberRank(f.id(), pu, lower);
+                postEvent("demotion", me.playerName + " was demoted to " + lower + " in " + f.name()
+                        + " (" + (isOutlaw(pu) ? "outlaw status" : "inactivity " + inactive + "d") + " — the only warrants the law allows).");
+                NpcFactionStore.logFaction(entry, town.dayIndex, "Demotion (warranted): " + me.playerName + " -> " + lower);
+                continue;
+            }
+            // Insider-Dread expulsion vote (§25.6): the settlement can throw out a tyrant member — by BALLOT.
+            if (ContributionMath.expulsionVoteTriggered(me.insiderDread,
+                    plugin.getConfig().getInt("membership.expulsion-insider-dread", 3))
+                    && phase9.openBallots(entry.factionId).stream().noneMatch(b -> "EXPULSION".equals(b.kind) && b.subject.equals(me.player))) {
+                openBallot(entry, f, "EXPULSION", "Expel " + me.playerName + " from " + f.name() + " for insider Dread (atrocities against its own citizens)?",
+                        List.of("EXPEL", "KEEP"), me.player, citizenBlocs(entry, citizensOf(f.id()).size(), 0.55));
+            }
+            // Promotion: next rank needs points AND tenure; executed by the Director at the reset, announced.
+            String next = ContributionMath.nextRank(me.rank);
+            if (!next.equals(me.rank) && ContributionMath.promotionEligible(score, tenure, rankThreshold(next), rankMinTenure(next))) {
+                me.rank = next;
+                factions.setMemberRank(f.id(), pu, next);
+                postEvent("promotion", me.playerName + " was promoted to " + next + " in " + f.name()
+                        + " — contribution " + (long) score + ", tenure " + tenure + "d (the full math is public in /npc standing).");
+                NpcFactionStore.logFaction(entry, town.dayIndex, "Promotion: " + me.playerName + " -> " + next + " (score " + (long) score + ", tenure " + tenure + "d).");
+                if ("LEADER".equals(next)) graduate(entry, f, me);
+            }
+        }
+        // Regency / return (§25.5) for a graduated faction.
+        if (entry.control == ContributionMath.Control.PLAYER_LEADER || entry.control == ContributionMath.Control.REGENCY) {
+            UUID leader;
+            try { leader = UUID.fromString(entry.leaderPlayer); } catch (IllegalArgumentException ex) { leader = null; }
+            if (leader != null) {
+                if (Bukkit.getPlayer(leader) != null) entry.leaderLastActiveDay = town.dayIndex;
+                int inactiveDays = (int) Math.max(0, town.dayIndex - entry.leaderLastActiveDay);
+                var want = ContributionMath.controlFor(true, entry.abdicated, inactiveDays,
+                        plugin.getConfig().getInt("membership.regency-days", 14));
+                if (want == ContributionMath.Control.REGENCY && entry.control != ContributionMath.Control.REGENCY) {
+                    entry.control = ContributionMath.Control.REGENCY;
+                    postEvent("regency", f.name() + " enters REGENCY — its graduated leader has been inactive " + inactiveDays
+                            + " days. The Director rules as Regent: claims frozen at " + f.claimCount() + ", no wars, until the leader returns or abdicates.");
+                    NpcFactionStore.logFaction(entry, town.dayIndex, "REGENCY began (leader inactive " + inactiveDays + "d).");
+                } else if (want == ContributionMath.Control.PLAYER_LEADER && entry.control == ContributionMath.Control.REGENCY) {
+                    entry.control = ContributionMath.Control.PLAYER_LEADER;
+                    postEvent("regency", f.name() + "'s leader has returned — REGENCY ends, player leadership restored automatically.");
+                    NpcFactionStore.logFaction(entry, town.dayIndex, "Leader returned; regency ended.");
+                }
+            }
+        }
+    }
+
+    /** §25.4 GRADUATION: control -> PLAYER_LEADER, Director demotes to ADVISOR, founder retires with a memorial. */
+    private void graduate(NpcFactionStore.FactionEntry entry, FactionsHook.FactionInfo f, NpcFactionStore.MemberEntry me) {
+        entry.control = ContributionMath.Control.PLAYER_LEADER;
+        entry.graduatedDay = town.dayIndex;
+        entry.leaderPlayer = me.player;
+        entry.leaderLastActiveDay = town.dayIndex;
+        entry.abdicated = false;
+        // The Director demotes itself to ADVISOR for this faction (mandate surface the leader controls).
+        var dir = phase9.directorFor(entry.factionId);
+        dir.mandate = FactionDirectorMath.Mandate.ADVISOR;
+        dir.populationTarget = citizensOf(f.id()).size();
+        // NPC founder retires to veteran citizen; the memorial record names them founder.
+        NpcRecord founder = entry.founderNpcId.isBlank() ? null : records.get(UUID.fromString(entry.founderNpcId));
+        String founderName = founder != null ? founder.name() : (entry.leaderName.isBlank() ? "the founder" : entry.leaderName);
+        if (founder != null && founder.state() != NpcState.DEAD && founder.state() != NpcState.QUIT) {
+            founder.setRole(NpcRole.RESIDENT); // a veteran citizen now, no longer the executive
+        }
+        entry.founderMemorial = founderName + ", founder of " + f.name() + ", retired to veteran citizen on day "
+                + town.dayIndex + " when " + me.playerName + " graduated to Leader. The town remembers its founder.";
+        Map<String, Object> mem = new LinkedHashMap<>();
+        mem.put("npc", entry.founderNpcId); mem.put("name", founderName); mem.put("faction", entry.factionId);
+        mem.put("note", entry.founderMemorial); mem.put("day", town.dayIndex); mem.put("kind", "FOUNDER_RETIREMENT");
+        town.memorials.add(mem);
+        postEvent("graduation", f.name() + " GRADUATES: " + me.playerName + " reached Leader by contribution and now rules it. "
+                + "The handicap lifts day by day, the Director serves as ADVISOR, and founder " + founderName + " retires with honors.");
+        NpcFactionStore.logFaction(entry, town.dayIndex, "GRADUATION: " + me.playerName + " is Leader; Director -> ADVISOR; founder retired (" + founderName + ").");
+    }
+
+    /** Formal abdication (§25.5): PLAYER_LEADER/REGENCY -> DIRECTOR; NPC caps re-apply to NEW claims only. */
+    public String abdicate(Player p) {
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) return "You are in no faction.";
+        var entry = phase9.npcFaction(f.id().toString());
+        if (entry == null) return "Your faction is not an NPC faction (nothing to abdicate from).";
+        if (!entry.leaderPlayer.equals(p.getUniqueId().toString())) return "Only the graduated player-leader can abdicate.";
+        entry.abdicated = true;
+        entry.control = ContributionMath.Control.DIRECTOR;
+        entry.leaderPlayer = "";
+        entry.graduatedDay = -1;
+        var me = phase9.memberIfPresent(entry.factionId, p.getUniqueId().toString());
+        if (me != null) { me.rank = "OFFICER"; factions.setMemberRank(f.id(), p.getUniqueId(), "OFFICER"); }
+        postEvent("abdication", p.getName() + " formally abdicated leadership of " + f.name()
+                + " — the Director resumes full control. Existing land is never stripped; NPC caps bind only NEW claims.");
+        NpcFactionStore.logFaction(entry, town.dayIndex, "Abdication by " + p.getName() + " -> DIRECTOR control.");
+        save();
+        return null;
+    }
+
+    /** Standing lines for a player in an NPC faction — the full contribution math, nothing hidden. */
+    public List<String> standingLines(Player p) {
+        List<String> out = new ArrayList<>();
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) { out.add("You are in no faction."); return out; }
+        var entry = phase9.npcFaction(f.id().toString());
+        if (entry == null) { out.add(f.name() + " is a player faction — §25 membership applies to NPC factions."); return out; }
+        var me = phase9.member(f.id().toString(), p.getUniqueId().toString());
+        var w = membershipWeights();
+        var s = sourcesOf(me);
+        out.add("Standing in " + f.name() + " — rank " + me.rank + " · control " + entry.control
+                + (entry.control == ContributionMath.Control.REGENCY ? " (claims frozen, no wars)" : ""));
+        out.add("Tenure: " + s.tenureDays() + "d × " + w.tenurePerDay() + " = " + (long) (s.tenureDays() * w.tenurePerDay()));
+        out.add("Taxes/contributions paid: " + (long) s.taxesPaid() + " × " + w.taxPerUnit() + " = " + Math.round(s.taxesPaid() * w.taxPerUnit() * 100.0) / 100.0);
+        out.add("Contracts completed for the faction: " + s.contractsCompleted() + " × " + (long) w.perContract() + " = " + (long) (s.contractsCompleted() * w.perContract()) + " (no per-player contract record exists in Companies — admin-recorded, see SPEC §28.17)");
+        out.add("Materials supplied: " + s.materialsSupplied() + " × " + w.perMaterialUnit() + " = " + Math.round(s.materialsSupplied() * w.perMaterialUnit() * 100.0) / 100.0 + " (supplier-credit record — admin-recorded, see SPEC §28.17)");
+        out.add("Caravan/route runs: " + s.caravanRuns() + " × " + (long) w.perCaravanRun() + " = " + (long) (s.caravanRuns() * w.perCaravanRun()) + " (caravan logs are faction-level — admin-recorded, see SPEC §28.17)");
+        out.add("Defense actions: " + s.defenseActions() + " × " + (long) w.perDefenseAction() + " = " + (long) (s.defenseActions() * w.perDefenseAction()) + " (muster answers are not exposed per-player — admin-recorded, see SPEC §28.17)");
+        out.add("TOTAL contribution: " + contributionOf(me));
+        String next = ContributionMath.nextRank(me.rank);
+        if (!next.equals(me.rank)) {
+            out.add("Next rank " + next + ": needs " + (long) rankThreshold(next) + " points AND " + rankMinTenure(next)
+                    + "d tenure (you have " + s.tenureDays() + "d — points alone cannot rush it).");
+        } else out.add("You hold the top rank. At LEADER the faction graduates (§25.4).");
+        out.add("Insider Dread: " + me.insiderDread + " (at " + plugin.getConfig().getInt("membership.expulsion-insider-dread", 3) + " the citizens may call an expulsion ballot).");
+        if (entry.control == ContributionMath.Control.PLAYER_LEADER && entry.leaderPlayer.equals(p.getUniqueId().toString()))
+            out.add("You are the graduated leader: the Director serves as ADVISOR under your mandate (see /npc director); /npc politics abdicate hands the faction back.");
+        return out;
+    }
+
+    /** Officer power (§25.3): approve/deny citizen + transit requests. Returns an error or null. */
+    public String officerDecideRequest(Player p, String requestId, boolean approve) {
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) return "You are in no faction.";
+        if (!phase9.isNpcFaction(f.id().toString())) return "Officer request powers here serve NPC factions.";
+        String rank = factions.rankOf(f.id(), p.getUniqueId());
+        var entry0 = phase9.npcFaction(f.id().toString());
+        boolean graduatedLeader = entry0 != null && entry0.leaderPlayer.equals(p.getUniqueId().toString());
+        if (!graduatedLeader && PoliticsMath.rankLevel(rank == null ? "" : rank) < 2) return "Officers and above decide requests (§25.3).";
+        for (Map<String, Object> q : town.citizenRequests) {
+            if (!requestId.equals(String.valueOf(q.get("id")))) continue;
+            String ownerKey = String.valueOf(q.get("ownerKey"));
+            if (!ownerKey.equals(factionKey(f.id()))) return "That request belongs to another owner.";
+            if (!approve) {
+                NpcRecord r = records.get(UUID.fromString(String.valueOf(q.get("npc"))));
+                if (r != null) r.setPurseBalance(r.purseBalance() + ((Number) q.getOrDefault("reward", 0.0)).doubleValue());
+                town.citizenRequests.remove(q);
+                save();
+                return null;
+            }
+            return "Citizen requests are fulfilled by DELIVERY, not approval (see /npc requests) — an officer's lever here is DENY, which refunds the citizen's escrow and closes the want.";
+        }
+        for (Map<String, Object> q : town.infRequests) {
+            if (!requestId.equals(String.valueOf(q.get("id")))) continue;
+            if (!f.id().toString().equals(String.valueOf(q.get("target")))) return "That request targets another faction.";
+            if (!"PENDING".equals(q.get("state"))) return "That request is already " + q.get("state") + ".";
+            q.put("state", approve ? "APPROVED" : "DENIED");
+            if (!approve) factions.treasuryDeposit(UUID.fromString(String.valueOf(q.get("requester"))),
+                    ((Number) q.getOrDefault("offer", 0.0)).doubleValue());
+            save();
+            return null;
+        }
+        return "No pending request with that id for your faction.";
+    }
+
+    /** Officer power (§25.3): PROPOSE a war or alliance — a proposal feeds §25.9 diplomacy; officers cannot declare. */
+    public String officerPropose(Player p, String kind, String detail) {
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) return "You are in no faction.";
+        var entry = phase9.npcFaction(f.id().toString());
+        if (entry == null) return "Proposals here serve NPC factions.";
+        String rank = factions.rankOf(f.id(), p.getUniqueId());
+        if (PoliticsMath.rankLevel(rank == null ? "" : rank) < 2 && !entry.leaderPlayer.equals(p.getUniqueId().toString()))
+            return "Officers and above propose wars/alliances (§25.3) — proposing is all anyone but the executive can do.";
+        String k = kind.toUpperCase();
+        if (!k.equals("WAR") && !k.equals("ALLIANCE")) return "Proposals are WAR or ALLIANCE.";
+        if (entry.control == ContributionMath.Control.REGENCY && k.equals("WAR")) return "REGENCY: no wars — the proposal is refused by law (§25.5).";
+        entry.proposals.add(town.dayIndex + "|" + p.getUniqueId() + "|" + k + "|" + detail.replace("|", "/"));
+        while (entry.proposals.size() > 50) entry.proposals.remove(0);
+        NpcFactionStore.logFaction(entry, town.dayIndex, "Officer proposal by " + p.getName() + ": " + k + " — " + detail + " (feeds Director diplomacy; officers cannot declare).");
+        postEvent("proposal", p.getName() + " proposed " + k.toLowerCase() + " for " + f.name() + ": " + detail + " — the Director weighs it in the daily diplomacy pass.");
+        save();
+        return null;
+    }
+
+    // ------------------------------------------------------------ §25.10 suffrage: ballots
+
+    /** Citizen population-share blocs for a question: satisfaction-driven shares over the citizen headcount. */
+    private Map<String, Integer> citizenBlocs(NpcFactionStore.FactionEntry entry, int citizens, double leanForFirst) {
+        Map<String, Integer> blocs = new LinkedHashMap<>();
+        // Satisfaction from readable records: unpaid share + Dread push citizens against the incumbent side.
+        List<NpcRecord> cs = citizensOf(UUID.fromString(entry.factionId));
+        double unpaid = cs.isEmpty() ? 0 : cs.stream().filter(r -> r.unpaidDays() > 0).count() / (double) cs.size();
+        double satisfaction = Math.max(0, Math.min(1, 0.65 - unpaid * 0.5 - dreadStacks(factionKey(UUID.fromString(entry.factionId))) * 0.05));
+        double share = PoliticsMath.blocDrift(leanForFirst, satisfaction - 0.5, 0, 0.2);
+        int forFirst = (int) Math.round(citizens * Math.max(0.05, Math.min(0.95, share)));
+        blocs.put("__FIRST__", forFirst);
+        blocs.put("__REST__", Math.max(0, citizens - forFirst));
+        return blocs;
+    }
+
+    /** Map the generic __FIRST__/__REST__ blocs onto a ballot's real options (first option vs the rest, split evenly). */
+    private Map<String, Integer> blocsForOptions(List<String> options, int citizens, double leanForFirst, NpcFactionStore.FactionEntry entry) {
+        var raw = citizenBlocs(entry, citizens, leanForFirst);
+        Map<String, Integer> out = new LinkedHashMap<>();
+        if (options.isEmpty()) return out;
+        out.put(options.get(0), raw.getOrDefault("__FIRST__", 0));
+        int rest = raw.getOrDefault("__REST__", 0);
+        for (int i = 1; i < options.size(); i++) {
+            int v = i == options.size() - 1 ? rest : rest / Math.max(1, options.size() - 1);
+            out.put(options.get(i), v);
+            rest -= v;
+        }
+        return out;
+    }
+
+    /**
+     * Open a ballot. The Director ADMINISTERS: it sets the citizen
+     * blocs from population shares, stamps the window (config hours,
+     * always spanning at least one daily reset), and publishes. It
+     * NEVER casts, alters or pre-fills a player ballot — playerBallots
+     * starts EMPTY and only castBallot() writes it.
+     */
+    public NpcFactionStore.BallotEntry openBallot(NpcFactionStore.FactionEntry entry, FactionsHook.FactionInfo f,
+                                                  String kind, String question, List<String> options, String subject,
+                                                  Map<String, Integer> blocs) {
+        var b = new NpcFactionStore.BallotEntry();
+        b.id = UUID.randomUUID().toString().substring(0, 8);
+        b.factionId = entry.factionId;
+        b.kind = kind;
+        b.question = question;
+        b.options = new ArrayList<>(options);
+        b.openedDay = town.dayIndex;
+        long hours = plugin.getConfig().getLong("politics.player-vote-window-hours", 36);
+        // Window = config hours AND must span a daily reset: never closes before tomorrow's cycle + 1h.
+        long byHours = System.currentTimeMillis() + hours * 3_600_000L;
+        long nextReset = System.currentTimeMillis() + 25 * 3_600_000L;
+        b.closesAtMillis = Math.max(byHours, nextReset);
+        b.subject = subject == null ? "" : subject;
+        if (blocs != null) b.citizenBlocs.putAll(blocs);
+        phase9.ballots.add(b);
+        while (phase9.ballots.size() > 60) phase9.ballots.remove(0);
+        postEvent("vote", f.name() + " is voting: " + question + " — ballots open in /npc vote (members only, one each, changeable until close). Abstention is the default.");
+        NpcFactionStore.logFaction(entry, town.dayIndex, "Ballot opened [" + kind + "]: " + question);
+        return b;
+    }
+
+    /** Cast (or change) the caller's ballot. One per player; the expulsion subject never votes on their own case. */
+    public String castBallot(Player p, String ballotId, String option) {
+        NpcFactionStore.BallotEntry b = null;
+        for (var x : phase9.ballots) if (x.id.equals(ballotId)) b = x;
+        if (b == null) return "No ballot with that id.";
+        if (!b.open) return "That ballot is closed: " + b.resultLine;
+        var f = factions.byId(UUID.fromString(b.factionId));
+        if (f == null) return "That faction is gone.";
+        if (!b.factionId.equals(factions.factionOf(p.getUniqueId()) == null ? "" : factions.factionOf(p.getUniqueId()).id().toString()))
+            return "Only members of " + f.name() + " vote in its ballots.";
+        if (b.subject.equals(p.getUniqueId().toString())) return "The subject of an expulsion ballot does not vote on it (§25.10).";
+        String rank = factions.rankOf(f.id(), p.getUniqueId());
+        boolean ofFaith = false;
+        if (faith.available()) {
+            String sf = faith.stateFaithOf(f.id());
+            // A player's faith is not exposed per-player by FaithHook; membership of the state faith is
+            // read from the citizen-side record only for NPCs. Players: treat as of-faith only when a
+            // state faith exists AND the hook cannot disprove it is NOT possible — instead, honest gate:
+            // FaithHook exposes no per-player faith read, so the Theocracy gate uses the fallback below.
+            ofFaith = false;
+        }
+        boolean faithPresent = faith.available() && !faith.stateFaithOf(f.id()).isBlank();
+        String milRank = factions.militaryRank(f.id(), p.getUniqueId());
+        var franchise = PoliticsMath.franchiseFor(f.governmentId(), rank == null ? "" : rank, ofFaith, faithPresent, milRank);
+        if (!PoliticsMath.canVote(franchise)) {
+            return "Your government's franchise gives you no ballot here (" + f.governmentId() + ", rank " + rank
+                    + (f.governmentId().equalsIgnoreCase("theocracy") && faithPresent ? ", state-faith gate — per-player faith is not readable from ArgutusFaith, see SPEC §28.17" : "") + ").";
+        }
+        String chosen = null;
+        for (String o : b.options) if (o.equalsIgnoreCase(option)) chosen = o;
+        if (chosen == null) return "Options: " + String.join(" | ", b.options);
+        b.playerBallots.put(p.getUniqueId().toString(), chosen); // the ONLY writer of playerBallots
+        save();
+        return null;
+    }
+
+    /** Close every ballot whose window has ended and apply its result. Turnout is published SPLIT (citizens vs players). */
+    private void ballotsDaily() {
+        long now = System.currentTimeMillis();
+        for (var b : new ArrayList<>(phase9.ballots)) {
+            if (!b.open || now < b.closesAtMillis) continue;
+            b.open = false;
+            var f = factions.byId(UUID.fromString(b.factionId));
+            var entry = phase9.npcFaction(b.factionId);
+            if (f == null || entry == null) { b.resultLine = "Faction gone — ballot void."; continue; }
+            Map<String, Integer> playerTotals = new LinkedHashMap<>();
+            for (String o : b.playerBallots.values()) playerTotals.merge(o, 1, Integer::sum);
+            int eligible = factions.playerMembers(f.id()).size();
+            int abstentions = Math.max(0, eligible - b.playerBallots.size());
+            var tally = PoliticsMath.tally(b.citizenBlocs, playerTotals, abstentions);
+            String playerSplit = playerTotals.isEmpty() ? "no player ballots cast (abstention is the default)"
+                    : playerTotals.entrySet().stream().map(e -> e.getValue() + " for " + e.getKey()).reduce((a, c) -> a + ", " + c).orElse("");
+            b.resultLine = "Result: " + (tally.winner() == null ? "no votes" : tally.winner())
+                    + " — citizens: " + tally.citizenTotals() + " (" + tally.citizenVotes() + " votes)"
+                    + "; player members voted " + playerSplit
+                    + "; abstentions " + tally.abstentions()
+                    + (tally.citizensPrevailed() ? "; the citizen blocs outvoted the player members and the result stands — NO PLAYER PRIVILEGE (§25.10)" : "");
+            postEvent("vote", f.name() + " ballot closed — " + b.question + " " + b.resultLine);
+            NpcFactionStore.logFaction(entry, town.dayIndex, "Ballot closed [" + b.kind + "]: " + b.resultLine);
+            applyBallotResult(entry, f, b, tally.winner());
+        }
+    }
+
+    private void applyBallotResult(NpcFactionStore.FactionEntry entry, FactionsHook.FactionInfo f,
+                                   NpcFactionStore.BallotEntry b, String winner) {
+        if (winner == null) return;
+        switch (b.kind) {
+            case "EXPULSION" -> {
+                if (winner.equals("EXPEL")) {
+                    UUID subject;
+                    try { subject = UUID.fromString(b.subject); } catch (IllegalArgumentException e) { return; }
+                    var me = phase9.memberIfPresent(entry.factionId, b.subject);
+                    String name = me == null ? b.subject.substring(0, 8) : me.playerName;
+                    factions.removeMember(f.id(), subject);
+                    if (me != null) { me.expelled = true; me.rank = "RECRUIT"; me.insiderDread = 0; }
+                    postEvent("expulsion", name + " was EXPELLED from " + f.name() + " by ballot — membership and rank lost, contribution record kept; rejoining starts at Recruit. Due process was the ballot itself.");
+                }
+            }
+            case "ELECTION" -> {
+                changeLeader(entry, f, "the " + PoliticsMath.successionMechanism(f.governmentId()) + " chose a new leader");
+                // The ballot's winning option IS the winning persona — the citizens' choice, not a dice roll.
+                try { entry.persona = PoliticsMath.Persona.valueOf(winner).name(); } catch (IllegalArgumentException ignored) {}
+            }
+            case "ALLIANCE" -> {
+                // winner format: "APPROVE <factionId>" / "REJECT <factionId>"
+                String[] parts = winner.split(" ", 2);
+                if (parts.length == 2 && parts[0].equals("APPROVE")) {
+                    var other = factions.byId(UUID.fromString(parts[1]));
+                    if (other != null) formAlliance(entry, f, other, false, PoliticsMath.diplomacyScore(0, 0, 0, true));
+                }
+            }
+            case "RECOGNITION" -> entry.recognition.put(civilWarPairKey(entry.civilWarWith, entry.factionId), winner);
+            case "MEDIATION" -> {
+                if (winner.equals("MEDIATE")) {
+                    var other = entry.civilWarWith.isBlank() ? null : phase9.npcFaction(entry.civilWarWith);
+                    if (other != null) { entry.warExhaustion = Math.min(1, entry.warExhaustion + 0.15); other.warExhaustion = Math.min(1, other.warExhaustion + 0.15); }
+                    postEvent("mediation", f.name() + " voted to MEDIATE its civil war — exhaustion rises on both sides, peace comes closer.");
+                }
+            }
+            case "REFERENDUM" -> {
+                // winner is an ideology/government id: the movement carried the vote — flip (NPC factions only reach here).
+                if (!winner.equalsIgnoreCase(f.governmentId()) && phase9.isNpcFaction(f.id().toString())) {
+                    factions.setGovernment(f.id(), winner.toLowerCase());
+                    entry.governmentId = winner.toLowerCase();
+                    changeLeader(entry, f, "the referendum installed a " + winner + " government");
+                    postEvent("ideology", f.name() + " CHANGED GOVERNMENT by referendum -> " + winner + " — the movement won at the ballot box, not the barricade.");
+                }
+            }
+            default -> { }
+        }
+    }
+
+    private static String civilWarPairKey(String a, String b) {
+        return a.compareTo(b) <= 0 ? a + "|" + b : b + "|" + a;
+    }
+
+    /** Ballot lines for a player (hub page + /npc vote parity): open ballots, their own cast, closed results. */
+    public List<String> ballotLines(Player p) {
+        List<String> out = new ArrayList<>();
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) { out.add("You are in no faction — no ballots."); return out; }
+        if (!phase9.isNpcFaction(f.id().toString())) { out.add("§25.10 ballots belong to NPC factions; " + f.name() + " votes under its own government's Factions rules."); return out; }
+        var open = phase9.openBallots(f.id().toString());
+        if (open.isEmpty()) out.add("No ballot is open in " + f.name() + " right now. (Fascist/Monarchy/Warband hold no ballots at all.)");
+        for (var b : open) {
+            out.add("[" + b.id + "] " + b.kind + ": " + b.question);
+            out.add("  Options: " + String.join(" | ", b.options) + " · closes " + new java.util.Date(b.closesAtMillis)
+                    + " · your ballot: " + b.playerBallots.getOrDefault(p.getUniqueId().toString(), "(abstaining — the default)"));
+            out.add("  Cast/change: /npc vote cast " + b.id + " <option>");
+        }
+        for (var b : phase9.ballots) {
+            if (!b.open && b.factionId.equals(f.id().toString()) && !b.resultLine.isBlank())
+                out.add("Closed [" + b.kind + "] " + b.question + " — " + b.resultLine);
+        }
+        return out;
+    }
+
+    /** Login notice: once per open ballot per member (§25.10 — one notice, no nagging). */
+    @EventHandler
+    public void onJoinBallotNotice(org.bukkit.event.player.PlayerJoinEvent e) {
+        Player p = e.getPlayer();
+        if (!factions.available()) return;
+        var f = factions.factionOf(p.getUniqueId());
+        if (f == null || !phase9.isNpcFaction(f.id().toString())) return;
+        var entry = phase9.npcFaction(f.id().toString());
+        if (entry != null && entry.leaderPlayer.equals(p.getUniqueId().toString())) entry.leaderLastActiveDay = town.dayIndex;
+        for (var b : phase9.openBallots(f.id().toString())) {
+            if (b.noticed.contains(p.getUniqueId().toString())) continue;
+            if (b.subject.equals(p.getUniqueId().toString())) continue;
+            b.noticed.add(p.getUniqueId().toString());
+            p.sendMessage("§eYour faction is voting: " + b.question + " — ballot open in /npc vote (one ballot, changeable until close; abstention is the default).");
+        }
+        save();
+    }
+
+    // ------------------------------------------------------------ §25.9 NPC-faction politics (daily)
+
+    /** One politics pass over every Director-run NPC faction + ballots + ideology. Called from directorDaily. */
+    public void politicsDaily() {
+        if (!factions.available()) return;
+        ballotsDaily();
+        for (var entry : new ArrayList<>(phase9.npcFactions.values())) {
+            UUID fid;
+            try { fid = UUID.fromString(entry.factionId); } catch (IllegalArgumentException e) { continue; }
+            var f = factions.byId(fid);
+            if (f == null) continue;
+            entry.governmentId = f.governmentId() == null ? entry.governmentId : f.governmentId();
+            if (entry.leaderNpcId.isBlank() && !entry.founderNpcId.isBlank()) {
+                entry.leaderNpcId = entry.founderNpcId;
+                var fr = records.get(UUID.fromString(entry.founderNpcId));
+                if (fr != null) entry.leaderName = fr.name();
+            }
+            if (entry.persona.isBlank()) entry.persona = PoliticsMath.personaForRoll(random.nextInt(6)).name();
+            if (entry.lastLeadershipDay < 0) entry.lastLeadershipDay = entry.foundedDay;
+            if (entry.sympathy.isEmpty()) entry.sympathy.put(entry.governmentId.toLowerCase(), 100.0);
+            membershipDaily(entry, f);
+            // A graduated faction is a PLAYER faction: §25.9 internal politics and §26 flips no longer run on it.
+            if (entry.control == ContributionMath.Control.PLAYER_LEADER || entry.control == ContributionMath.Control.REGENCY) {
+                ideologyDaily(entry, f, true);
+                continue;
+            }
+            leadershipDaily(entry, f);
+            coupDaily(entry, f);
+            civilWarDaily(entry, f);
+            diplomacyDaily(entry, f);
+            ideologyDaily(entry, f, false);
+        }
+        // Ideology for player factions too (citizen sympathy only — they can NEVER flip, §26 hard rule).
+        for (var f : factions.allFactions()) {
+            if (phase9.isNpcFaction(f.id().toString())) continue;
+            var dir = phase9.directorIfPresent(f.id().toString());
+            // Player-faction sympathy lives on a lightweight synthetic entry in the directors' briefing store:
+            // tracked in the NPC faction store only for NPC factions; player factions use their DirectorEntry briefing.
+            // (Sympathy state for player factions is kept in phase9 via a shadow FactionEntry below.)
+            var shadow = phase9.npcFactions.get("shadow:" + f.id());
+            if (shadow == null) continue; // created on first campaign/defense action against that faction
+            ideologyDaily(shadow, f, true);
+        }
+    }
+
+    /** Leadership change per government (§25.9): scheduled mechanisms + death/disgrace events. Persona changes with the leader. */
+    private void leadershipDaily(NpcFactionStore.FactionEntry entry, FactionsHook.FactionInfo f) {
+        String gov = f.governmentId() == null ? "" : f.governmentId().toLowerCase();
+        // Leader death (monarchy heir / theocracy conclave / any government): succession fires.
+        NpcRecord leader = entry.leaderNpcId.isBlank() ? null : records.get(UUID.fromString(entry.leaderNpcId));
+        boolean leaderDead = leader != null && leader.state() == NpcState.DEAD;
+        boolean disgraced = "theocracy".equals(gov) && dreadStacks(factionKey(f.id()))
+                >= DreadMath.effectiveThreshold(plugin.getConfig().getInt("dread.threshold", 3), gov);
+        int interval = PoliticsMath.scheduledIntervalDays(gov,
+                plugin.getConfig().getInt("politics.republic-election-days", 14),
+                plugin.getConfig().getInt("politics.collective-assembly-days", 14),
+                plugin.getConfig().getInt("politics.junta-council-days", 7));
+        boolean scheduled = interval > 0 && town.dayIndex - entry.lastLeadershipDay >= interval;
+        boolean feudalMoot = "feudal".equals(gov) && dreadStacks(factionKey(f.id())) >= 4 && random.nextDouble() < 0.25;
+        boolean technocracyReview = "technocracy".equals(gov) && random.nextDouble() < 0.10;
+        if (leaderDead || disgraced || scheduled || feudalMoot || technocracyReview) {
+            String why = leaderDead ? "leader death" : disgraced ? "the leader's disgrace (atrocity/Dread)"
+                    : feudalMoot ? "a lord moot at low loyalty" : technocracyReview ? "council review — the leader was outscored"
+                    : "the scheduled " + PoliticsMath.successionMechanism(gov);
+            // Where the government holds a real vote, the succession runs as a BALLOT with player franchise (§25.10).
+            String mech = PoliticsMath.successionMechanism(gov);
+            if ((mech.equals("election") || mech.equals("assembly") || mech.equals("officer-council") || mech.equals("lord-moot") || mech.equals("conclave"))
+                    && PoliticsMath.franchiseFor(gov, "MEMBER", true) != PoliticsMath.Franchise.NONE) {
+                if (phase9.openBallots(entry.factionId).stream().noneMatch(b -> "ELECTION".equals(b.kind))) {
+                    var citizens = citizensOf(f.id());
+                    // Candidates: the incumbent persona vs a challenger persona.
+                    String challenger = PoliticsMath.personaForRoll(random.nextInt(6)).name();
+                    if (challenger.equals(entry.persona)) challenger = PoliticsMath.personaForRoll(random.nextInt(6)).name();
+                    List<String> opts = List.of(entry.persona.isBlank() ? "INCUMBENT" : entry.persona, challenger);
+                    openBallot(entry, f, "ELECTION",
+                            "Leadership of " + f.name() + " (" + why + "): keep " + entry.leaderName + " (" + opts.get(0) + ") or elect a " + challenger + " council?",
+                            opts, "", blocsForOptions(opts, citizens.size(), leaderDead || disgraced ? 0.3 : 0.55, entry));
+                    entry.lastLeadershipDay = town.dayIndex; // the vote itself is the scheduled event; the change applies at close
+                    return;
+                }
+                return;
+            }
+            changeLeader(entry, f, why);
+        }
+        // Warband challenge: after a lost war or high Dread, the strongest guard may challenge the chief.
+        if ("warband".equals(gov)) {
+            boolean lostWar = entry.civilWarWith != null && !entry.civilWarWith.isBlank();
+            int dread = dreadStacks(factionKey(f.id()));
+            if ((lostWar || dread >= 3) && random.nextDouble() < plugin.getConfig().getDouble("politics.warband-challenge-chance", 0.15)) {
+                var guards = citizensOf(f.id()).stream().filter(r -> r.role() == NpcRole.GUARD && r.state() == NpcState.ACTIVE).toList();
+                if (!guards.isEmpty()) {
+                    var challenger = guards.get(random.nextInt(guards.size()));
+                    double cPow = challenger.level() + random.nextDouble() * 5;
+                    double chiefPow = (leader == null ? 5 : leader.level()) + random.nextDouble() * 5;
+                    if (PoliticsMath.challengeSucceeds(cPow, chiefPow, random.nextDouble())) {
+                        if (leader != null && random.nextBoolean()) dieNaturally(leader, "fell in a leadership challenge");
+                        else if (leader != null) { tryMigrate(leader, "exiled after losing a challenge"); }
+                        entry.leaderNpcId = challenger.id().toString();
+                        entry.leaderName = challenger.name();
+                        entry.persona = PoliticsMath.Persona.MILITANT.name();
+                        entry.lastLeadershipDay = town.dayIndex;
+                        postEvent("challenge", challenger.name() + " challenged and DEFEATED the chief of " + f.name() + " — a MILITANT takes the warband.");
+                        NpcFactionStore.logFaction(entry, town.dayIndex, "Warband challenge: " + challenger.name() + " won; persona -> MILITANT.");
+                    } else {
+                        if (random.nextBoolean()) dieNaturally(challenger, "fell in a failed leadership challenge");
+                        else tryMigrate(challenger, "exiled after a failed challenge");
+                        postEvent("challenge", challenger.name() + " challenged the chief of " + f.name() + " and lost — the chief holds.");
+                    }
+                }
+            }
+        }
+    }
+
+    /** A leadership change: pick the senior living citizen, change the persona, gazette it (§25.9). */
+    private void changeLeader(NpcFactionStore.FactionEntry entry, FactionsHook.FactionInfo f, String why) {
+        var citizens = citizensOf(f.id()).stream()
+                .filter(r -> r.state() == NpcState.ACTIVE && !isChild(r)).toList();
+        if (citizens.isEmpty()) return;
+        NpcRecord heir = citizens.stream().max(Comparator.comparingInt(r -> r.level() * 100 + (int) (town.dayIndex - r.createdDay()))).orElse(citizens.get(0));
+        String oldPersona = entry.persona;
+        entry.leaderNpcId = heir.id().toString();
+        entry.leaderName = heir.name();
+        String next = PoliticsMath.personaForRoll(random.nextInt(6)).name();
+        if (next.equals(oldPersona)) next = PoliticsMath.personaForRoll(random.nextInt(6)).name();
+        entry.persona = next;
+        entry.lastLeadershipDay = town.dayIndex;
+        postEvent("leadership", f.name() + " — leadership change (" + why + "): " + heir.name() + " leads with a " + next
+                + " persona (was " + (oldPersona.isBlank() ? "none" : oldPersona) + "). The Director's settings shift with the persona.");
+        NpcFactionStore.logFaction(entry, town.dayIndex, "Leadership: " + heir.name() + ", persona " + oldPersona + " -> " + next + " (" + why + ").");
+    }
+
+    /** Coups (§25.9): daily pressure -> chance -> outcome. Military weight + Crown/crisis inputs where readable. */
+    private void coupDaily(NpcFactionStore.FactionEntry entry, FactionsHook.FactionInfo f) {
+        var citizens = citizensOf(f.id());
+        if (citizens.size() < 3) return;
+        int striking = (int) citizens.stream().filter(r -> r.state() == NpcState.ON_STRIKE || r.unpaidDays() > 0).count();
+        int dread = dreadStacks(factionKey(f.id()));
+        boolean atrocityBacklash = dread >= plugin.getConfig().getInt("dread.threshold", 3);
+        NpcRecord leader = entry.leaderNpcId.isBlank() ? null : records.get(UUID.fromString(entry.leaderNpcId));
+        double leaderPurse = leader == null ? 0 : leader.purseBalance();
+        if (!entry.persona.equals(PoliticsMath.Persona.MISER.name())) leaderPurse *= 0.25; // the MISER purse is the swollen one
+        // Military weight: arrears among the faction's enlisted players feed pressure (MilitaryHook); officer corps size stiffens/loosens.
+        double arrears = 0;
+        for (UUID member : factions.playerMembers(f.id()).keySet()) arrears += factions.militaryArrears(f.id(), member);
+        boolean lostWar = !entry.civilWarWith.isBlank();
+        double funding = entry.supportFunding;
+        double chance = PoliticsMath.coupChance(f.governmentId(), dread, striking, citizens.size(),
+                lostWar, atrocityBacklash, leaderPurse, Math.max(1, f.treasuryBalance()), f.compositionStatus(), funding);
+        // Crown interplay: low legitimacy + an active pretender raise the pressure; Factions crisis state has no
+        // readable hook on FactionManager (evaluateCrises is internal) — NAMED REMAINDER (§28.17).
+        if (crown.available()) {
+            if (crown.legitimacy(f.id()) < 35) chance *= 1.3;
+            if (crown.hasActivePretender(f.id())) chance *= 1.25;
+        }
+        if (arrears > 0) chance *= 1.0 + Math.min(0.5, arrears / 1000.0);
+        chance *= plugin.getConfig().getDouble("politics.coup-chance-multiplier", 1.0);
+        if (random.nextDouble() >= chance) return;
+        var outcome = PoliticsMath.coupOutcome(random.nextDouble(), Math.max(0.05, chance));
+        switch (outcome) {
+            case SUCCESS -> {
+                boolean military = factions.activeSoldiers(f.id()) > 0 || "junta".equalsIgnoreCase(f.governmentId()) || "fascist".equalsIgnoreCase(f.governmentId());
+                String shifted = PoliticsMath.governmentAfterCoup(f.governmentId(), military,
+                        plugin.getConfig().getBoolean("politics.coup-government-shift-allowed", true));
+                if (!shifted.equalsIgnoreCase(f.governmentId())) {
+                    factions.setGovernment(f.id(), shifted);
+                    entry.governmentId = shifted;
+                }
+                changeLeader(entry, f, "a COUP" + (funding > 0 ? " (foreign-funded opposition had backing — grievance risk stands)" : ""));
+                if (funding > 0 && !entry.supportFunder.isBlank()) {
+                    town.grievances.add(f.id() + "|" + entry.supportFunder + "|" + System.currentTimeMillis());
+                    postEvent("coup", "The coup in " + f.name() + " succeeded — and the money trail points outward. A grievance is recorded against the funder.");
+                } else postEvent("coup", "COUP in " + f.name() + ": the leader is overthrown" + (shifted.equalsIgnoreCase(f.governmentId()) ? "." : "; the government becomes " + shifted + "."));
+                entry.supportFunding = 0; entry.supportFunder = "";
+            }
+            case FAILED -> {
+                // Plotters executed/exiled — REAL citizen deaths via the standard pipeline; Dread rises.
+                int plotters = Math.max(1, citizens.size() / 6);
+                var pool = new ArrayList<>(citizens);
+                java.util.Collections.shuffle(pool, random);
+                for (int i = 0; i < Math.min(plotters, pool.size()); i++) {
+                    if (random.nextBoolean()) dieNaturally(pool.get(i), "was executed after a failed coup");
+                    else tryMigrate(pool.get(i), "exiled after a failed coup");
+                }
+                town.dread.put(factionKey(f.id()), dreadStacks(factionKey(f.id())) + 1);
+                postEvent("coup", "A coup in " + f.name() + " FAILED — " + plotters + " plotter(s) executed or exiled; Dread rises over the town.");
+                NpcFactionStore.logFaction(entry, town.dayIndex, "Failed coup: " + plotters + " plotters removed; Dread +1.");
+            }
+            case CIVIL_WAR -> startCivilWar(entry, f, "a coup escalated beyond anyone's control");
+        }
+    }
+
+    /** Civil war (§25.9): split meter -> SPLIT, splinter faction or rebel camp, war, peace by exhaustion. */
+    private void startCivilWar(NpcFactionStore.FactionEntry entry, FactionsHook.FactionInfo f, String why) {
+        if (!entry.civilWarWith.isBlank()) return;
+        var citizens = citizensOf(f.id());
+        if (citizens.size() < 4) return;
+        double frac = plugin.getConfig().getDouble("politics.civil-war-splinter-fraction", 0.4);
+        int[] shares = PoliticsMath.splitShares(citizens.size(), f.claimCount(), frac);
+        String rebelGov = rebelGovernmentFor(entry, f);
+        // Server NPC-faction cap: full -> rebel camp instead of a new faction.
+        int cap = plugin.getConfig().getInt("politics.max-npc-factions", 6);
+        long realCount = phase9.npcFactions.keySet().stream().filter(k -> !k.startsWith("shadow:")).count();
+        if (realCount >= cap || !factions.systemFoundingAvailable()) {
+            entry.rebelCampDays = plugin.getConfig().getInt("politics.rebel-camp-days", 10);
+            entry.civilWarWith = "CAMP";
+            entry.civilWarSinceDay = town.dayIndex;
+            postEvent("civilwar", f.name() + " tears itself apart (" + why + ") — the rebels hold a CAMP, not a state: "
+                    + plugin.getConfig().getInt("politics.rebel-camp-days", 10) + " days to win independence or dissolve (server NPC-faction cap reached).");
+            NpcFactionStore.logFaction(entry, town.dayIndex, "Civil war: rebel camp formed (" + why + ").");
+            return;
+        }
+        String name = f.name() + " " + (rebelGov.equals("theocracy") ? "Faithful" : rebelGov.equals("junta") ? "Free Army" : "Secession");
+        UUID leaderId = UUID.randomUUID();
+        var splinter = factions.createSystemFaction(name, rebelGov, "Rebel", leaderId, List.of(leaderId));
+        if (splinter == null) { entry.rebelCampDays = 5; entry.civilWarWith = "CAMP"; entry.civilWarSinceDay = town.dayIndex; return; }
+        var se = new NpcFactionStore.FactionEntry();
+        se.factionId = splinter.id().toString(); se.name = name; se.governmentId = rebelGov;
+        se.origin = "SPLINTER"; se.foundedDay = town.dayIndex; se.founderNpcId = leaderId.toString();
+        se.persona = PoliticsMath.personaForRoll(random.nextInt(6)).name();
+        se.lastLeadershipDay = town.dayIndex; se.capitalRef = entry.capitalRef;
+        se.sympathy.put(rebelGov, 100.0);
+        phase9.npcFactions.put(se.factionId, se);
+        // Citizens move by home-cluster geography proxy: the splinter takes its share of records.
+        var pool = new ArrayList<>(citizens);
+        java.util.Collections.shuffle(pool, random);
+        int moved = 0;
+        for (NpcRecord r : pool) {
+            if (moved >= shares[0]) break;
+            r.setOwnerId(se.factionId);
+            moved++;
+        }
+        se.beds = moved;
+        // Edge claims transfer (the newest claims are the edge of the state).
+        var keys = factions.claimKeys(f.id());
+        for (int i = keys.size() - 1, n = 0; i >= 0 && n < shares[1]; i--, n++) factions.transferClaim(f.id(), splinter.id(), keys.get(i));
+        if (splinter.hasHome() == false && f.hasHome()) {
+            // Splinter capital = its first transferred claim area: reuse parent home as a staging point is wrong; set home at parent capital offset is not possible without a location — home stays unset until the Director's expansion finds land (named in the log).
+            NpcFactionStore.logFaction(se, town.dayIndex, "Splinter founded without a set home (no location seam from the parent entry) — its Director expansion will claim from the parent's edge claims it holds.");
+        }
+        entry.civilWarWith = se.factionId; entry.civilWarSinceDay = town.dayIndex; entry.warExhaustion = 0;
+        se.civilWarWith = entry.factionId; se.civilWarSinceDay = town.dayIndex; se.warExhaustion = 0;
+        // The two go to WAR: Factions relation seam (ENEMY writes the war state via setRelation best-effort).
+        boolean warSet = factions.setRelation(f.id(), splinter.id(), "ENEMY");
+        postEvent("civilwar", "CIVIL WAR in " + f.name() + " (" + why + "): " + name + " secedes with " + moved
+                + " citizens and " + shares[1] + " edge claims as a " + rebelGov + ". The two are at war"
+                + (warSet ? "." : " (war recorded in NPCs; Factions setRelation seam unavailable — see SPEC §28.17).")
+                + " Refugees will pull toward peaceful neighbors — stable factions gain.");
+        NpcFactionStore.logFaction(entry, town.dayIndex, "Civil war: splinter " + name + " (" + rebelGov + "), " + moved + " citizens, " + shares[1] + " claims.");
+        // Members may vote the faction's recognition stance + mediation (§25.10 ballot kinds).
+        if (PoliticsMath.canVote(PoliticsMath.franchiseFor(f.governmentId(), "MEMBER", true))) {
+            List<String> recOpts = List.of(entry.factionId, se.factionId);
+            openBallot(entry, f, "RECOGNITION", "Civil war: which side does " + f.name() + " recognize as legitimate?",
+                    recOpts, "", blocsForOptions(recOpts, citizens.size(), 0.6, entry));
+            List<String> medOpts = List.of("MEDIATE", "LET_THEM_FIGHT");
+            openBallot(entry, f, "MEDIATION", "Offer mediation between the two sides?", medOpts, "",
+                    blocsForOptions(medOpts, citizens.size(), 0.5, entry));
+        }
+    }
+
+    private String rebelGovernmentFor(NpcFactionStore.FactionEntry entry, FactionsHook.FactionInfo f) {
+        // Rebels' form from the split's driver: faith split -> Theocracy, military -> Junta, ideology movement -> its ideology.
+        String challenger = IdeologyPressure.leadingChallenger(entry.sympathy, f.governmentId());
+        if (!challenger.isBlank() && IdeologyPressure.shareOf(entry.sympathy, challenger) >= 25) return challenger;
+        if ("feudal".equalsIgnoreCase(f.governmentId())) return "monarchy"; // lord-vs-crown: the crown side secedes as a monarchy
+        if ("theocracy".equalsIgnoreCase(f.governmentId())) return "theocracy";
+        return "junta"; // military rebels
+    }
+
+    private void civilWarDaily(NpcFactionStore.FactionEntry entry, FactionsHook.FactionInfo f) {
+        // Split meter accumulation (racial clusters / faith split from live citizen records).
+        if (entry.civilWarWith.isBlank()) {
+            var citizens = citizensOf(f.id());
+            if (citizens.size() >= 4) {
+                Map<String, Long> races = new HashMap<>(), faiths = new HashMap<>();
+                for (NpcRecord r : citizens) {
+                    races.merge(r.race(), 1L, Long::sum);
+                    if (!r.faith().isBlank()) faiths.merge(r.faith(), 1L, Long::sum);
+                }
+                double cluster = races.size() <= 1 ? 0 : 1.0 - (races.values().stream().mapToLong(Long::longValue).max().orElse(0) / (double) citizens.size());
+                double faithSplit = faiths.size() <= 1 ? 0 : 1.0 - (faiths.values().stream().mapToLong(Long::longValue).max().orElse(0) / (double) Math.max(1, citizens.size()));
+                double lordCrown = "feudal".equalsIgnoreCase(f.governmentId()) ? Math.min(1, dreadStacks(factionKey(f.id())) / 6.0) : 0;
+                entry.splitMeter = PoliticsMath.splitMeter(cluster, lordCrown, faithSplit);
+                if (entry.splitMeter >= plugin.getConfig().getDouble("politics.split-meter-threshold", 0.75)
+                        && random.nextDouble() < 0.2) {
+                    startCivilWar(entry, f, "the internal split meter crossed the threshold");
+                    return;
+                }
+            }
+        }
+        if (entry.civilWarWith.isBlank()) return;
+        // Rebel camp countdown: win independence (re-run the split with a real faction) or dissolve back.
+        if ("CAMP".equals(entry.civilWarWith)) {
+            if (entry.rebelCampDays > 0) entry.rebelCampDays--;
+            if (entry.rebelCampDays == 0) {
+                entry.civilWarWith = ""; entry.rebelCampDays = -1;
+                postEvent("civilwar", "The rebel camp against " + f.name() + " dissolved — its people drift home or away as migrants. The state holds, scarred.");
+                NpcFactionStore.logFaction(entry, town.dayIndex, "Rebel camp dissolved (no independence won).");
+            }
+            return;
+        }
+        // Exhaustion rises; Crown exhaustion (where readable) adds to it. Peace by PoliticsMath.peaceChance.
+        entry.warExhaustion = Math.min(1, entry.warExhaustion + plugin.getConfig().getDouble("politics.war-exhaustion-per-day", 0.05));
+        double exhaust = entry.warExhaustion;
+        if (crown.available()) exhaust = Math.max(exhaust, crown.exhaustion(f.id()) / 100.0);
+        if (random.nextDouble() < PoliticsMath.peaceChance(exhaust)) {
+            var other = phase9.npcFaction(entry.civilWarWith);
+            String otherName = other == null ? "the splinter" : other.name;
+            double roll = random.nextDouble();
+            if (other != null) { other.civilWarWith = ""; other.warExhaustion = 0; }
+            entry.civilWarWith = ""; entry.warExhaustion = 0; entry.splitMeter = 0;
+            factions.setRelation(f.id(), UUID.fromString(other == null ? f.id().toString() : other.factionId), "NEUTRAL");
+            if (roll < 0.4) postEvent("civilwar", "Peace in the " + f.name() + " civil war: REUNIFICATION under " + f.name() + "'s government and persona. " + otherName + " lays down its claim; its citizens stay where they live (no mass moves, no mass graves).");
+            else if (roll < 0.8) postEvent("civilwar", "Peace in the " + f.name() + " civil war: PERMANENT SPLIT — " + otherName + " is a state of its own now. Two flags where one flew.");
+            else postEvent("civilwar", "The " + f.name() + " civil war burns out: one side's cause collapses from exhaustion. Its citizens migrate or die by the normal rules — nobody is deleted.");
+            NpcFactionStore.logFaction(entry, town.dayIndex, "Civil war ended (exhaustion peace).");
+        }
+    }
+
+    /** Alliances (§25.9): Director diplomacy with the kinship lock absolute; full pacts gated; renunciation on persona change. */
+    private void diplomacyDaily(NpcFactionStore.FactionEntry entry, FactionsHook.FactionInfo f) {
+        // Renunciation: a MISER breaks expensive pacts after a leadership change (notice via theater).
+        if (entry.persona.equals(PoliticsMath.Persona.MISER.name()) && !entry.alliances.isEmpty()
+                && town.dayIndex - entry.lastLeadershipDay <= 1 && random.nextDouble() < 0.5) {
+            String a = entry.alliances.remove(0);
+            String otherId = a.split("\\|")[0];
+            var other = factions.byId(UUID.fromString(otherId));
+            var oe = phase9.npcFaction(otherId);
+            if (oe != null) oe.alliances.removeIf(x -> x.startsWith(entry.factionId + "|"));
+            if (other != null) factions.setRelation(f.id(), other.id(), "NEUTRAL");
+            postEvent("alliance", f.name() + "'s new MISER leadership renounces an alliance (" + (other == null ? otherId : other.name())
+                    + ") — expensive pacts are the first thing a hoarder cuts. Notice served by theater, per diplomacy custom.");
+            return;
+        }
+        // Officer proposals feed diplomacy: an ALLIANCE proposal toward a named faction raises its score.
+        // Proposal evaluation: pick the best-scoring non-hostile faction occasionally.
+        if (random.nextDouble() > plugin.getConfig().getDouble("politics.diplomacy-chance-per-day", 0.10)) return;
+        FactionsHook.FactionInfo best = null; double bestScore = 0;
+        for (var other : factions.allFactions()) {
+            if (other.id().equals(f.id())) continue;
+            if (factions.atWarBetween(f.id(), other.id())) continue;
+            if (entry.alliances.stream().anyMatch(a -> a.startsWith(other.id().toString() + "|"))) continue;
+            // THE KINSHIP LOCK — absolute: an NPC ethnostate never allies a different-race ethnostate.
+            if (PoliticsMath.kinshipLocked(f.ethnostate(), f.compositionRace(), other.ethnostate(), other.compositionRace())) continue;
+            String fidS = f.id().toString(), oidS = other.id().toString();
+            double trade = town.caravans.stream().filter(c -> {
+                        String from = String.valueOf(c.get("from")), to = String.valueOf(c.get("to"));
+                        return (fidS.equals(from) && oidS.equals(to)) || (oidS.equals(from) && fidS.equals(to));
+                    })
+                    .mapToDouble(c -> ((Number) c.getOrDefault("value", 0)).doubleValue()).sum();
+            boolean compatible = IdeologyPressure.ideologicalDistance(f.governmentId(), other.governmentId()) <= 0.35;
+            double score = PoliticsMath.diplomacyScore(trade, 0, 0, compatible);
+            // Officer ALLIANCE proposals naming this faction add weight.
+            for (String pr : entry.proposals) if (pr.contains("ALLIANCE") && pr.contains(other.name())) score += 10;
+            if (score > bestScore) { bestScore = score; best = other; }
+        }
+        double threshold = plugin.getConfig().getDouble("politics.alliance-score-threshold", 30);
+        if (best == null || bestScore < threshold) return;
+        boolean compatible = IdeologyPressure.ideologicalDistance(f.governmentId(), best.governmentId()) <= 0.35;
+        boolean fullPact = PoliticsMath.fullPactEligible(bestScore, compatible,
+                plugin.getConfig().getDouble("politics.full-pact-score-threshold", 70));
+        // Republic/Collective ratify alliances by ballot where player members hold the franchise (§25.10).
+        if ((f.governmentId().equalsIgnoreCase("republic") || f.governmentId().equalsIgnoreCase("collective"))
+                && !factions.playerMembers(f.id()).isEmpty()
+                && phase9.openBallots(entry.factionId).stream().noneMatch(b -> "ALLIANCE".equals(b.kind))) {
+            List<String> alOpts = List.of("APPROVE " + best.id(), "REJECT " + best.id());
+            openBallot(entry, f, "ALLIANCE", "Ratify an alliance with " + best.name() + "?",
+                    alOpts, "", blocsForOptions(alOpts, citizensOf(f.id()).size(), bestScore >= 50 ? 0.65 : 0.45, entry));
+            postEvent("alliance", f.name() + " puts the proposed alliance with " + best.name() + " to a ratification ballot (its government requires consent).");
+            return;
+        }
+        formAlliance(entry, f, best, fullPact, bestScore);
+    }
+
+    private void formAlliance(NpcFactionStore.FactionEntry entry, FactionsHook.FactionInfo f,
+                              FactionsHook.FactionInfo other, boolean fullPact, double score) {
+        String type = fullPact ? "FULL_PACT" : "STANDARD";
+        entry.alliances.add(other.id() + "|" + type + "|" + town.dayIndex + "|" + (long) score);
+        var oe = phase9.npcFaction(other.id().toString());
+        if (oe != null) oe.alliances.add(f.id() + "|" + type + "|" + town.dayIndex + "|" + (long) score);
+        boolean relSet = factions.setRelation(f.id(), other.id(), "ALLY");
+        postEvent("alliance", f.name() + " and " + other.name() + " sign a " + (fullPact ? "FULL PACT" : "standard alliance")
+                + " (diplomacy score " + (long) score + ") — transit, caravan priority, mutual DEFENSE"
+                + (fullPact ? "; offensive participation is on the table under the pact" : "; NO offensive participation — the handicap stands")
+                + (relSet ? "." : " (recorded in NPCs; Factions relation seam unavailable — SPEC §28.17)."));
+        NpcFactionStore.logFaction(entry, town.dayIndex, "Alliance: " + other.name() + " [" + type + ", score " + (long) score + "].");
+    }
+
+    /** Player action: fund the opposition in an NPC faction ("support opposition" contract — record + coup modifier). */
+    public String supportOpposition(Player p, String targetFactionName, double amount) {
+        var funder = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (funder == null) return "You need a faction to fund foreign opposition from.";
+        NpcFactionStore.FactionEntry target = null; FactionsHook.FactionInfo tf = null;
+        for (var e : phase9.npcFactions.values()) if (e.name.equalsIgnoreCase(targetFactionName)) { target = e; tf = factions.byId(UUID.fromString(e.factionId)); }
+        if (target == null || tf == null) return "No NPC faction named '" + targetFactionName + "'.";
+        if (target.factionId.equals(funder.id().toString())) return "Fund your own faction's opposition? The Director declines the paradox.";
+        if (amount <= 0) return "Name a real amount.";
+        if (!factions.treasuryWithdraw(funder.id(), amount)) return "Your faction treasury cannot cover " + (long) amount + ".";
+        target.supportFunding += amount;
+        target.supportFunder = funder.id().toString();
+        // Attribution risk: a roll against secrecy — attributed funding writes a grievance immediately.
+        // §25.11 seam: a WORKER+ citizen agent inside the target launders the trail (attribution chance scaled down).
+        double attributionChance = plugin.getConfig().getDouble("politics.support-attribution-chance", 0.25);
+        if (EspionageMath.Access.parse(agentAccessLevel(funder.id(), tf.id())).depth() >= 2)
+            attributionChance *= plugin.getConfig().getDouble("espionage.support-attribution-agent-mult", 0.5);
+        boolean attributed = random.nextDouble() < attributionChance;
+        if (attributed) {
+            town.grievances.add(target.factionId + "|" + funder.id() + "|" + System.currentTimeMillis());
+            postEvent("espionage", "Word travels: " + funder.name() + "'s money is behind the opposition in " + tf.name()
+                    + " — a grievance is recorded. Deniability failed.");
+        } else {
+            p.sendMessage("§7The money moves quietly. " + tf.name() + "'s opposition is better funded tonight (coup pressure rises there). No names attached — this time.");
+        }
+        NpcFactionStore.logFaction(target, town.dayIndex, "Foreign opposition funding received: " + (long) amount + (attributed ? " (ATTRIBUTED to " + funder.name() + ")" : " (unattributed)"));
+        save();
+        return null;
+    }
+
+    /** Player diplomacy actions toward a civil war: recognition stance + mediation offer (recorded; mediation adds peace chance via exhaustion). */
+    public String civilWarStance(Player p, String factionName, String stance) {
+        var mine = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (mine == null) return "You are in no faction.";
+        NpcFactionStore.FactionEntry target = null;
+        for (var e : phase9.npcFactions.values()) if (e.name.equalsIgnoreCase(factionName)) target = e;
+        if (target == null) return "No NPC faction named '" + factionName + "'.";
+        String s = stance.toUpperCase();
+        if (s.equals("MEDIATE")) {
+            if (target.civilWarWith.isBlank()) return target.name + " is not at civil war.";
+            target.warExhaustion = Math.min(1, target.warExhaustion + 0.10);
+            var other = phase9.npcFaction(target.civilWarWith);
+            if (other != null) other.warExhaustion = Math.min(1, other.warExhaustion + 0.10);
+            postEvent("mediation", mine.name() + " offers mediation in " + target.name + "'s civil war — both sides tire a little faster of the killing (peace chance rises).");
+            save();
+            return null;
+        }
+        if (s.equals("RECOGNIZE")) {
+            // Recognition is recorded on the ACTOR's book: which side of the target's war it treats as legitimate.
+            var myEntry = phase9.npcFaction(mine.id().toString());
+            if (myEntry == null) {
+                // Player factions keep their stance in the Director book briefing log instead.
+                var dir = phase9.directorFor(mine.id().toString());
+                NpcFactionStore.logActivity(dir, town.dayIndex, "RECOGNITION", 0, mine.name() + " recognizes " + target.name + " as the legitimate side", "-", "-");
+            } else myEntry.recognition.put(civilWarPairKey(target.factionId, target.civilWarWith), target.factionId);
+            postEvent("diplomacy", mine.name() + " recognizes " + target.name + " as legitimate in its civil war — diplomacy follows the recognition.");
+            save();
+            return null;
+        }
+        return "Stances: recognize | mediate.";
+    }
+
+    // ------------------------------------------------------------ §26 ideology runtime
+
+    /**
+     * Shadow entry for a PLAYER faction's citizen sympathy (kept in
+     * the same store under a "shadow:" key; politicsDaily skips it as
+     * a faction — it exists so campaigns/defenses have somewhere to
+     * live). HARD RULE: player factions stop at S3 — flipEligible is
+     * never consulted for them with a true player flag.
+     */
+    public NpcFactionStore.FactionEntry sympathyEntry(FactionsHook.FactionInfo f, boolean playerFaction) {
+        if (!playerFaction) return phase9.npcFaction(f.id().toString());
+        String key = "shadow:" + f.id();
+        var e = phase9.npcFactions.get(key);
+        if (e == null) {
+            e = new NpcFactionStore.FactionEntry();
+            e.factionId = key; e.name = f.name(); e.governmentId = f.governmentId();
+            e.sympathy.put(f.governmentId().toLowerCase(), 100.0);
+            phase9.npcFactions.put(key, e);
+        }
+        return e;
+    }
+
+    /** Detect the ideology channel between two factions: border (adjacent claims) > caravan/trade link > route (tunnel/subway) > espionage. "" = no channel, no campaign. */
+    public String channelBetween(FactionsHook.FactionInfo src, FactionsHook.FactionInfo dst) {
+        // Espionage network channel: Factions infiltrators OR this wave's citizen agents (deeper of the two).
+        String esp = effectiveAccessLevel(src.id(), dst.id());
+        // Route connections (tunnel/subway are ideology pipes with bandwidth).
+        for (Map<String, Object> rt : town.routes) {
+            String owner = String.valueOf(rt.get("faction-id"));
+            if (!owner.equals(src.id().toString()) && !owner.equals(dst.id().toString())) continue;
+            String mode = String.valueOf(rt.get("mode"));
+            if (mode.equals("SUBWAY")) return "SUBWAY";
+            if (mode.equals("TUNNEL")) return "TUNNEL";
+        }
+        // Trade/caravan link in the recent caravan log.
+        for (Map<String, Object> c : town.caravans) {
+            String from = String.valueOf(c.get("from")), to = String.valueOf(c.get("to"));
+            if ((from.equals(src.id().toString()) && to.equals(dst.id().toString()))
+                    || (from.equals(dst.id().toString()) && to.equals(src.id().toString()))) return "CARAVAN";
+        }
+        // Shared border: any claim of one adjacent (incl. diagonal) to a claim of the other.
+        var a = factions.claimKeys(src.id()); var bSet = new HashSet<>(factions.claimKeys(dst.id()));
+        for (String k : a) {
+            String[] parts = k.split(":");
+            if (parts.length != 3) continue;
+            int cx = Integer.parseInt(parts[1]), cz = Integer.parseInt(parts[2]);
+            for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++)
+                if (bSet.contains(parts[0] + ":" + (cx + dx) + ":" + (cz + dz))) return "BORDER";
+        }
+        if (esp != null && !esp.isBlank() && !esp.equals("NONE")) return "ESPIONAGE";
+        return "";
+    }
+
+    /** Start/stop a funded propaganda campaign from a faction toward a target. Treasury pays daily while it runs. */
+    public String startCampaign(Player p, String targetName, String ideology) {
+        var src = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (src == null) return "You are in no faction.";
+        FactionsHook.FactionInfo dst = null;
+        for (var o : factions.allFactions()) if (o.name().equalsIgnoreCase(targetName)) dst = o;
+        if (dst == null) return "No faction named '" + targetName + "'.";
+        if (dst.id().equals(src.id())) return "Campaign at home? Run a festival instead.";
+        String ideo = ideology == null || ideology.isBlank() ? src.governmentId() : ideology.toLowerCase();
+        if (!IdeologyPressure.campaignCanAim(src.governmentId()))
+            return "Anarchist pressure is UNSTEERABLE — drift happens, but nobody can aim it, including you (§26).";
+        String channel = channelBetween(src, dst);
+        if (!IdeologyPressure.channelExists(channel))
+            return "No channel, no campaign: you need a shared border, a trade/caravan link, a tunnel/subway connection, or an espionage network into " + dst.name() + ".";
+        boolean dstPlayer = !phase9.isNpcFaction(dst.id().toString());
+        var dstEntry = sympathyEntry(dst, dstPlayer);
+        String rec = src.id() + "|" + ideo + "|" + channel + "|0|" + town.dayIndex;
+        if (dstEntry.campaigns.stream().anyMatch(c -> c.startsWith(src.id() + "|"))) return "A campaign from your faction into " + dst.name() + " already runs (stop it first).";
+        dstEntry.campaigns.add(rec);
+        postEvent("ideology", "Pamphlets, preachers and well-dressed agitators: a " + ideo + " campaign opens toward " + dst.name()
+                + " via the " + channel.toLowerCase() + " (its existence is secret unless exposed — the drift is not).");
+        save();
+        return null;
+    }
+
+    public String stopCampaign(Player p, String targetName) {
+        var src = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (src == null) return "You are in no faction.";
+        for (var o : factions.allFactions()) {
+            if (!o.name().equalsIgnoreCase(targetName)) continue;
+            var e = sympathyEntry(o, !phase9.isNpcFaction(o.id().toString()));
+            if (e != null && e.campaigns.removeIf(c -> c.startsWith(src.id() + "|"))) { save(); return null; }
+        }
+        return "No running campaign of yours toward '" + targetName + "'.";
+    }
+
+    /** Defense toggles for the caller's own faction: counter-propaganda spend, border controls, censorship. */
+    public String setDefense(Player p, String kind, String value) {
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) return "You are in no faction.";
+        String rank = factions.rankOf(f.id(), p.getUniqueId());
+        var npcEntry = phase9.npcFaction(f.id().toString());
+        boolean graduatedLeader = npcEntry != null && npcEntry.leaderPlayer.equals(p.getUniqueId().toString());
+        if (!graduatedLeader && PoliticsMath.rankLevel(rank == null ? "" : rank) < 2 && (f.leader() == null || !f.leader().equals(p.getUniqueId())))
+            return "Officers and above set ideology defenses.";
+        var e = sympathyEntry(f, npcEntry == null);
+        if (e == null) return "No ideology book for your faction yet.";
+        switch (kind.toLowerCase()) {
+            case "counter" -> {
+                try { e.counterPropagandaPerDay = Math.max(0, Double.parseDouble(value)); }
+                catch (NumberFormatException ex) { return "Counter-propaganda spend must be a number (treasury/day)."; }
+            }
+            case "borders" -> e.borderControls = Boolean.parseBoolean(value);
+            case "censorship" -> {
+                e.censorship = Boolean.parseBoolean(value);
+                if (e.censorship && f.governmentId().equalsIgnoreCase("republic"))
+                    p.sendMessage("§eLiberty cost, named plainly: while censorship runs, your own citizens' strike risk rises (§26). The tradeoff is the policy.");
+            }
+            case "purge" -> {
+                // A Dread action: sympathy for the named ideology drops; grievance + Dread are the price.
+                String ideo = value.toLowerCase();
+                double before = IdeologyPressure.shareOf(e.sympathy, ideo);
+                if (before <= 0) return "No " + ideo + " sympathy to purge here.";
+                double after = IdeologyPressure.purgeDrop(before, 1.0);
+                e.sympathy = IdeologyPressure.applyDrift(e.sympathy, f.governmentId().toLowerCase(), before - after);
+                town.dread.put(factionKey(f.id()), dreadStacks(factionKey(f.id())) + 1);
+                postEvent("dread", f.name() + " PURGES " + IdeologyPressure.movementName(ideo) + " sympathizers — sympathy falls from "
+                        + (long) before + "% to " + (long) after + "%, Dread rises, and the roads out of town are busy tonight.");
+            }
+            default -> { return "Defenses: counter <amount/day> | borders <true/false> | censorship <true/false> | purge <ideology>"; }
+        }
+        save();
+        return null;
+    }
+
+    /** Daily ideology drift for one faction (target side): passive neighbors, campaigns, people vectors, defenses, stages, flips. */
+    private void ideologyDaily(NpcFactionStore.FactionEntry entry, FactionsHook.FactionInfo f, boolean playerFaction) {
+        if (entry.sympathy.isEmpty()) entry.sympathy.put(f.governmentId().toLowerCase(), 100.0);
+        var citizens = citizensOf(f.id());
+        double unpaidFrac = citizens.isEmpty() ? 0 : citizens.stream().filter(r -> r.unpaidDays() > 0).count() / (double) citizens.size();
+        double hungryFrac = citizens.isEmpty() ? 0 : (foodDaysOf(f.id(), citizens.size()) <= 0 ? 0.5 : 0);
+        double susceptibility = IdeologyPressure.susceptibility(unpaidFrac, hungryFrac, dreadStacks(factionKey(f.id())), !entry.civilWarWith.isBlank());
+        double defense = IdeologyPressure.defenseFactor(entry.counterPropagandaPerDay, entry.borderControls, entry.censorship, f.governmentId());
+        // Counter-propaganda is treasury-funded; unpaid defense does nothing.
+        if (entry.counterPropagandaPerDay > 0 && !factions.treasuryWithdraw(f.id(), entry.counterPropagandaPerDay)) entry.counterPropagandaPerDay = 0;
+        // (1) Passive border/route drift + people vectors from every other faction.
+        for (var src : factions.allFactions()) {
+            if (src.id().equals(f.id())) continue;
+            String channel = channelBetween(src, f);
+            if (channel.isBlank()) continue;
+            double prosperity = src.treasuryBalance() > 200 ? 1.0 : 0.5; // thriving states advertise better (tier/treasury proxy)
+            double drift = IdeologyPressure.dailyDrift(plugin.getConfig().getDouble("ideology.passive-drift-percent", 0.15),
+                    src.governmentId(), f.governmentId(), susceptibility, prosperity, 0, IdeologyPressure.channelBonusFor(channel));
+            if (entry.borderControls && (channel.equals("BORDER") || channel.equals("CARAVAN"))) drift *= 0.4; // border controls cut people vectors, cost trade (named tradeoff)
+            drift *= defense;
+            if (drift > 0.001) entry.sympathy = IdeologyPressure.applyDrift(entry.sympathy, src.governmentId().toLowerCase(), drift);
+            // Trade pull (caravans): doubled for Oligarchy.
+            if (channel.equals("CARAVAN")) {
+                double pull = IdeologyPressure.tradePull(500, src.governmentId()) * defense;
+                if (pull > 0.001) entry.sympathy = IdeologyPressure.applyDrift(entry.sympathy, src.governmentId().toLowerCase(), pull);
+            }
+            // Allied cultural exchange: small, mutual, allies only.
+            if (entry.alliances.stream().anyMatch(a -> a.startsWith(src.id().toString() + "|"))) {
+                entry.sympathy = IdeologyPressure.applyDrift(entry.sympathy, src.governmentId().toLowerCase(), 0.02 * defense);
+            }
+        }
+        // Migrants carry ideology: today's arrivals into this faction came from somewhere (migration records).
+        long arrivals = town.migrations.values().stream().filter(m -> f.id().toString().equals(String.valueOf(m.get("dest-faction")))).count();
+        if (arrivals > 0 && !entry.borderControls) {
+            // Origin ideology unknown per-migrant in the record; the server-wide migrant pool leans to the largest neighbor ideology — approximated by the leading challenger.
+            String lean = IdeologyPressure.leadingChallenger(entry.sympathy, f.governmentId());
+            if (!lean.isBlank()) entry.sympathy = IdeologyPressure.applyDrift(entry.sympathy, lean, IdeologyPressure.migrantCarry((int) Math.min(10, arrivals)));
+        }
+        // (2) Funded campaigns INTO this faction: cost charged to the SOURCE treasury daily; no pay, no campaign.
+        for (String rec : new ArrayList<>(entry.campaigns)) {
+            String[] parts = rec.split("\\|");
+            if (parts.length < 5) { entry.campaigns.remove(rec); continue; }
+            UUID srcId;
+            try { srcId = UUID.fromString(parts[0]); } catch (IllegalArgumentException e) { entry.campaigns.remove(rec); continue; }
+            var src = factions.byId(srcId);
+            if (src == null) { entry.campaigns.remove(rec); continue; }
+            double dist = (src.hasHome() && f.hasHome() && src.homeWorld().equals(f.homeWorld()))
+                    ? Math.hypot(src.homeX() - f.homeX(), src.homeZ() - f.homeZ()) : 500;
+            double cost = IdeologyPressure.campaignDailyCost(Math.max(1, citizens.size()), dist,
+                    plugin.getConfig().getDouble("ideology.campaign-cost-per-citizen", 1.5),
+                    plugin.getConfig().getDouble("ideology.campaign-cost-per-100-blocks", 2));
+            if (!factions.treasuryWithdraw(srcId, cost)) { entry.campaigns.remove(rec); continue; }
+            double boost = plugin.getConfig().getDouble("ideology.campaign-boost", 1.5);
+            double drift = IdeologyPressure.dailyDrift(plugin.getConfig().getDouble("ideology.campaign-drift-percent", 0.6),
+                    src.governmentId(), f.governmentId(), susceptibility, 1.0, boost, IdeologyPressure.channelBonusFor(parts[2])) * defense;
+            drift *= campaignBoostMult(srcId, f.id()); // §25.11: a BOOST agent inside the target amplifies the campaign
+            entry.sympathy = IdeologyPressure.applyDrift(entry.sympathy, parts[1], drift);
+            // Running cost recorded back into the campaign line (for the source's own view).
+            entry.campaigns.set(entry.campaigns.indexOf(rec), parts[0] + "|" + parts[1] + "|" + parts[2] + "|" + (long) cost + "|" + parts[4]);
+        }
+        // (3) Stages + consequences.
+        String challenger = IdeologyPressure.leadingChallenger(entry.sympathy, f.governmentId());
+        if (challenger.isBlank()) { entry.movementStage = "NONE"; return; }
+        double share = IdeologyPressure.shareOf(entry.sympathy, challenger);
+        var stage = IdeologyPressure.effectiveStage(share, playerFaction);
+        String stageName = stage.name();
+        if (!stageName.equals(entry.movementStage)) {
+            entry.movementStage = stageName;
+            switch (stage) {
+                case AWARENESS -> postEvent("ideology", "Foreign pamphlets circulate in " + f.name() + " — " + IdeologyPressure.movementName(challenger) + " ideas at " + (long) share + "% sympathy (S1 AWARENESS).");
+                case MOVEMENT -> postEvent("ideology", "A MOVEMENT forms in " + f.name() + ": " + IdeologyPressure.movementName(challenger) + " (" + (long) share
+                        + "% sympathy) — it votes as a bloc, files demands, and appears in the politics panel (S2).");
+                case PRESSURE -> postEvent("ideology", IdeologyPressure.movementName(challenger) + " bends " + f.name() + " at " + (long) share
+                        + "% (S3 PRESSURE) — Director decisions lean, ideological strikes are possible, refugees pull toward the movement's homeland.");
+                case FLIP_READY -> postEvent("ideology", IdeologyPressure.movementName(challenger) + " commands " + (long) share + "% of " + f.name() + " (S4) — a political trigger can flip this state.");
+                default -> { }
+            }
+        }
+        // S2 movement files demands (citizen-request flavor through the existing request board shape).
+        if (stage == IdeologyPressure.Stage.MOVEMENT && random.nextDouble() < 0.3) {
+            NpcFactionStore.logFaction(entry, town.dayIndex, "Movement demand: " + IdeologyPressure.movementName(challenger) + " petitions for recognition and a referendum path.");
+        }
+        // S3 in a Republic: referendum events.
+        if (!playerFaction && stage == IdeologyPressure.Stage.PRESSURE && "republic".equalsIgnoreCase(f.governmentId())
+                && phase9.openBallots(entry.factionId).stream().noneMatch(b -> "REFERENDUM".equals(b.kind))
+                && random.nextDouble() < 0.2) {
+            List<String> refOpts = List.of(challenger, f.governmentId().toLowerCase());
+            openBallot(entry, f, "REFERENDUM", "Referendum: should " + f.name() + " adopt " + challenger + " as its government?",
+                    refOpts, "", blocsForOptions(refOpts, citizens.size(), share / 100.0, entry));
+        }
+        // S4 flip: NPC factions only — flipEligible hard-blocks player factions inside the math itself.
+        if (!playerFaction && IdeologyPressure.flipEligible(share, town.dayIndex - entry.lastLeadershipDay <= 2 || !entry.civilWarWith.isBlank(), false)) {
+            if (random.nextBoolean()) {
+                factions.setGovernment(f.id(), challenger);
+                entry.governmentId = challenger;
+                changeLeader(entry, f, "the ideological flip — " + IdeologyPressure.movementName(challenger) + " takes the state");
+                postEvent("ideology", f.name() + " FLIPS to " + challenger + " — a season of pressure, cashed in. The pusher gains a kindred state.");
+            } else {
+                startCivilWar(entry, f, "the incumbent bloc resisted the " + IdeologyPressure.movementName(challenger) + " flip — ideological civil war");
+            }
+        }
+    }
+
+    /** Ideology view lines: own citizens EXACT; foreign internals espionage-gated (until the espionage wave: S2+ public stages only). */
+    public List<String> ideologyLines(Player p, String targetName) {
+        List<String> out = new ArrayList<>();
+        var mine = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        FactionsHook.FactionInfo target = mine;
+        if (targetName != null && !targetName.isBlank()) {
+            target = null;
+            for (var o : factions.allFactions()) if (o.name().equalsIgnoreCase(targetName)) target = o;
+            if (target == null) { out.add("No faction named '" + targetName + "'."); return out; }
+        }
+        if (target == null) { out.add("You are in no faction."); return out; }
+        boolean own = mine != null && mine.id().equals(target.id());
+        var entry = sympathyEntry(target, !phase9.isNpcFaction(target.id().toString()));
+        if (entry == null) { out.add(target.name() + " has no tracked citizen sympathy yet."); return out; }
+        String access = mine == null ? "" : effectiveAccessLevel(mine.id(), target.id());
+        boolean spyAccess = access != null && !access.isBlank() && !access.equals("NONE");
+        if (!own && !spyAccess) {
+            // Foreign internals are espionage-gated: only PUBLIC stages (S2+) show until the espionage wave.
+            String challenger = IdeologyPressure.leadingChallenger(entry.sympathy, target.governmentId());
+            double share = challenger.isBlank() ? 0 : IdeologyPressure.shareOf(entry.sympathy, challenger);
+            var stage = IdeologyPressure.stageFor(share);
+            if (stage.ordinal() >= IdeologyPressure.Stage.MOVEMENT.ordinal())
+                out.add(target.name() + " (foreign — public reporting only): " + IdeologyPressure.movementName(challenger) + " is a public movement there (S2+). Exact internals need espionage access.");
+            else out.add(target.name() + " (foreign): no public movement reported. Exact internals are espionage-gated — your access: " + (access == null || access.isBlank() ? "seam unavailable" : access) + ".");
+            return out;
+        }
+        out.add("Ideology in " + target.name() + " (government " + target.governmentId() + (own ? ", your citizens — exact" : ", via espionage access " + access) + "):");
+        var sorted = new ArrayList<>(entry.sympathy.entrySet());
+        sorted.sort((a, b) -> Double.compare(b.getValue(), a.getValue()));
+        for (var e : sorted) out.add("  " + e.getKey() + ": " + Math.round(e.getValue() * 10.0) / 10.0 + "%"
+                + (e.getKey().equalsIgnoreCase(target.governmentId()) ? " (incumbent)" : " — " + IdeologyPressure.movementName(e.getKey())));
+        String challenger = IdeologyPressure.leadingChallenger(entry.sympathy, target.governmentId());
+        if (!challenger.isBlank()) {
+            double share = IdeologyPressure.shareOf(entry.sympathy, challenger);
+            out.add("Leading challenger: " + IdeologyPressure.movementName(challenger) + " at " + Math.round(share * 10.0) / 10.0
+                    + "% — stage " + IdeologyPressure.effectiveStage(share, !phase9.isNpcFaction(target.id().toString()))
+                    + (!phase9.isNpcFaction(target.id().toString()) ? "" : " (player faction: stages stop at S3 — its government can NEVER be flipped by pressure, §26 hard rule)"));
+        }
+        out.add("Defenses: counter-propaganda " + (long) entry.counterPropagandaPerDay + "/day · border controls " + (entry.borderControls ? "ON (vectors cut, trade costs)" : "off")
+                + " · censorship " + (entry.censorship ? "ON" + (target.governmentId().equalsIgnoreCase("republic") ? " (LIBERTY COST: citizen strike risk rises while active)" : "") : "off"));
+        for (String c : entry.campaigns) out.add("  Incoming campaign: from faction " + c.split("\\|")[0].substring(0, 8) + "… pushing " + c.split("\\|")[1] + " via " + c.split("\\|")[2] + " (existence is secret unless exposed — shown here because this is the target's own book)");
+        return out;
+    }
+
+    /** Politics overview lines for a faction (hub politics page + /npc politics parity). */
+    public List<String> politicsLines(Player p) {
+        List<String> out = new ArrayList<>();
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) { out.add("You are in no faction."); return out; }
+        var entry = phase9.npcFaction(f.id().toString());
+        if (entry == null) {
+            out.add(f.name() + " is a player faction — its politics run under Factions' own government rules.");
+            out.addAll(ideologyLines(p, null));
+            return out;
+        }
+        out.add(f.name() + " (" + entry.governmentId + ") · control " + entry.control + " · leader " + (entry.leaderName.isBlank() ? "(founder)" : entry.leaderName)
+                + " · persona " + (entry.persona.isBlank() ? "—" : entry.persona) + " · succession by " + PoliticsMath.successionMechanism(entry.governmentId));
+        if (!entry.founderMemorial.isBlank()) out.add("Founder memorial: " + entry.founderMemorial);
+        out.add("Alliances: " + (entry.alliances.isEmpty() ? "none" : String.join("; ", entry.alliances)));
+        out.add("Civil war: " + (entry.civilWarWith.isBlank() ? "none" : "at war with " + entry.civilWarWith + " since day " + entry.civilWarSinceDay + ", exhaustion " + Math.round(entry.warExhaustion * 100) + "%")
+                + " · split meter " + Math.round(entry.splitMeter * 100) + "%");
+        out.add("Opposition funding on the books: " + (long) entry.supportFunding + (entry.supportFunder.isBlank() ? "" : " (last funder recorded — attribution is a grievance risk)"));
+        for (String pr : entry.proposals) out.add("Proposal: " + pr);
+        out.add("— Ballots —");
+        out.addAll(ballotLines(p));
+        out.add("— Ideology —");
+        out.addAll(ideologyLines(p, null));
+        for (int i = Math.max(0, entry.log.size() - 6); i < entry.log.size(); i++) out.add("· " + entry.log.get(i));
+        return out;
+    }
+
+    // ------------------------------------------------------------ §25.11 espionage runtime
+
+    private boolean espOn() { return plugin.getConfig().getBoolean("espionage.enabled", true); }
+
+    /** Current cover access of one agent (deepens with days planted; OBSERVE deepens faster — see espionageDaily). */
+    public EspionageMath.Access accessOf(NpcRecord agent) {
+        if (agent == null || !agent.isAgent()) return EspionageMath.Access.NONE;
+        return EspionageMath.accessForDays(agent.coverDays(),
+                plugin.getConfig().getInt("espionage.worker-after-days", 7),
+                plugin.getConfig().getInt("espionage.officer-after-days", 21));
+    }
+
+    /** All live citizen agents run by a handler faction. */
+    public List<NpcRecord> agentsOf(UUID handlerFactionId) {
+        List<NpcRecord> out = new ArrayList<>();
+        for (NpcRecord r : records.values())
+            if (r.isAgent() && r.coverHandler().equals(handlerFactionId.toString())
+                    && r.state() != NpcState.DEAD && r.state() != NpcState.QUIT) out.add(r);
+        return out;
+    }
+
+    /** Citizen-agent access of viewer inside target (this wave's layer only) — name form, NONE when no agents. */
+    public String agentAccessLevel(UUID viewerFaction, UUID targetFaction) {
+        EspionageMath.Access best = EspionageMath.Access.NONE;
+        if (viewerFaction != null && targetFaction != null)
+            for (NpcRecord r : agentsOf(viewerFaction))
+                if (r.coverTarget().equals(targetFaction.toString())) best = EspionageMath.Access.best(best, accessOf(r));
+        return best.name();
+    }
+
+    /** Effective access: the DEEPER of Factions' player infiltrators and this wave's citizen agents. */
+    public String effectiveAccessLevel(UUID viewerFaction, UUID targetFaction) {
+        EspionageMath.Access a = EspionageMath.Access.parse(agentAccessLevel(viewerFaction, targetFaction));
+        EspionageMath.Access b = factions.available()
+                ? EspionageMath.Access.parse(factions.espionageAccessLevel(viewerFaction, targetFaction))
+                : EspionageMath.Access.NONE;
+        return EspionageMath.Access.best(a, b).name();
+    }
+
+    /**
+     * Crown 1.1.0 contract (§C3): public espionageFogWidth(UUID, UUID) -> double,
+     * read reflectively by Crown's NpcsHook. Narrowed by the viewer's effective
+     * espionage access in the target; negative = no data (Crown falls back to its config fog).
+     */
+    public double espionageFogWidth(UUID viewerFaction, UUID targetFaction) {
+        if (!espOn() || viewerFaction == null || targetFaction == null) return -1;
+        return EspionageMath.fogWidth(EspionageMath.Access.parse(effectiveAccessLevel(viewerFaction, targetFaction)),
+                plugin.getConfig().getDouble("espionage.fog-width-resident", 25),
+                plugin.getConfig().getDouble("espionage.fog-width-worker", 15),
+                plugin.getConfig().getDouble("espionage.fog-width-officer", 7));
+    }
+
+    /** Amplifier a BOOST agent lends a funded ideology campaign from src into dst (1.0 = no agent boost). */
+    public double campaignBoostMult(UUID srcId, UUID dstId) {
+        double mult = 1.0;
+        for (NpcRecord r : agentsOf(srcId))
+            if (r.coverTarget().equals(dstId.toString()) && "BOOST".equals(r.coverMission()))
+                mult = Math.max(mult, EspionageMath.boostMultiplier(accessOf(r),
+                        plugin.getConfig().getDouble("espionage.boost-bonus-per-depth", 0.25)));
+        return mult;
+    }
+
+    /** Leader/officer gate for espionage surfaces (Factions rank; graduated NPC-faction leaders count). */
+    public boolean spyOfficer(Player p, FactionsHook.FactionInfo f) {
+        if (p == null || f == null) return false;
+        if (f.leader() != null && f.leader().equals(p.getUniqueId())) return true;
+        var entry = phase9.npcFaction(f.id().toString());
+        if (entry != null && entry.leaderPlayer.equals(p.getUniqueId().toString())) return true;
+        String rank = factions.available() ? factions.rankOf(f.id(), p.getUniqueId()) : null;
+        return PoliticsMath.rankLevel(rank == null ? "" : rank) >= 2;
+    }
+
+    private FactionsHook.FactionInfo factionByName(String name) {
+        if (!factions.available() || name == null) return null;
+        for (var o : factions.allFactions()) if (o.name().equalsIgnoreCase(name)) return o;
+        return null;
+    }
+
+    private boolean directorControlled(UUID factionId) {
+        var e = phase9.npcFaction(factionId.toString());
+        return e != null && e.control == ContributionMath.Control.DIRECTOR;
+    }
+
+    /** Re-home a citizen record into a faction (the migration machinery's move, immediate): owner, anchor, bed cleared. */
+    private void rehome(NpcRecord r, FactionsHook.FactionInfo dest) {
+        despawn(r);
+        r.setOwnerType(OwnerType.FACTION);
+        r.setOwnerId(dest.id().toString());
+        r.setBedRef("");
+        r.setUnpaidDays(0);
+        if (dest.hasHome()) {
+            Location home = new Location(Bukkit.getWorld(dest.homeWorld()), dest.homeX(), dest.homeY(), dest.homeZ());
+            r.setAnchorRef(BuildEngine.locRef(home));
+            r.setZoneRef(BuildEngine.locRef(home));
+        }
+        if (r.state() == NpcState.DISABLED) r.setState(NpcState.ACTIVE);
+        spawn(r);
+    }
+
+    private void clearCover(NpcRecord r) {
+        r.setCoverHandler(""); r.setCoverTarget(""); r.setCoverMission("");
+        r.setCoverPlantedDay(-1); r.setCoverDays(0); r.setCoverTurned(false);
+    }
+
+    /**
+     * Plant a citizen agent: recruited from the handler's own citizens and
+     * PHYSICALLY moved into the target — the record lives in the target's
+     * population (it eats, is paid and can die there) with cover state on
+     * the record. Player agents are NOT duplicated here: they ride
+     * Factions' infiltrator system; this is the citizen network.
+     */
+    public String plantAgent(Player p, String citizenName, String targetName) {
+        if (!espOn()) return "Espionage is disabled in config.";
+        var handler = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (handler == null) return "You need a faction to run agents from.";
+        if (!spyOfficer(p, handler)) return "Espionage is leader/officer business.";
+        var target = factionByName(targetName);
+        if (target == null) return "No faction named '" + targetName + "'.";
+        if (target.id().equals(handler.id())) return "Plant an agent in your own faction? Your citizens already live there.";
+        if (!target.hasHome()) return target.name() + " has no home to plant an agent into.";
+        NpcRecord agent = null;
+        for (NpcRecord r : citizensOf(handler.id()))
+            if (r.name().equalsIgnoreCase(citizenName) && r.kind() == NpcKind.CITIZEN && !r.isAgent()
+                    && r.state() == NpcState.ACTIVE && !isChild(r)) { agent = r; break; }
+        if (agent == null) return "No available citizen named '" + citizenName + "' in your faction (active, adult, not already an agent).";
+        agent.setCoverHandler(handler.id().toString());
+        agent.setCoverTarget(target.id().toString());
+        agent.setCoverMission("OBSERVE");
+        agent.setCoverPlantedDay(town.dayIndex);
+        agent.setCoverDays(0);
+        agent.setCoverTurned(false);
+        rehome(agent, target);
+        plugin.getLogger().info("Espionage: " + handler.name() + " planted citizen agent " + agent.name() + " in " + target.name() + ".");
+        save();
+        return null;
+    }
+
+    /** Recall an agent home (voluntary end of cover). */
+    public String recallAgent(Player p, String citizenName) {
+        var handler = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (handler == null) return "You are in no faction.";
+        if (!spyOfficer(p, handler)) return "Espionage is leader/officer business.";
+        for (NpcRecord r : agentsOf(handler.id())) {
+            if (!r.name().equalsIgnoreCase(citizenName)) continue;
+            clearCover(r);
+            rehome(r, handler);
+            save();
+            return null;
+        }
+        return "No agent of yours named '" + citizenName + "'.";
+    }
+
+    /** Assign an agent's mission. NO assassination exists in the vocabulary — the enum is closed. */
+    public String setAgentMission(Player p, String citizenName, String missionName) {
+        var handler = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (handler == null) return "You are in no faction.";
+        if (!spyOfficer(p, handler)) return "Espionage is leader/officer business.";
+        var mission = EspionageMath.Mission.parse(missionName);
+        if (mission == null) return "Missions: observe | steal-funds | steal-documents | sabotage | boost. (There is no assassination mission — observation, theft, sabotage, influence only.)";
+        for (NpcRecord r : agentsOf(handler.id())) {
+            if (!r.name().equalsIgnoreCase(citizenName)) continue;
+            var target = factions.byId(UUID.fromString(r.coverTarget()));
+            boolean targetPlayer = target != null && !phase9.isNpcFaction(target.id().toString());
+            if (!EspionageMath.directorAllowed(mission, directorControlled(handler.id()), targetPlayer))
+                return "DIRECTOR NEVER: a Director-run faction's agents only OBSERVE player factions — steal/sabotage/boost against players is refused by construction (§25.11).";
+            r.setCoverMission(mission.name());
+            save();
+            return null;
+        }
+        return "No agent of yours named '" + citizenName + "'.";
+    }
+
+    /** On-demand report pull (config cooldown per handler→target): files a full report set from the deepest agent. */
+    public String demandReport(Player p, String targetName) {
+        var handler = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (handler == null) return "You are in no faction.";
+        if (!spyOfficer(p, handler)) return "Espionage is leader/officer business.";
+        var target = factionByName(targetName);
+        if (target == null) return "No faction named '" + targetName + "'.";
+        NpcRecord best = null;
+        for (NpcRecord r : agentsOf(handler.id()))
+            if (r.coverTarget().equals(target.id().toString())
+                    && (best == null || accessOf(r).depth() > accessOf(best).depth())) best = r;
+        if (best == null) return "No agent of yours inside " + target.name() + ".";
+        String key = handler.id() + "|" + target.id();
+        long last = esp.lastDemandDay.getOrDefault(key, -1000L);
+        if (town.dayIndex - last < plugin.getConfig().getInt("espionage.report-cooldown-days", 1))
+            return "Your agent needs time to compile — on-demand reports cool down for " + plugin.getConfig().getInt("espionage.report-cooldown-days", 1) + " day(s). The daily cycle files reports regardless.";
+        esp.lastDemandDay.put(key, town.dayIndex);
+        for (String topic : EspionageMath.topicsFor(accessOf(best))) fileReport(best, target, topic);
+        save();
+        return null;
+    }
+
+    /** Fund (or stop) counter-intelligence sweeps for the caller's own faction: treasury/day, resolved on the daily cycle. */
+    public String fundSweep(Player p, double perDay) {
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) return "You are in no faction.";
+        if (!spyOfficer(p, f)) return "Sweep funding is leader/officer business.";
+        if (perDay <= 0) esp.sweepFunding.remove(f.id().toString());
+        else esp.sweepFunding.put(f.id().toString(), perDay);
+        save();
+        return null;
+    }
+
+    private int stockpileUnits(UUID factionId) {
+        Map<String, String> store = town.storeFor(factionKey(factionId));
+        int units = 0;
+        for (String key : List.of("food", "material")) {
+            Inventory inv = BuildEngine.chestInventoryAt(store.getOrDefault(key, ""));
+            if (inv == null) continue;
+            for (ItemStack it : inv.getContents()) if (it != null) units += it.getAmount();
+        }
+        return units;
+    }
+
+    private int guardsOf(UUID factionId) {
+        int n = 0;
+        for (NpcRecord r : citizensOf(factionId)) if (r.role() == NpcRole.GUARD && r.state() == NpcState.ACTIVE) n++;
+        return n;
+    }
+
+    /** Remove up to n items from a faction store chest (sabotage sink — items are destroyed, never moved to the handler). */
+    private int removeStock(UUID factionId, String storeKey, int n) {
+        Map<String, String> store = town.storeFor(factionKey(factionId));
+        Inventory inv = BuildEngine.chestInventoryAt(store.getOrDefault(storeKey, ""));
+        if (inv == null || n <= 0) return 0;
+        int removed = 0;
+        for (int i = 0; i < inv.getSize() && removed < n; i++) {
+            ItemStack it = inv.getItem(i);
+            if (it == null) continue;
+            int take = Math.min(n - removed, it.getAmount());
+            it.setAmount(it.getAmount() - take);
+            if (it.getAmount() <= 0) inv.setItem(i, null);
+            removed += take;
+        }
+        return removed;
+    }
+
+    /** File one banded report from an agent on a topic. Turned agents file FALSE reports (internal flag only). */
+    private void fileReport(NpcRecord agent, FactionsHook.FactionInfo tf, String topic) {
+        var access = accessOf(agent);
+        if (!EspionageMath.topicsFor(access).contains(topic) && !"DOCUMENTS".equals(topic)) return;
+        EspionageStore.ReportEntry e = new EspionageStore.ReportEntry();
+        e.id = esp.nextReportId();
+        e.handler = agent.coverHandler();
+        e.target = tf.id().toString();
+        e.agentId = agent.id().toString();
+        e.agentName = agent.name();
+        e.access = access.name();
+        e.topic = topic;
+        e.day = town.dayIndex;
+        e.falseReport = agent.coverTurned();
+        double value = 0, width = 0;
+        switch (topic) {
+            case "PUBLIC" -> {
+                value = citizensOf(tf.id()).size();
+                e.detail = tf.name() + " (" + tf.governmentId() + ") — public facts: " + (long) value + " citizens, "
+                        + tf.claimCount() + " claims, tier " + tierOf(tf.id()) + ". Public facts are exact.";
+            }
+            case "TREASURY" -> {
+                value = tf.treasuryBalance();
+                width = EspionageMath.bandWidth(value, access,
+                        plugin.getConfig().getDouble("espionage.band-percent-worker", 0.30),
+                        plugin.getConfig().getDouble("espionage.band-percent-officer", 0.15));
+                e.detail = "Treasury band of " + tf.name() + " (banded, never exact above RESIDENT).";
+            }
+            case "STOCKPILE" -> {
+                value = stockpileUnits(tf.id());
+                width = EspionageMath.bandWidth(value, access,
+                        plugin.getConfig().getDouble("espionage.band-percent-worker", 0.30),
+                        plugin.getConfig().getDouble("espionage.band-percent-officer", 0.15));
+                e.detail = "Stockpile level of " + tf.name() + " (food + material stores, banded).";
+            }
+            case "GARRISON" -> {
+                value = guardsOf(tf.id()) + (factions.available() ? factions.activeSoldiers(tf.id()) : 0);
+                width = EspionageMath.bandWidth(value, access,
+                        plugin.getConfig().getDouble("espionage.band-percent-worker", 0.30),
+                        plugin.getConfig().getDouble("espionage.band-percent-officer", 0.15));
+                e.detail = "Garrison strength of " + tf.name() + " (posted guards + active soldiers, banded).";
+            }
+            case "IDEOLOGY_FAITH" -> {
+                var entry = sympathyEntry(tf, !phase9.isNpcFaction(tf.id().toString()));
+                String challenger = entry == null ? "" : IdeologyPressure.leadingChallenger(entry.sympathy, tf.governmentId());
+                value = entry == null || challenger.isBlank() ? 0 : IdeologyPressure.shareOf(entry.sympathy, challenger);
+                width = EspionageMath.bandWidth(Math.max(10, value), access,
+                        plugin.getConfig().getDouble("espionage.band-percent-worker", 0.30),
+                        plugin.getConfig().getDouble("espionage.band-percent-officer", 0.15));
+                String faithName = faith.available() ? faith.majorityFaithOf(tf.id()) : "";
+                e.detail = "Internal state of " + tf.name() + ": leading movement "
+                        + (challenger.isBlank() ? "none" : IdeologyPressure.movementName(challenger) + " (" + challenger + ")")
+                        + " sympathy banded below; majority faith " + (faithName.isBlank() ? "none recorded" : faithName) + ".";
+            }
+            case "DOCUMENTS" -> {
+                List<String> wars = new ArrayList<>();
+                if (factions.available()) for (var o : factions.allFactions())
+                    if (!o.id().equals(tf.id()) && factions.atWarBetween(tf.id(), o.id())) wars.add(o.name());
+                List<String> ballots = new ArrayList<>();
+                for (var b : phase9.openBallots(tf.id().toString())) ballots.add(b.kind + ": " + b.question);
+                e.detail = "Stolen documents from " + tf.name() + " — war plans: "
+                        + (wars.isEmpty() ? "at war with no one" : "at war with " + String.join(", ", wars))
+                        + "; open ballot intentions: " + (ballots.isEmpty() ? "no open ballots" : String.join("; ", ballots)) + ".";
+            }
+            default -> { return; }
+        }
+        if (e.falseReport && width >= 0 && !"PUBLIC".equals(topic) && !"DOCUMENTS".equals(topic)) {
+            double w = width > 0 ? width : Math.max(1, value * 0.15);
+            double[] fb = EspionageMath.falseBand(value, w);
+            e.bandLow = fb[0]; e.bandHigh = fb[1]; e.width = w;
+        } else {
+            double[] b = EspionageMath.band(value, width);
+            e.bandLow = b[0]; e.bandHigh = b[1]; e.width = width;
+        }
+        esp.reports.add(e);
+    }
+
+    /** A caught agent: TURNED (double agent — stays, feeds false reports) or EXPOSED (Justice record + expelled home). */
+    private void caughtAgent(NpcRecord agent, FactionsHook.FactionInfo target, String how) {
+        if (!agent.coverTurned() && random.nextDouble() < plugin.getConfig().getDouble("espionage.turned-chance", 0.35)) {
+            agent.setCoverTurned(true);
+            var te = phase9.npcFaction(target.id().toString());
+            if (te != null) NpcFactionStore.logFaction(te, town.dayIndex,
+                    "Counter-intelligence: a foreign agent was TURNED in a " + how + " and now feeds false reports home.");
+            plugin.getLogger().info("Espionage: agent " + agent.name() + " in " + target.name() + " was TURNED (" + how + ").");
+            return;
+        }
+        exposeAgent(agent, target, how);
+    }
+
+    /** Exposure: Justice offense record under the TARGET's law, grievance, and the agent is expelled home. */
+    private void exposeAgent(NpcRecord agent, FactionsHook.FactionInfo target, String how) {
+        var handler = factions.byId(UUID.fromString(agent.coverHandler()));
+        String offenseId = plugin.getConfig().getString("espionage.justice-offense", "espionage");
+        String recId = justice.recordOffense(target.id(), "npc:" + agent.id(), agent.name(), offenseId);
+        town.grievances.add(target.id() + "|" + agent.coverHandler() + "|" + System.currentTimeMillis());
+        postEvent("espionage", "SPY EXPOSED in " + target.name() + ": " + agent.name() + ", run by "
+                + (handler == null ? "a foreign handler" : handler.name()) + ", was caught (" + how + ") and expelled home"
+                + (recId.isBlank()
+                    ? (justice.available() ? " — no '" + offenseId + "' article stands in " + target.name() + "'s law code, so Justice holds no record (no crime without a law; see SPEC §28.18 remainder)."
+                                             : " — ArgutusJustice is absent, so the record lives in NPCs' ledger only.")
+                    : " — Justice offense record " + recId + " stands under " + target.name() + "'s law."));
+        clearCover(agent);
+        if (handler != null) rehome(agent, handler);
+    }
+
+    /** Daily espionage pass: deepening, reports, mission resolution, exposure rolls, sweeps. Called from runDaily. */
+    public void espionageDaily() {
+        if (!espOn() || !factions.available()) return;
+        esp.prune(town.dayIndex, plugin.getConfig().getInt("espionage.report-retention-days", 30));
+        // --- agents: deepen, act, report, risk exposure ---
+        for (NpcRecord agent : new ArrayList<>(records.values())) {
+            if (!agent.isAgent() || agent.state() == NpcState.DEAD || agent.state() == NpcState.QUIT) continue;
+            var target = factions.byId(UUID.fromString(agent.coverTarget()));
+            var handler = factions.byId(UUID.fromString(agent.coverHandler()));
+            if (target == null || handler == null) { clearCover(agent); continue; }
+            agent.setCoverDays(agent.coverDays() + 1);
+            var mission = EspionageMath.Mission.parse(agent.coverMission());
+            if (mission == null) mission = EspionageMath.Mission.OBSERVE;
+            // Director NEVER, enforced on the cycle too (a mission set before a control change cannot run offensively).
+            if (!EspionageMath.directorAllowed(mission, directorControlled(handler.id()),
+                    !phase9.isNpcFaction(target.id().toString()))) mission = EspionageMath.Mission.OBSERVE;
+            switch (mission) {
+                case OBSERVE -> agent.setCoverDays(agent.coverDays()
+                        + plugin.getConfig().getInt("espionage.observe-deepen-bonus-days", 1));
+                case STEAL_FUNDS -> {
+                    double amount = EspionageMath.stealAmount(target.treasuryBalance(),
+                            plugin.getConfig().getDouble("espionage.steal-percent", 0.02),
+                            plugin.getConfig().getDouble("espionage.steal-cap", 200));
+                    if (amount > 0 && factions.treasuryWithdraw(target.id(), amount)) {
+                        factions.treasuryDeposit(handler.id(), amount); // a TRANSFER — the ledger balances
+                        if (random.nextDouble() < plugin.getConfig().getDouble("espionage.steal-attribution-chance", 0.25)) {
+                            town.grievances.add(target.id() + "|" + handler.id() + "|" + System.currentTimeMillis());
+                            postEvent("espionage", "Coins are missing from " + target.name() + "'s treasury — the trail points at "
+                                    + handler.name() + ". A grievance is recorded (theft by agent, attribution roll).");
+                        }
+                    }
+                }
+                case STEAL_DOCUMENTS -> fileReport(agent, target, "DOCUMENTS");
+                case SABOTAGE -> {
+                    int stock = stockpileUnits(target.id());
+                    int loss = EspionageMath.sabotageLoss(stock,
+                            plugin.getConfig().getDouble("espionage.sabotage-percent", 0.10),
+                            plugin.getConfig().getInt("espionage.sabotage-cap-items", 64));
+                    int removed = removeStock(target.id(), "material", loss);
+                    if (removed < loss) removed += removeStock(target.id(), "food", loss - removed);
+                    if (removed > 0 && random.nextDouble() < plugin.getConfig().getDouble("espionage.sabotage-fire-chance", 0.20)) {
+                        int burned = removeStock(target.id(), "food", Math.min(removed, plugin.getConfig().getInt("espionage.sabotage-cap-items", 64)));
+                        postEvent("espionage", "FIRE in " + target.name() + "'s stores — sabotage is suspected; "
+                                + (removed + burned) + " items are gone (bounded loss, fire-risk roll).");
+                    }
+                }
+                case BOOST -> {
+                    var entry = sympathyEntry(target, !phase9.isNpcFaction(target.id().toString()));
+                    if (entry != null) {
+                        double drift = plugin.getConfig().getDouble("espionage.boost-drift-percent", 0.4)
+                                * EspionageMath.boostMultiplier(accessOf(agent),
+                                        plugin.getConfig().getDouble("espionage.boost-bonus-per-depth", 0.25));
+                        entry.sympathy = IdeologyPressure.applyDrift(entry.sympathy, handler.governmentId().toLowerCase(), drift);
+                    }
+                    // Faith proselytizing pressure: the agent's own faith, whispered to one neighbor at a time.
+                    if (!agent.faith().isBlank() && random.nextDouble() < plugin.getConfig().getDouble("espionage.faith-convert-chance", 0.10)) {
+                        for (NpcRecord c : citizensOf(target.id())) {
+                            if (c.id().equals(agent.id()) || c.faith().equals(agent.faith())) continue;
+                            c.setFaith(agent.faith());
+                            break;
+                        }
+                    }
+                }
+            }
+            // Daily report: one topic per day, rotating through what the access level may see.
+            var topics = EspionageMath.topicsFor(accessOf(agent));
+            if (!topics.isEmpty()) {
+                String topic = topics.get((int) Math.floorMod(town.dayIndex + agent.id().hashCode(), topics.size()));
+                fileReport(agent, target, topic);
+            }
+            // Exposure roll for the day's work.
+            double base = switch (mission) {
+                case OBSERVE -> plugin.getConfig().getDouble("espionage.exposure-observe", 0.02);
+                case STEAL_FUNDS -> plugin.getConfig().getDouble("espionage.exposure-steal-funds", 0.10);
+                case STEAL_DOCUMENTS -> plugin.getConfig().getDouble("espionage.exposure-steal-documents", 0.08);
+                case SABOTAGE -> plugin.getConfig().getDouble("espionage.exposure-sabotage", 0.15);
+                case BOOST -> plugin.getConfig().getDouble("espionage.exposure-boost", 0.06);
+            };
+            double chance = EspionageMath.exposureChance(base, EspionageMath.defenseMultiplier(guardsOf(target.id()),
+                    plugin.getConfig().getDouble("espionage.exposure-per-guard", 0.01)));
+            if (random.nextDouble() < chance) caughtAgent(agent, target, "mission exposure");
+        }
+        // --- counter-intelligence sweeps: funded factions hunt foreign agents resident in them ---
+        for (var f : factions.allFactions()) {
+            double perDay = esp.sweepFunding.getOrDefault(f.id().toString(), 0.0);
+            if (perDay <= 0) continue;
+            if (!factions.treasuryWithdraw(f.id(), perDay)) { esp.sweepFunding.remove(f.id().toString()); continue; }
+            int guards = guardsOf(f.id());
+            int investigators = 0;
+            for (NpcRecord c : citizensOf(f.id())) if (!isChild(c) && c.education() > 0) investigators++;
+            double chance = EspionageMath.sweepCatchChance(guards, investigators,
+                    plugin.getConfig().getDouble("espionage.sweep-base-per-staff", 0.04),
+                    f.governmentId().equalsIgnoreCase("technocracy"),
+                    plugin.getConfig().getDouble("espionage.technocracy-surveillance-mult", 1.5),
+                    f.governmentId().equalsIgnoreCase("fascist"),
+                    plugin.getConfig().getDouble("espionage.fascist-loyalty-bonus", 0.10),
+                    plugin.getConfig().getDouble("espionage.sweep-catch-cap", 0.85));
+            for (NpcRecord agent : new ArrayList<>(records.values())) {
+                if (!agent.isAgent() || !agent.coverTarget().equals(f.id().toString())) continue;
+                if (random.nextDouble() < chance) caughtAgent(agent, f, "counter-intelligence sweep");
+            }
+        }
+    }
+
+    /** Espionage page lines (hub + /npc spy parity): the HANDLER's agents + reports + own sweep funding. Secrets stay with the handler. */
+    public List<String> espionageLines(Player p) {
+        List<String> out = new ArrayList<>();
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) { out.add("You are in no faction."); return out; }
+        if (!spyOfficer(p, f)) { out.add("Espionage is leader/officer business — this page is closed to your rank."); return out; }
+        out.add("Espionage — " + f.name() + " (your network; reports are yours alone, banded, never exact above RESIDENT):");
+        var agents = agentsOf(f.id());
+        if (agents.isEmpty()) out.add("  No citizen agents planted. Plant one: /npc spy plant <citizen> <target faction>");
+        for (NpcRecord a : agents) {
+            var t = factions.byId(UUID.fromString(a.coverTarget()));
+            out.add("  " + a.name() + " → " + (t == null ? a.coverTarget() : t.name()) + " · access " + accessOf(a)
+                    + " · mission " + (a.coverMission().isBlank() ? "OBSERVE" : a.coverMission())
+                    + " · planted day " + a.coverPlantedDay() + " (" + a.coverDays() + " days in cover)");
+        }
+        out.add("  Factions infiltrator access (player agents) combines with the above — effective access is the deeper of the two.");
+        out.add("  Counter-intelligence: your sweep funding is " + (long) (double) esp.sweepFunding.getOrDefault(f.id().toString(), 0.0)
+                + "/day; foreign agents resident here face your guards (" + guardsOf(f.id()) + " posted).");
+        out.addAll(reportLines(p));
+        return out;
+    }
+
+    /** Reports for the HANDLER faction only — other factions never see them (there is no other reader of this store). */
+    public List<String> reportLines(Player p) {
+        List<String> out = new ArrayList<>();
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) { out.add("You are in no faction."); return out; }
+        if (!spyOfficer(p, f)) { out.add("Reports are secrets — leader/officer eyes only."); return out; }
+        var mine = esp.reportsFor(f.id().toString());
+        if (mine.isEmpty()) { out.add("Reports: none filed yet — agents report on the daily cycle, or pull one: /npc spy report <faction>"); return out; }
+        out.add("Reports (newest first; bands widen as reports age — stale intel is wide intel):");
+        for (int i = mine.size() - 1; i >= 0 && i >= mine.size() - 12; i--) {
+            var e = mine.get(i);
+            var t = factions.byId(UUID.fromString(e.target));
+            int age = (int) Math.max(0, town.dayIndex - e.day);
+            double w = EspionageMath.decayedWidth(e.width, age,
+                    plugin.getConfig().getDouble("espionage.band-decay-fraction-per-day", 0.05));
+            boolean stale = EspionageMath.stale(age, plugin.getConfig().getInt("espionage.report-stale-days", 7));
+            String band = e.width <= 0 && !"DOCUMENTS".equals(e.topic) ? String.format("%.0f", e.bandLow)
+                    : String.format("%.0f–%.0f", Math.max(0, (e.bandLow + e.bandHigh) / 2 - w), (e.bandLow + e.bandHigh) / 2 + w);
+            out.add("  [" + e.id + " · day " + e.day + (stale ? " · STALE" : "") + "] " + e.topic + " on "
+                    + (t == null ? e.target : t.name()) + " via " + e.agentName + " (" + e.access + "): " + e.detail + " Band: " + band + ".");
+        }
+        return out;
+    }
+
+    /** Console/RCON status (house pattern): counts only — report contents are handler secrets even here. */
+    public List<String> spyStatusLines() {
+        List<String> out = new ArrayList<>();
+        out.add("Espionage (§25.11): " + (espOn() ? "enabled" : "DISABLED in config")
+                + " · Justice hook " + (justice.available() ? "live" : "absent"));
+        if (factions.available()) for (var f : factions.allFactions()) {
+            int outN = agentsOf(f.id()).size();
+            int inN = 0;
+            for (NpcRecord r : records.values()) if (r.isAgent() && r.coverTarget().equals(f.id().toString())) inN++;
+            out.add("  " + f.name() + ": agents out " + outN + " · foreign agents resident " + inN
+                    + " · reports held " + esp.reportsFor(f.id().toString()).size()
+                    + " · sweep funding " + (long) (double) esp.sweepFunding.getOrDefault(f.id().toString(), 0.0) + "/day");
+        }
+        return out;
+    }
+
+    // ---------- Director surfaces data (hub + text parity) ----------
+
+    public List<String> directorPanelLines(FactionsHook.FactionInfo f) {
+        List<String> out = new ArrayList<>();
+        if (phase9.isNpcFaction(f.id().toString())) {
+            var e = phase9.npcFaction(f.id().toString());
+            out.add(f.name() + " — NPC faction · control " + e.control + " · stage " + e.stage + " · founded day " + e.foundedDay);
+            var dash = dashboardFor(f, true);
+            out.add("Citizens " + dash.citizens() + "/" + handicap().citizenCap() + " · claims " + dash.claims() + "/" + dash.claimCap()
+                    + " · food " + dash.foodDays() + "d · beds " + dash.beds() + " · unemployed " + dash.unemployed());
+            for (int i = Math.max(0, e.log.size() - 8); i < e.log.size(); i++) out.add("· " + e.log.get(i));
+            return out;
+        }
+        var e = phase9.directorFor(f.id().toString());
+        var dash = dashboardFor(f, false);
+        out.add("Mandate: " + e.mandate + " · Posture: " + e.posture + " · Target: " + (e.populationTarget <= 0 ? "(none)" : e.populationTarget));
+        out.add("Budgets: daily " + (long) e.dailyBudgetCap + " · per-action " + (long) e.actionCap
+                + " · spent today " + (long) e.spentToday + " · request auto-approve ≤ " + (long) e.requestAutoApproveCap);
+        out.add("Dashboard: food " + dash.foodDays() + "d · free beds " + dash.freeBeds() + " · unemployed " + dash.unemployed()
+                + " · treasury " + (long) dash.treasury() + " (floor " + (long) dash.reserveFloor() + ")");
+        if (!e.lastPauseReason.isBlank()) out.add("Paused: " + e.lastPauseReason);
+        out.add("— Briefing —");
+        out.addAll(e.briefing.isEmpty() ? List.of("(first briefing lands at the next daily cycle)") : e.briefing);
+        out.add("— Claim approval queue (" + e.claimQueue.size() + ") —");
+        for (String q : e.claimQueue) out.add("· " + q + " — approve with /npc director approveclaim");
+        out.add("— Activity log —");
+        for (int i = Math.max(0, e.activityLog.size() - 8); i < e.activityLog.size(); i++) out.add("· " + e.activityLog.get(i));
+        return out;
+    }
+
+    public List<String> npcFactionOverviewLines() {
+        List<String> out = new ArrayList<>();
+        if (phase9.npcFactions.isEmpty()) { out.add("No NPC factions seeded yet (seeding runs on enable / the daily cycle)."); return out; }
+        for (var e : phase9.npcFactions.values()) {
+            if (e.factionId.startsWith("shadow:")) continue; // player-faction sympathy book, not an NPC faction
+            var f = factions.available() ? factions.byId(UUID.fromString(e.factionId)) : null;
+            int pop = f == null ? 0 : citizensOf(f.id()).size();
+            out.add(e.name + " (" + e.governmentId + ") · " + e.stage + " · control " + e.control
+                    + " · citizens " + pop + " · claims " + (f == null ? "?" : f.claimCount()) + " · origin " + e.origin);
+        }
+        return out;
+    }
+
+    public List<String> directorStatusLines() {
+        List<String> out = new ArrayList<>();
+        out.add("Phase 9 Director status — day " + town.dayIndex + ", seeded=" + phase9.seeded);
+        out.addAll(npcFactionOverviewLines());
+        long mandates = phase9.directors.values().stream().filter(d -> d.mandate != FactionDirectorMath.Mandate.OFF).count();
+        out.add("Player-faction mandates active: " + mandates + " · state companies: " + phase9.stateCompanies.size());
+        out.add("Handicap: claim fraction " + handicap().claimCapFraction() + ", citizen cap " + handicap().citizenCap()
+                + ", cadence ×" + handicap().buildCadenceMult() + ", expansion every " + handicap().expansionIntervalDays() + "d");
+        out.add("NEVER list enforced by absence: " + (GrowthLoopMath.vocabularyIsClean() ? "vocabulary clean (no war/nationalize/government/dismiss/kill/ballot actions)" : "VOCABULARY VIOLATION"));
+        return out;
+    }
+
+    /** Leader one-click claim approval: the ONLY path that buys a claim for a player faction. */
+    public String approveQueuedClaim(Player leader) {
+        var f = factions.available() ? factions.factionOf(leader.getUniqueId()) : null;
+        if (f == null || !f.leader().equals(leader.getUniqueId())) return "Only a faction leader can approve claims.";
+        var e = phase9.directorFor(f.id().toString());
+        if (e.claimQueue.isEmpty()) return "The claim queue is empty.";
+        String q = e.claimQueue.get(0);
+        String[] parts = q.split(",");
+        World w = Bukkit.getWorld(parts[0]);
+        if (w == null) { e.claimQueue.remove(0); return "That queued claim's world is gone — dropped from the queue."; }
+        Location loc = new Location(w, Integer.parseInt(parts[1]), w.getHighestBlockYAt(Integer.parseInt(parts[1]), Integer.parseInt(parts[2])) + 1, Integer.parseInt(parts[2]));
+        double cost = plugin.getConfig().getDouble("npc-faction.claim-cost", 50);
+        int cap = factions.claimLimitOf(f.id());
+        if (cost > 0 && !factions.treasuryWithdraw(f.id(), cost)) return "Treasury cannot afford the claim cost " + (long) cost + ".";
+        var res = factions.claimForFaction(f.id(), loc, cap < 0 ? Integer.MAX_VALUE : cap);
+        if (res != FactionsHook.ClaimResult.CLAIMED && res != FactionsHook.ClaimResult.ALREADY_OWNED) {
+            if (cost > 0) factions.treasuryDeposit(f.id(), cost);
+            return "Claim failed: " + res + " (cost refunded; entry stays queued).";
+        }
+        e.claimQueue.remove(0);
+        NpcFactionStore.logActivity(e, town.dayIndex, "CLAIM_APPROVED", cost, "Leader approved queued claim at " + parts[1] + "," + parts[2], "-", "-");
+        save();
+        return null;
+    }
+
+    /** Undo the newest reversible Director action (posted contract → cancel + refund; queued claim/project → dequeue/cancel). */
+    public String undoDirectorAction(Player leader) {
+        var f = factions.available() ? factions.factionOf(leader.getUniqueId()) : null;
+        if (f == null || !f.leader().equals(leader.getUniqueId())) return "Only the faction leader can undo Director actions.";
+        var e = phase9.directorFor(f.id().toString());
+        for (int i = e.activityLog.size() - 1; i >= 0; i--) {
+            String[] parts = e.activityLog.get(i).split("\\|", 6);
+            if (parts.length < 6) continue;
+            String kind = parts[4], ref = parts[5];
+            if (kind.equals("CONTRACT")) {
+                try {
+                    UUID ct = UUID.fromString(ref);
+                    double cost = Double.parseDouble(parts[2]);
+                    if (companies.available() && companies.cancelOpenContract(ct)) {
+                        factions.treasuryDeposit(f.id(), cost);
+                        e.activityLog.set(i, parts[0] + "|UNDONE|0|Undid contract " + ref + "|-|-");
+                        save();
+                        return null;
+                    }
+                } catch (IllegalArgumentException ignored) { }
+                return "That contract is no longer open — it cannot be undone.";
+            }
+            if (kind.equals("QUEUE")) {
+                e.claimQueue.remove(ref);
+                e.activityLog.set(i, parts[0] + "|UNDONE|0|Removed queued claim " + ref + "|-|-");
+                save();
+                return null;
+            }
+            if (kind.equals("PROJECT")) {
+                for (Map<String, Object> proj : town.projects) {
+                    if (ref.equals(String.valueOf(proj.get("id"))) && "ACTIVE".equals(proj.get("state"))) {
+                        build.cancelProject(proj);
+                        e.activityLog.set(i, parts[0] + "|UNDONE|0|Cancelled project " + ref + "|-|-");
+                        save();
+                        return null;
+                    }
+                }
+                return "That project is no longer active — it cannot be undone.";
+            }
+        }
+        return "Nothing reversible to undo.";
+    }
+
 
     // ------------------------------------------------------------ per-faction NPC toggle (Tyler 2026-11-27)
 
@@ -2977,6 +5556,10 @@ public final class NpcManager implements Listener {
                 if (!companies.available()) yield false;
                 var co = companies.byId(UUID.fromString(r.ownerId()));
                 yield co != null && co.ceo().equals(p.getUniqueId());
+            }
+            case BAND -> {
+                var b = merc.band(r.ownerId());
+                yield b != null && b.captainKey.equals("PLAYER:" + p.getUniqueId());
             }
         };
     }

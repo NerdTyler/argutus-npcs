@@ -8,7 +8,7 @@ import java.util.UUID;
 public final class NpcRecord {
     private UUID id; private NpcKind kind; private NpcRole role;
     private OwnerType ownerType; private String ownerId; private String name;
-    private String race; private String trait; private int level; private long xp;
+    private String race; private String subrace; private String trait; private int level; private long xp;
     private String homeClaim; private String bedRef; private double wage;
     private int unpaidDays; private NpcState state; private double purseBalance;
     private String entityRef; private String anchorRef; private String zoneRef; private String chestRef;
@@ -17,32 +17,37 @@ public final class NpcRecord {
     private int ageDays; private long createdDay; private double health;
     private String faith; private String ideology; private String parentA; private String parentB;
     private String partnerId; private boolean sick; private double education; private boolean playerLineage; private String ambassadorTo; private boolean marriageRegistered; private boolean registeredLineage; private String lineId; private String marriedLineId; private String fosterHost; private String fosterStatus;
+    // §25.11 espionage cover state — rides this same map-based store (pre-provisioned in v1.1, SPEC §25.11).
+    // The citizen physically LIVES in coverTarget (owner = target faction); coverHandler runs them.
+    private String coverHandler; private String coverTarget; private String coverMission; private long coverPlantedDay; private int coverDays; private boolean coverTurned;
 
     public NpcRecord(UUID id, NpcKind kind, NpcRole role, OwnerType ownerType, String ownerId, String name){
         this.id=id; this.kind=kind; this.role=role; this.ownerType=ownerType; this.ownerId=ownerId; this.name=name;
-        this.race="HUMAN"; this.trait="NONE"; this.level=1; this.xp=0; this.homeClaim=""; this.bedRef="";
+        this.race="HUMAN"; this.subrace=""; this.trait="NONE"; this.level=1; this.xp=0; this.homeClaim=""; this.bedRef="";
         this.wage=0; this.unpaidDays=0; this.state=NpcState.ACTIVE; this.purseBalance=0;
         this.entityRef=""; this.anchorRef=""; this.zoneRef=""; this.chestRef="";
         this.ageDays=20; this.createdDay=-1; this.health=75.0;
         this.faith=""; this.ideology=""; this.parentA=""; this.parentB=""; this.partnerId=""; this.sick=false; this.education=0; this.playerLineage=false; this.ambassadorTo=""; this.marriageRegistered=true; this.registeredLineage=true; this.lineId=""; this.marriedLineId=""; this.fosterHost=""; this.fosterStatus="";
+        this.coverHandler=""; this.coverTarget=""; this.coverMission=""; this.coverPlantedDay=-1; this.coverDays=0; this.coverTurned=false;
     }
     public Map<String,Object> toMap(){
         Map<String,Object> m=new LinkedHashMap<>();
         m.put("id",id.toString()); m.put("kind",kind.name()); m.put("role",role.name());
         m.put("owner-type",ownerType.name()); m.put("owner-id",ownerId); m.put("name",name);
-        m.put("race",race); m.put("trait",trait); m.put("level",level); m.put("xp",xp);
+        m.put("race",race); m.put("subrace",subrace); m.put("trait",trait); m.put("level",level); m.put("xp",xp);
         m.put("home-claim",homeClaim); m.put("bed",bedRef); m.put("wage",wage);
         m.put("unpaid-days",unpaidDays); m.put("state",state.name()); m.put("purse",purseBalance);
         m.put("entity",entityRef); m.put("anchor",anchorRef); m.put("zone",zoneRef); m.put("chest",chestRef);
         m.put("age-days",ageDays); m.put("created-day",createdDay); m.put("health",health);
         m.put("faith",faith); m.put("ideology",ideology); m.put("parent-a",parentA); m.put("parent-b",parentB);
-        m.put("partner",partnerId); m.put("sick",sick); m.put("education",education); m.put("playerLineage",playerLineage); m.put("ambassadorTo",ambassadorTo); m.put("marriageRegistered",marriageRegistered); m.put("registeredLineage",registeredLineage); m.put("lineId",lineId); m.put("marriedLineId",marriedLineId); m.put("fosterHost",fosterHost); m.put("fosterStatus",fosterStatus); return m;
+        m.put("partner",partnerId); m.put("sick",sick); m.put("education",education); m.put("playerLineage",playerLineage); m.put("ambassadorTo",ambassadorTo); m.put("marriageRegistered",marriageRegistered); m.put("registeredLineage",registeredLineage); m.put("lineId",lineId); m.put("marriedLineId",marriedLineId); m.put("fosterHost",fosterHost); m.put("fosterStatus",fosterStatus);
+        m.put("cover-handler",coverHandler); m.put("cover-target",coverTarget); m.put("cover-mission",coverMission); m.put("cover-planted-day",coverPlantedDay); m.put("cover-days",coverDays); m.put("cover-turned",coverTurned); return m;
     }
     public static NpcRecord fromMap(Map<String,Object> m){
         NpcRecord r=new NpcRecord(UUID.fromString((String)m.get("id")),
             NpcKind.valueOf((String)m.get("kind")), NpcRole.valueOf((String)m.get("role")),
             OwnerType.valueOf((String)m.get("owner-type")), (String)m.get("owner-id"), (String)m.get("name"));
-        r.race=(String)m.getOrDefault("race","HUMAN"); r.trait=(String)m.getOrDefault("trait","NONE");
+        r.race=(String)m.getOrDefault("race","HUMAN"); r.subrace=(String)m.getOrDefault("subrace",""); r.trait=(String)m.getOrDefault("trait","NONE");
         r.level=((Number)m.getOrDefault("level",1)).intValue(); r.xp=((Number)m.getOrDefault("xp",0)).longValue();
         r.homeClaim=(String)m.getOrDefault("home-claim",""); r.bedRef=(String)m.getOrDefault("bed","");
         r.wage=((Number)m.getOrDefault("wage",0)).doubleValue(); r.unpaidDays=((Number)m.getOrDefault("unpaid-days",0)).intValue();
@@ -54,13 +59,15 @@ public final class NpcRecord {
         r.health=((Number)m.getOrDefault("health",75.0)).doubleValue();
         r.faith=(String)m.getOrDefault("faith",""); r.ideology=(String)m.getOrDefault("ideology","");
         r.parentA=(String)m.getOrDefault("parent-a",""); r.parentB=(String)m.getOrDefault("parent-b","");
-        r.partnerId=(String)m.getOrDefault("partner",""); r.sick=Boolean.TRUE.equals(m.get("sick")); r.education=m.get("education") instanceof Number n?n.doubleValue():0; r.playerLineage=Boolean.TRUE.equals(m.get("playerLineage")); r.ambassadorTo=(String)m.getOrDefault("ambassadorTo",""); r.marriageRegistered=!Boolean.FALSE.equals(m.get("marriageRegistered")); r.registeredLineage=!Boolean.FALSE.equals(m.get("registeredLineage")); r.lineId=(String)m.getOrDefault("lineId",""); r.marriedLineId=(String)m.getOrDefault("marriedLineId",""); r.fosterHost=(String)m.getOrDefault("fosterHost",""); r.fosterStatus=(String)m.getOrDefault("fosterStatus",""); return r;
+        r.partnerId=(String)m.getOrDefault("partner",""); r.sick=Boolean.TRUE.equals(m.get("sick")); r.education=m.get("education") instanceof Number n?n.doubleValue():0; r.playerLineage=Boolean.TRUE.equals(m.get("playerLineage")); r.ambassadorTo=(String)m.getOrDefault("ambassadorTo",""); r.marriageRegistered=!Boolean.FALSE.equals(m.get("marriageRegistered")); r.registeredLineage=!Boolean.FALSE.equals(m.get("registeredLineage")); r.lineId=(String)m.getOrDefault("lineId",""); r.marriedLineId=(String)m.getOrDefault("marriedLineId",""); r.fosterHost=(String)m.getOrDefault("fosterHost",""); r.fosterStatus=(String)m.getOrDefault("fosterStatus","");
+        r.coverHandler=(String)m.getOrDefault("cover-handler",""); r.coverTarget=(String)m.getOrDefault("cover-target",""); r.coverMission=(String)m.getOrDefault("cover-mission",""); r.coverPlantedDay=m.get("cover-planted-day") instanceof Number cn?cn.longValue():-1; r.coverDays=m.get("cover-days") instanceof Number cd?cd.intValue():0; r.coverTurned=Boolean.TRUE.equals(m.get("cover-turned")); return r;
     }
     public UUID id(){return id;} public NpcKind kind(){return kind;} public NpcRole role(){return role;}
     public void setKind(NpcKind v){kind=v;} public void setRole(NpcRole v){role=v;}
     public OwnerType ownerType(){return ownerType;} public String ownerId(){return ownerId;} public String name(){return name;}
     public void setOwnerType(OwnerType v){ownerType=v;} public void setOwnerId(String v){ownerId=v;}
     public String race(){return race;} public void setRace(String v){race=v;}
+    public String subrace(){return subrace;} public void setSubrace(String v){subrace=v==null?"":v;}
     public String trait(){return trait;} public void setTrait(String v){trait=v;}
     public int level(){return level;} public void setLevel(int v){level=v;}
     public long xp(){return xp;} public void setXp(long v){xp=v;}
@@ -92,4 +99,12 @@ public final class NpcRecord {
     public String marriedLineId(){return marriedLineId;} public void setMarriedLineId(String v){marriedLineId=v==null?"":v;}
     public String fosterHost(){return fosterHost;} public void setFosterHost(String v){fosterHost=v==null?"":v;}
     public String fosterStatus(){return fosterStatus;} public void setFosterStatus(String v){fosterStatus=v==null?"":v;}
+    public String coverHandler(){return coverHandler;} public void setCoverHandler(String v){coverHandler=v==null?"":v;}
+    public String coverTarget(){return coverTarget;} public void setCoverTarget(String v){coverTarget=v==null?"":v;}
+    public String coverMission(){return coverMission;} public void setCoverMission(String v){coverMission=v==null?"":v;}
+    public long coverPlantedDay(){return coverPlantedDay;} public void setCoverPlantedDay(long v){coverPlantedDay=v;}
+    public int coverDays(){return coverDays;} public void setCoverDays(int v){coverDays=v;}
+    public boolean coverTurned(){return coverTurned;} public void setCoverTurned(boolean v){coverTurned=v;}
+    /** True while this citizen is a planted agent (cover state live). */
+    public boolean isAgent(){return !coverHandler.isBlank() && !coverTarget.isBlank();}
 }

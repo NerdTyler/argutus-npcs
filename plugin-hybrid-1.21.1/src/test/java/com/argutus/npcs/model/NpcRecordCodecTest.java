@@ -11,6 +11,20 @@ class NpcRecordCodecTest {
         assertEquals("DWARF", back.race()); assertEquals("STRONG", back.trait()); assertEquals(4, back.level()); assertEquals(600, back.xp());
         assertEquals(27.5, back.wage(), 0.001); assertEquals(1, back.unpaidDays()); assertEquals(NpcState.UNPAID_WARNING, back.state());
     }
+    @Test void subraceRoundTrip(){
+        NpcRecord r=new NpcRecord(UUID.randomUUID(), NpcKind.CITIZEN, NpcRole.RESIDENT, OwnerType.FACTION, "f1", "Vlad");
+        r.setRace("DWARF"); r.setSubrace("VAMPIRE");
+        assertEquals("VAMPIRE", r.toMap().get("subrace"));
+        NpcRecord back=NpcRecord.fromMap(r.toMap());
+        assertEquals("DWARF", back.race()); assertEquals("VAMPIRE", back.subrace());
+        r.setSubrace(null); assertEquals("", r.subrace()); // null-safe
+    }
+    @Test void legacyMapWithoutSubraceDefaultsEmpty(){
+        NpcRecord r=new NpcRecord(UUID.randomUUID(), NpcKind.CITIZEN, NpcRole.RESIDENT, OwnerType.FACTION, "f1", "Ada");
+        var m=r.toMap(); m.remove("subrace");
+        assertEquals("", NpcRecord.fromMap(m).subrace());
+        assertEquals("", r.subrace()); // constructor default
+    }
     @Test void workerRolesFlagged(){ assertTrue(NpcRole.FARMER.isWorkerRole()); assertFalse(NpcRole.BANKER.isWorkerRole()); }
     @Test void defaults(){ NpcRecord r=new NpcRecord(UUID.randomUUID(), NpcKind.CITIZEN, NpcRole.RESIDENT, OwnerType.FACTION, "f1", "Ada"); assertEquals(NpcState.ACTIVE, r.state()); assertEquals(1, r.level()); }
 }

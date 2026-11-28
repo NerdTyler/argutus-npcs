@@ -182,4 +182,98 @@ public final class IdeologyPressure {
         if (targetIsPlayerFaction && s == Stage.FLIP_READY) return Stage.PRESSURE;
         return s;
     }
+
+    // ---------- Phase 9 wave 2 runtime helpers: campaigns, channels, defenses ----------
+
+    /** A campaign REQUIRES a channel; its bandwidth scales drift (road 1.0, tunnel 1.25, subway 1.5, espionage 1.35). */
+    public static double channelBonusFor(String channel) {
+        if (channel == null) return 0;
+        return switch (channel.toUpperCase()) {
+            case "BORDER", "ROAD" -> 1.0;
+            case "CARAVAN", "TRADE" -> 1.1;
+            case "TUNNEL" -> 1.25;
+            case "ESPIONAGE" -> 1.35;
+            case "SUBWAY" -> 1.5;
+            default -> 0;
+        };
+    }
+
+    public static boolean channelExists(String channel) { return channelBonusFor(channel) > 0; }
+
+    /** Funded campaign daily cost: scales with the TARGET's population and the distance to it. */
+    public static double campaignDailyCost(int targetPopulation, double distanceBlocks, double perCitizen, double perHundredBlocks) {
+        double d = Math.max(0, distanceBlocks);
+        return Math.round((Math.max(1, targetPopulation) * Math.max(0, perCitizen)
+                + (d / 100.0) * Math.max(0, perHundredBlocks)) * 100.0) / 100.0;
+    }
+
+    /**
+     * Apply a drift (percentage points) toward one ideology in a
+     * distribution: the gaining ideology rises, all others fall
+     * proportionally, the total stays 100 (within rounding).
+     */
+    public static java.util.Map<String, Double> applyDrift(java.util.Map<String, Double> distribution,
+                                                           String ideology, double deltaPoints) {
+        java.util.Map<String, Double> out = new java.util.LinkedHashMap<>();
+        if (distribution != null) out.putAll(distribution);
+        String key = ideology == null ? "" : ideology.toLowerCase();
+        double cur = out.getOrDefault(key, 0.0);
+        double gain = Math.max(-cur, Math.min(100 - cur, deltaPoints));
+        double others = 0;
+        for (var e : out.entrySet()) if (!e.getKey().equals(key)) others += Math.max(0, e.getValue());
+        for (var e : out.entrySet()) {
+            if (e.getKey().equals(key)) continue;
+            double v = Math.max(0, e.getValue());
+            double fall = others > 0 ? gain * (v / others) : 0;
+            out.put(e.getKey(), Math.max(0, v - fall));
+        }
+        out.put(key, cur + gain);
+        return out;
+    }
+
+    /**
+     * Defense multiplier on INCOMING drift (0..1, lower = stronger
+     * defense): counter-propaganda spending fights a drift war,
+     * border controls cut people vectors, censorship is cheap and
+     * strong for Fascist/Junta/Theocracy and weaker elsewhere.
+     */
+    public static double defenseFactor(double counterSpendPerDay, boolean borderControls, boolean censorship, String governmentId) {
+        double f = 1.0;
+        f *= Math.max(0.3, 1.0 - Math.min(50, Math.max(0, counterSpendPerDay)) / 100.0); // up to -50% at 50/day
+        if (borderControls) f *= 0.6;
+        if (censorship) f *= strongCensorship(governmentId) ? 0.4 : 0.75;
+        return Math.round(f * 10000.0) / 10000.0;
+    }
+
+    public static boolean strongCensorship(String governmentId) {
+        return governmentId != null && (governmentId.equalsIgnoreCase("fascist")
+                || governmentId.equalsIgnoreCase("junta") || governmentId.equalsIgnoreCase("theocracy"));
+    }
+
+    /** Republics pay for censorship in liberty: their own citizens' strike risk rises while it is active (named in the UI). */
+    public static double censorshipStrikeRisk(String governmentId, boolean censorship) {
+        if (!censorship) return 0;
+        return governmentId != null && governmentId.equalsIgnoreCase("republic") ? 0.15 : 0.0;
+    }
+
+    /** Purges work and cost: sympathy for the purged ideology drops fast; the grievance/migration price is the caller's ledger. */
+    public static double purgeDrop(double sympathyPercent, double purgeIntensity) {
+        return Math.round(Math.max(0, sympathyPercent - Math.max(0, purgeIntensity) * sympathyPercent * 0.5) * 100.0) / 100.0;
+    }
+
+    /** The dominant (non-incumbent) ideology in a distribution, or "" when the incumbent leads / nothing is tracked. */
+    public static String leadingChallenger(java.util.Map<String, Double> distribution, String incumbentGov) {
+        String best = ""; double bestV = 0;
+        if (distribution != null) for (var e : distribution.entrySet()) {
+            if (incumbentGov != null && e.getKey().equalsIgnoreCase(incumbentGov)) continue;
+            if (e.getValue() > bestV) { bestV = e.getValue(); best = e.getKey(); }
+        }
+        return best;
+    }
+
+    public static double shareOf(java.util.Map<String, Double> distribution, String ideology) {
+        if (distribution == null || ideology == null) return 0;
+        for (var e : distribution.entrySet()) if (e.getKey().equalsIgnoreCase(ideology)) return e.getValue();
+        return 0;
+    }
 }

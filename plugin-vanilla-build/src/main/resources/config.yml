@@ -274,3 +274,156 @@ veterans:
   aura-min-age-days: 45            # citizens this old are veterans: nameplate title + training aura
   aura-percent: 5                  # training aura for younger household members (cap +10%)
   ancient-at-days: 120
+
+# Phase 9 (SPEC SS25): NPC factions + the Faction Director. Locked numbers ship exactly:
+# claim cap ~1/3 of player cap, build cadence x0.7, citizen cap 15, expansion interval 3 days.
+npc-faction:
+  enabled: true
+  seed-count: 2                    # NPC factions seeded on first enable (SEEDED SMALL - they grow, never spawn full-grown)
+  seed-governments: ["monarchy", "collective"]  # governments for the seeds, in order
+  seed-population: 5               # citizens per seed, PLUS the founder (Seedling tier)
+  capital-min-distance-blocks: 750 # respectful distance from player faction homes / other capitals
+  capital-search-tries: 40         # land search attempts per seed; failure seeds fewer, never force-claims
+  claim-cap-fraction: 0.3333333333333333  # LOCKED: ~1/3 of the player claim cap
+  citizen-cap: 15                  # LOCKED default: NPC-faction citizen cap (player factions use caps.citizens-per-faction)
+  build-cadence-mult: 0.7          # LOCKED: Director competence handicap on build/project cadence
+  bid-penalty-extra: 0.10          # extra bid penalty for NPC-faction companies, on top of the NPC-company penalty
+  expansion-interval-days: 3       # LOCKED default: expansion decisions only every N days
+  reserve-ratio: 0.35              # NPC directors keep larger reserves - cautious, not subsidized
+  food-reserve-days: 5             # food security target (days of food per citizen) before any population push
+  claim-cost: 50                   # treasury cost per Director claim (Factions' founding claim is free)
+  state-company-max: 2             # simultaneous state companies per NPC faction
+
+membership:
+  tenure-per-day: 2                # §25.2 contribution weights (ContributionMath.Weights)
+  tax-per-unit: 0.01               # per unit of taxes/contributions paid (Factions lifetimeContribution record)
+  per-contract: 25                 # per contract completed for the faction (no per-player record in Companies — admin-recorded)
+  per-material-unit: 0.1           # per material unit supplied (supplier-credit — admin-recorded)
+  per-caravan-run: 15              # per caravan/route run (caravan logs are faction-level — admin-recorded)
+  per-defense-action: 20           # per defense action (muster answers not exposed per-player — admin-recorded)
+  member-threshold: 100            # promotion thresholds: points AND minimum tenure, both required
+  officer-threshold: 400
+  leader-threshold: 1200
+  member-min-tenure-days: 3
+  officer-min-tenure-days: 10
+  leader-min-tenure-days: 30
+  demotion-inactivity-days: 30     # demotion ONLY for atrocity/outlaw or this inactivity — never arbitrary
+  expulsion-insider-dread: 3       # insider Dread at which citizens may call an expulsion ballot (§25.6)
+  regency-days: 14                 # §25.5: graduated leader inactive this long -> REGENCY (claims frozen, no wars)
+  graduation-claim-lift-per-day: 0.02  # §25.4: claim-cap fraction lifts toward 1.0 at this rate after graduation
+
+politics:
+  player-vote-window-hours: 36     # §25.10 ballot window; a ballot ALWAYS spans at least one daily reset
+  republic-election-days: 14       # scheduled leadership intervals (§25.9 cadence targets)
+  collective-assembly-days: 14
+  junta-council-days: 7
+  coup-chance-multiplier: 1.0      # coups stay RARE: base rates are per-government in PoliticsMath
+  coup-government-shift-allowed: true  # a successful military coup may shift government within the allowed set (Republic->Junta)
+  warband-challenge-chance: 0.15   # daily chance of a challenge after a lost war / high Dread
+  split-meter-threshold: 0.75      # civil-war split meter crossing -> SPLIT
+  civil-war-splinter-fraction: 0.4 # share of citizens the splinter takes (claims take 75% of that share, edge only)
+  rebel-camp-days: 10              # server NPC-faction cap full -> rebel camp: this long to win independence or dissolve
+  max-npc-factions: 6              # server NPC-faction cap pool (splinters draw from it)
+  war-exhaustion-per-day: 0.05     # civil-war exhaustion growth; peace chance rises with it
+  diplomacy-chance-per-day: 0.10   # daily chance the Director evaluates an alliance
+  alliance-score-threshold: 30     # PoliticsMath.diplomacyScore needed to propose/accept
+  full-pact-score-threshold: 70    # FULL PACT (offensive participation) needs this + compatible governments
+  support-attribution-chance: 0.25 # "support opposition" funding: chance the money trail is attributed (grievance)
+
+ideology:
+  passive-drift-percent: 0.15      # §26 daily passive border/route drift (% points before vectors/susceptibility)
+  campaign-drift-percent: 0.6      # funded campaign base drift (% points before boost/channel/defenses)
+  campaign-boost: 1.5              # campaign boost factor over passive drift
+  campaign-cost-per-citizen: 1.5   # campaign daily cost scales with TARGET population...
+  campaign-cost-per-100-blocks: 2  # ...and with distance to the target
+  # Government push/resistance, the distance matrix and stage thresholds (10/25/40/60) are LOCKED
+  # in IdeologyPressure (tested); susceptibility reads live unpaid/hungry/Dread records.
+
+espionage:
+  enabled: true                    # §25.11 citizen-agent networks (politics/ideology/faith/Crown consume this layer)
+  worker-after-days: 7             # cover deepening: RESIDENT -> WORKER after this many days planted
+  officer-after-days: 21           # ... -> OFFICER (desk) after this many days
+  observe-deepen-bonus-days: 1     # OBSERVE missions deepen cover faster (+days of depth per day)
+  fog-width-resident: 25           # Crown §C3 contract: espionageFogWidth per effective access level
+  fog-width-worker: 15
+  fog-width-officer: 7
+  band-percent-worker: 0.30        # report accuracy bands (fraction of the true value); RESIDENT public facts are exact
+  band-percent-officer: 0.15
+  band-decay-fraction-per-day: 0.05 # stale reports DECAY: band widens by this fraction of its width per day of age
+  report-stale-days: 7             # reports older than this are marked STALE
+  report-retention-days: 30        # reports are pruned past this age
+  report-cooldown-days: 1          # on-demand report pulls (/npc spy report) per handler->target
+  exposure-observe: 0.02           # daily exposure risk per mission (scaled by target guard staffing)
+  exposure-steal-funds: 0.10
+  exposure-steal-documents: 0.08
+  exposure-sabotage: 0.15
+  exposure-boost: 0.06
+  exposure-per-guard: 0.01         # each posted guard in the target raises exposure by this fraction
+  turned-chance: 0.35              # a caught spy is TURNED (double agent, false reports) instead of exposed
+  justice-offense: espionage       # offense id written to ArgutusJustice on exposure (lands only where the target's law code carries the article)
+  steal-percent: 0.02              # STEAL FUNDS: fraction of target treasury per day — a TRANSFER, ledgered, never a faucet
+  steal-cap: 200                   # ... hard-capped per day
+  steal-attribution-chance: 0.25   # chance a theft is attributed (grievance)
+  sabotage-percent: 0.10           # SABOTAGE: fraction of target stockpile destroyed per day — BOUNDED
+  sabotage-cap-items: 64           # ... hard cap in items per day (fire losses share this cap)
+  sabotage-fire-chance: 0.20       # fire-risk roll on a successful sabotage
+  boost-drift-percent: 0.4         # BOOST: daily ideology drift (% points) the agent pushes into the target
+  boost-bonus-per-depth: 0.25      # ... scaled by cover depth (the agent is the §26 campaign channel + amplifier)
+  faith-convert-chance: 0.10       # BOOST faith pressure: daily chance the agent's faith takes root in one neighbor
+  sweep-base-per-staff: 0.04       # counter-intelligence sweeps: catch chance per guard/investigator on staff
+  sweep-catch-cap: 0.85            # ... hard cap
+  technocracy-surveillance-mult: 1.5  # Technocracy surveillance: sweep efficiency multiplier
+  fascist-loyalty-bonus: 0.10      # Fascist National Unity: citizen-loyalty exposure bonus added to sweep catch chance
+  support-attribution-agent-mult: 0.5 # a WORKER+ agent inside the target halves "support opposition" attribution risk (§25.9 seam)
+
+director:
+  reserve-ratio: 0.25              # player-faction Director reserve floor = max(flat floor, treasury x this)
+  reserve-floor: 100               # flat reserve floor component
+  food-reserve-days: 5             # steward food-chest top-up target (days)
+  food-unit-price: 2               # reference price per food unit on Director buy contracts
+  material-contract-cap: 200       # per-contract cap for Director material buy contracts
+  online-pause-threshold: 100      # leader online+active: steward/viceroy pauses single actions above this cost
+  default-daily-budget-cap: 500    # leader-settable in the Director panel; the Director NEVER overspends it
+  default-action-cap: 250
+  state-company-budget-cap: 1000   # per-founding budget cap for state companies (SS25.8)
+
+mercenaries:
+  enabled: true                    # S29 mercenaries: bands, the board, contract law, membership, founded bands
+  seed-band-count: 3               # NPC bands seeded at Phase 9 enable (generated veteran captains + rosters)
+  max-bands: 8                     # live bands ceiling; new bands form from discharged veterans + deserters below it
+  roster-floor: 3                  # bandViability floor: below this many swords (citizens + sellswords) a band dissolves
+  size-skirmish-max: 8             # size bands (posted, with the exact count public): Skirmish <= this
+  size-company-max: 20             # Company <= this; above = Legion-scale
+  roster-cap-skirmish: 12          # per-band roster caps by size band (S29.10: these bind bands, NOT caps.citizens-per-company)
+  roster-cap-company: 24
+  roster-cap-legion: 40
+  server-band-population-cap: 60   # total band population (contracted or not) against the citizen economy (S29.3)
+  base-wage-per-soldier-day: 10    # before rank weight x quality multiplier x captain premium (MercenaryMath.quote)
+  quality-multiplier-max: 0.5      # quality 100 adds up to +50% to the wage
+  captain-multiplier-per-rank: 0.02 # captain premium per ladder rank above RECRUIT
+  signing-fraction: 0.25           # DESIGN DEFAULT awaiting the balance audit - NOT a locked call (S29.3): fraction of term wages paid up front
+  hirer-strength-fraction: 0.5     # DESIGN DEFAULT awaiting the balance audit - NOT locked: merc effective strength <= this x hirer's own muster strength
+  population-fraction: 0.5         # merc strength also <= this x population x population-strength-per-head
+  population-strength-per-head: 1.0
+  server-contracted-strength-cap: 500 # server-wide contracted mercenary strength cap (S29.3)
+  bodyguard-cap: 4                 # personal bodyguard detachment cap - outside war-host math entirely (S29.3)
+  retainer-fraction: 0.25          # between contracts: roster/member pay at this fraction of the rate (board states it in advance)
+  exhaustion-casualty-weight: 0.25 # DESIGN DEFAULT awaiting the balance audit - NOT locked: Crown exhaustion weight of a mercenary casualty vs a citizen soldier (S29.7)
+  employer-start-reputation: 50    # a new employer's mechanical reputation (0..100)
+  employer-reputation-floor: 20    # below this, bands REFUSE the signature outright - reason shown (S29.2)
+  release-fee-fraction: 0.5        # early release fee = this fraction of the wages remaining in the term
+  renewal-window-days: 2           # renewal re-quotes inside this window before expiry
+  chronicle-contract-value-threshold: 5000 # contracts at/above this total enter the Annals (S29.7)
+  call-skip-standing-cost: 10      # standing lost per skipped call (S29.6)
+  call-skip-discharge-threshold: 3 # missed calls that make a pattern = discharge (a record, not a punishment)
+  captain-absence-days: 7          # player-captain inactivity before the senior veteran holds the band as acting captain
+  founding-fee: 500                # S29.10 founding charter fee (Companies S1 pattern), burned
+  min-founding-roster: 2           # founder + this many citizen soldiers recruited at founding; below the floor a charter never activates
+  officer-rank: CAPTAIN            # ladder rank at/above which a roster member is an OFFICER (deposition board)
+  depose-cooldown-days: 7          # deposition vote cooldown after any resolved vote
+  offer-expiry-days: 3             # pending offers to player captains lapse after this
+  muster-min-distance-blocks: 500  # seed muster points keep this distance from capitals (S25.12 discipline)
+  travel-blocks-per-day: 500       # war-party travel on the transport abstraction - days by route, never teleportation
+  director-garrison-term-days: 7   # Director garrison hires run this term (S29.5)
+  bribe-offense: bribery           # Justice offense id for hiring away a contracted band (lands only where the hirer's law carries it)
+  desertion-offense: desertion     # Justice offense id for a member's mid-contract desertion

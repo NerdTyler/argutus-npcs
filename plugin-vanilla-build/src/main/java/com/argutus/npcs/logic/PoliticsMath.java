@@ -127,4 +127,178 @@ public final class PoliticsMath {
     public static boolean fullPactEligible(double diplomacyScore, boolean governmentsCompatible, double threshold) {
         return governmentsCompatible && diplomacyScore >= threshold;
     }
+
+    // ---------- §25.10 player suffrage: franchise + tally (Phase 9 wave 2) ----------
+
+    /** Who may cast a ballot in a faction of this government. */
+    public enum Franchise { ALL, OFFICERS, STATE_FAITH, COUNCIL_SCORE, NONE }
+
+    /** §25.2 ladder level: RECRUIT 0, MEMBER 1, OFFICER 2, LEADER 3 (unknown = -1). */
+    public static int rankLevel(String rank) {
+        if (rank == null) return -1;
+        return switch (rank.toUpperCase()) {
+            case "RECRUIT" -> 0;
+            case "MEMBER" -> 1;
+            case "OFFICER" -> 2;
+            case "LEADER" -> 3;
+            default -> -1;
+        };
+    }
+
+    /**
+     * The franchise gate (SPEC §25.10 table). Faith present assumed;
+     * use the 5-arg form for the Theocracy fallback and the Junta
+     * military-rank rule.
+     */
+    public static Franchise franchiseFor(String governmentId, String rank, boolean ofStateFaith) {
+        return franchiseFor(governmentId, rank, ofStateFaith, true, "");
+    }
+
+    /**
+     * Full gate: Theocracy without ArgutusFaith falls back to
+     * officer+ (no faith data exists to gate on); Junta council
+     * votes belong to enlisted officers Lieutenant+ on the Military
+     * ladder (militaryRank from Factions' MilitaryHook; empty when
+     * the hook is absent, in which case the §25.2 rank gate applies).
+     * Fascist/Monarchy/Warband hold NO ballots — NONE for everyone.
+     */
+    public static Franchise franchiseFor(String governmentId, String rank, boolean ofStateFaith,
+                                         boolean faithPresent, String militaryRank) {
+        if (governmentId == null) return Franchise.NONE;
+        int lvl = rankLevel(rank);
+        return switch (governmentId.toLowerCase()) {
+            case "republic", "collective", "anarchist" -> lvl >= 0 ? Franchise.ALL : Franchise.NONE;
+            case "technocracy" -> lvl >= 0 ? Franchise.COUNCIL_SCORE : Franchise.NONE;
+            case "feudal" -> lvl >= 2 ? Franchise.OFFICERS : Franchise.NONE;
+            case "theocracy" -> faithPresent
+                    ? (ofStateFaith && lvl >= 0 ? Franchise.STATE_FAITH : Franchise.NONE)
+                    : (lvl >= 2 ? Franchise.OFFICERS : Franchise.NONE);
+            case "junta" -> {
+                if (militaryRank != null && !militaryRank.isBlank()) {
+                    yield militaryRankLevel(militaryRank) >= militaryRankLevel("LIEUTENANT")
+                            ? Franchise.OFFICERS : Franchise.NONE;
+                }
+                yield lvl >= 2 ? Franchise.OFFICERS : Franchise.NONE;
+            }
+            case "oligarchy" -> lvl >= 2 ? Franchise.OFFICERS : Franchise.NONE; // board vote (§25.9)
+            default -> Franchise.NONE; // fascist, monarchy, warband + unknown: no ballots exist
+        };
+    }
+
+    /** Military ladder level for the Junta gate (Factions MilitaryMath.Rank order). */
+    public static int militaryRankLevel(String militaryRank) {
+        if (militaryRank == null) return -1;
+        return switch (militaryRank.toUpperCase()) {
+            case "RECRUIT" -> 0;
+            case "PRIVATE" -> 1;
+            case "CORPORAL" -> 2;
+            case "SERGEANT" -> 3;
+            case "LIEUTENANT" -> 4;
+            case "CAPTAIN" -> 5;
+            case "COMMANDER" -> 6;
+            case "GENERAL" -> 7;
+            default -> -1;
+        };
+    }
+
+    public static boolean canVote(Franchise f) { return f != null && f != Franchise.NONE; }
+
+    /**
+     * The count (SPEC §25.10): citizen population-share BLOCS are
+     * computed FIRST, player ballots are added AFTER as individual
+     * votes, and the turnout split is preserved in the result.
+     * NO PLAYER PRIVILEGE: a player's ballot is exactly one vote —
+     * never weighted, never a tiebreaker; if the citizen blocs
+     * outvote the players, {@code citizensPrevailed} says so and the
+     * result stands. Abstentions are counted as abstentions.
+     */
+    public record TallyResult(java.util.Map<String, Integer> totals,
+                              java.util.Map<String, Integer> citizenTotals,
+                              java.util.Map<String, Integer> playerTotals,
+                              String winner, int citizenVotes, int playerVotes,
+                              int abstentions, boolean citizensPrevailed) {}
+
+    public static TallyResult tally(java.util.Map<String, Integer> citizenBlocs,
+                                    java.util.Map<String, Integer> playerBallots, int abstentions) {
+        java.util.Map<String, Integer> totals = new java.util.TreeMap<>();
+        java.util.Map<String, Integer> citizens = new java.util.TreeMap<>();
+        java.util.Map<String, Integer> players = new java.util.TreeMap<>();
+        int cv = 0, pv = 0;
+        if (citizenBlocs != null) for (var e : citizenBlocs.entrySet()) {
+            int v = Math.max(0, e.getValue());
+            citizens.put(e.getKey(), v); totals.merge(e.getKey(), v, Integer::sum); cv += v;
+        }
+        if (playerBallots != null) for (var e : playerBallots.entrySet()) {
+            int v = Math.max(0, e.getValue());
+            players.put(e.getKey(), v); totals.merge(e.getKey(), v, Integer::sum); pv += v;
+        }
+        String winner = null; int best = -1, bestCitizen = -1;
+        for (var e : totals.entrySet()) {
+            int c = citizens.getOrDefault(e.getKey(), 0);
+            if (e.getValue() > best || (e.getValue() == best && c > bestCitizen)) {
+                winner = e.getKey(); best = e.getValue(); bestCitizen = c;
+            }
+        }
+        // Did the citizens' own plurality differ from the players' plurality, and did the citizens' pick win?
+        String citizenPick = plurality(citizens), playerPick = plurality(players);
+        boolean prevailed = winner != null && citizenPick != null && citizenPick.equals(winner)
+                && playerPick != null && !playerPick.equals(winner);
+        return new TallyResult(totals, citizens, players, winner, cv, pv, Math.max(0, abstentions), prevailed);
+    }
+
+    private static String plurality(java.util.Map<String, Integer> m) {
+        String w = null; int best = 0;
+        for (var e : m.entrySet()) if (e.getValue() > best) { best = e.getValue(); w = e.getKey(); }
+        return w;
+    }
+
+    /** Citizen blocs are PERSUADABLE: shares drift slowly under sustained satisfaction / propaganda (§25.10). Returns the new share 0..1. */
+    public static double blocDrift(double currentShare, double satisfaction, double propagandaPressure, double dailyRate) {
+        double move = (Math.max(-1, Math.min(1, satisfaction)) * 0.5 + Math.max(0, propagandaPressure)) * Math.max(0, dailyRate);
+        return Math.max(0, Math.min(1, currentShare + move));
+    }
+
+    /** Civil-war split meter 0..1: racial clusters + lord-vs-crown tension + faith split, weighted. */
+    public static double splitMeter(double racialClusterFraction, double lordCrownTension, double faithSplitFraction) {
+        double m = Math.max(0, Math.min(1, racialClusterFraction)) * 0.4
+                + Math.max(0, Math.min(1, lordCrownTension)) * 0.3
+                + Math.max(0, Math.min(1, faithSplitFraction)) * 0.3;
+        return Math.round(m * 10000.0) / 10000.0;
+    }
+
+    /** Government after a successful coup: military coups shift toward Junta within the allowed set; otherwise the government stands. */
+    public static String governmentAfterCoup(String governmentId, boolean militaryCoup, boolean shiftAllowed) {
+        if (!shiftAllowed || governmentId == null) return governmentId;
+        if (militaryCoup) {
+            return switch (governmentId.toLowerCase()) {
+                case "republic", "collective", "oligarchy", "feudal" -> "junta";
+                default -> governmentId;
+            };
+        }
+        return governmentId;
+    }
+
+    /** Warband challenge: combat-power roll — the challenger wins on power × roll against the chief. */
+    public static boolean challengeSucceeds(double challengerPower, double chiefPower, double roll) {
+        double total = Math.max(1, challengerPower) + Math.max(1, chiefPower);
+        return roll < Math.max(0.05, Math.min(0.95, challengerPower / total));
+    }
+
+    /** Deterministic persona pick from a roll 0..5 (leadership change = persona change). */
+    public static Persona personaForRoll(int roll) {
+        Persona[] all = Persona.values();
+        return all[Math.floorMod(roll, all.length)];
+    }
+
+    /** Scheduled leadership interval by government (days); 0 = no scheduled change (event-driven only). */
+    public static int scheduledIntervalDays(String governmentId, int republicDays, int collectiveDays, int juntaDays) {
+        if (governmentId == null) return 0;
+        return switch (governmentId.toLowerCase()) {
+            case "republic" -> Math.max(1, republicDays);
+            case "collective" -> Math.max(1, collectiveDays);
+            case "junta" -> Math.max(1, juntaDays);
+            case "anarchist" -> 7; // rotating spokesperson, flavor only
+            default -> 0;
+        };
+    }
 }

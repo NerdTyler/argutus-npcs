@@ -70,6 +70,11 @@ public final class MigrationMath {
                 + f.wageAdvantage() * wageWeight * 10.0;
     }
 
+    /** SUBRACE UNITY: the effective race tag is the subrace when carried, else the base race. Ethnostate-facing checks read this. */
+    public static String effectiveRaceTag(String race, String subrace) {
+        return subrace != null && !subrace.isBlank() ? subrace : race;
+    }
+
     /** Acceptance: room first, war refusal, ethnostate race-tag filter (tag matters for doors, never perks). */
     public static boolean accepts(boolean ethnostate, String npcRaceTag, String stateRaceTag,
                                   boolean atWarWithOrigin, boolean hasRoomAndBed) {

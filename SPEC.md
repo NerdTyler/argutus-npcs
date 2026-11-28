@@ -540,9 +540,15 @@ Surfaced by this spec:
 - **Q12.** Can players *invest* in an NPC company (buy shares / lend to
   its treasury for a return), or is player interaction limited to
   contracts, buyout and espionage (draft position)?
-- **Q13.** Player speed on faction roads (§20): the draft is NPC-only
+- **Q13.** ~~Player speed on faction roads (§20): the draft is NPC-only
   efficiency, player effect config-gated **OFF**. Should a small player
-  speed effect on your own faction's roads ever be turned on?
+  speed effect on your own faction's roads ever be turned on?~~ —
+  **RESOLVED by §30.11 (Great Projects, 2026-11-27): YES, as a
+  project benefit only** — the speed effect attaches to completed
+  INTER-CLAIM ROAD projects for the owning faction's members
+  (`great-projects.road-player-speed-percent`, DESIGN DEFAULT +10%;
+  `roads.player-speed-enabled` becomes its master gate). §20 planner
+  roads stay NPC-efficiency-only. Full rules in §30.11.
 
 ### 13.1 Atrocity — the civilian-kill punishment (Tyler, 2026-11-27; `AtrocityMath`, tested; IMPLEMENTED 1.0.0)
 
@@ -2736,3 +2742,1827 @@ both houses (HeraldryMath.quarter — originals never
 overwritten; the Annals record the quartering). Pure identity:
 NO mechanics read the arms — heraldry is how you RECOGNIZE a
 line at a glance.
+
+## 29. Mercenaries — rented swords (Tyler 2026-11-27: "Can you add mercenaries in" / "Player and npcs")
+
+SLOT (read this first): this spec lands NOW; the RUNTIME ships
+inside the Phase 9 military build as a first-class component of
+that build — NOT a later addon. Mercenaries are consumers of the
+muster/war machinery Phase 9 builds (Factions military addendum:
+muster, ROE, command responsibility, dispatched operations), so
+they are built with that machinery or they are built on
+scaffolding twice. THE SYMMETRY IS THE POINT (Tyler's ruling:
+hireable by "Player and npcs"): player leaders, faction
+Directors, and companies all hire from the SAME board, under the
+SAME contract law, at the SAME posted prices. A band neither
+knows nor cares whether the signature on its contract is a
+player's hand or a Director's.
+
+### 29.1 Bands — persistent, unaffiliated, remembered
+
+A BAND is a persistent entity in the Crusader Kings mold: not a
+spawn, not a summon — a company of soldiers that exists between
+contracts, remembers its history, and can die. Record (map-based
+store, same discipline as citizens): NAME (generated + renamable
+by its captain's record, never by a hirer); CAPTAIN — a veteran
+citizen NPC whose rank, education, and battle record set the
+band's competence (the PresenceMath lesson applies: who leads is
+a number, not a flavor line); ROSTER — soldier citizens on the
+military rank ladder (Factions military addendum — same ladder,
+same flavor names by the captain's culture of origin), each a
+full citizen record (purse, family, death pipeline) whose
+employer of record is the BAND, not a faction; SIZE BAND (posted
+as a band — Skirmish / Company / Legion-scale, config breakpoints
+— with the exact roster count visible on the board to anyone who
+opens it; no hidden dice, per the war-GUI rule); QUALITY — a
+derived rating from roster experience, veteran share, and captain
+record, in the same accuracy-band language the board uses for
+price; HOME MUSTER POINT — a camp location the band returns to
+between contracts (a place, not a claim: bands own NO territory,
+hold NO claims, and are citizens of nowhere); and a public
+REPUTATION LEDGER: contracts taken / contracts honored to term /
+battles fought / casualties taken / employer defaults suffered /
+epithets earned. The ledger is public because reputation is the
+band's only real asset — and the hirer's (see §29.2, employer
+record).
+
+SEEDING & LIFECYCLE: bands exist from Phase 9 launch (config
+seed count of starting bands, generated captains + rosters, muster
+points placed at respectful distance from capitals, §25.12
+placement discipline). NEW BANDS FORM over time from the two
+natural sources: DISCHARGED VETERANS — mustered-out reserves
+(Factions reserves interlock) who never settled may rally to a
+veteran captain and incorporate; and DESERTERS — soldiers who ran
+(Justice-recorded) wash into band rosters; the desertion record
+stays on the individual forever (a captain's quality math reads
+it; a band of oath-breakers prices like one). Bands GROW between
+contracts by recruiting from the factionless veteran/migrant pool
+and SHRINK by casualties during them — deaths are real citizen
+deaths (standard pipeline; the band is the "crew" for the
+death-purse waterfall, the captain's purse funds the funeral
+share when no kin exist). A band whose roster falls below the
+viability floor (config) or whose captain dies with no veteran
+successor DISSOLVES: remaining soldiers scatter to the migrant
+pool, the name retires, and the Annals take an entry — a destroyed
+band is GONE, not respawned. FAMOUS BANDS: crossing reputation
+thresholds (contracts honored, battles survived, great contracts —
+`MercenaryMath.epithetFor`) earns an EPITHET appended to the name
+on the board and in the gazette ("the Unbroken", "the Twice-Paid",
+earned from the record, never assigned by a hirer). Epithets are
+the server's military folklore, written by arithmetic.
+
+### 29.2 Contracts — the law of the rented sword
+
+TYPES: GARRISON DEFENSE (posted to named claims, feeds the
+expected-defenders math like any posting); FIELD SERVICE (a war
+party in a DECLARED war, under the muster/dispatched-operations
+machinery — formation orders, travel, after-action reports, all
+of it); CARAVAN / ROUTE ESCORT (the transport network's escort
+slot, §24.5/§24.6; companies are the natural hirers, §29.5);
+PERSONAL BODYGUARD (a small detachment — config cap, a handful of
+soldiers — hired from a PERSONAL purse by any player, faction or
+factionless; peacetime honor-guard rules apply, it is not a
+private army). TERMS, all of them shown before signature: a
+SIGNING PAYMENT (config fraction of the term's wages, paid up
+front — skin in the game from the hirer, proof of seriousness to
+the band) + DAILY WAGES (per-soldier rate × rank/quality from the
+posted quote — the board's price is the price, no haggling
+surface in v1) for a FIXED TERM in days, with a renewal window
+before expiry (renewal re-quotes at the band's CURRENT size and
+reputation — a famous band costs more next season, and should).
+Wages ride the existing rails: the daily cycle (04:00
+America/Detroit) moves treasury → band purse, exactly the §16
+transfer discipline — wages are a TRANSFER of existing money,
+never a faucet; the captain distributes to the roster as their
+paymaster (band members are paid by the band; the hirer pays the
+band).
+
+UNPAID = THEY LEAVE (the invariant the whole section hangs on):
+mercenaries never fight unpaid. The daily cycle checks payroll
+like any wage (§4.5 discipline): a MISSED payday puts the
+contract in WARNING — the hirer is told (GUI + login notice +
+board flag on the employer record), the band holds position but
+takes no new orders; a SECOND consecutive miss VOIDS the
+contract at that cycle: the band stands down, departs for its
+home muster point under safe conduct (attacking a departing band
+over a voided contract is attacking soldiers, ledgered as such),
+and the OWED wages become a LEDGER DEBT owed to the band —
+collectible, inheritable by no one, and written on the hirer's
+public EMPLOYER RECORD alongside the default. Employer reputation
+is mechanical, not social: bands quote worse signing fractions to
+defaulters, and below a config employer-reputation floor bands
+REFUSE the signature outright — a faction that stiffs its swords
+discovers what its word is worth, in arithmetic. One warning day,
+then gone: a Director that lets payroll lapse loses its rented
+garrison exactly as a player does (symmetry, again).
+
+CONTRACT-LOYAL (the second invariant): a band under contract
+CANNOT be hired away, bribed to switch, or poached mid-term — the
+offer is refused by construction, and a bribe attempt is recorded
+(Justice reads bribery records where its law applies).
+Mercenaries are the most purely contract-loyal people in the
+world: their loyalty is narrow, total, and expires exactly at
+term. What they DO owe the hirer inside the term is the full
+soldier's duty: they fight under the ROE THE HIRER SETS (muster
+GUI, as any war party), they observe the same morale/rout
+discipline, and COMMAND RESPONSIBILITY applies without a seam —
+atrocities committed by mercenaries under a player's (or a
+Director's) orders charge the HIRER as commander, exactly as if
+the swords were his own citizens. Renting the sword rents the
+ledger line too; there is no laundering Dread through a contract.
+The mirror holds: a hirer who orders capture-preferred and pays
+on time gets a clean war and a band that will sign again.
+
+### 29.3 Caps — rented strength supplements, never replaces
+
+`MercenaryMath.capFor` enforces all of these at signature and
+again at muster (a contract legal at signing can become illegal
+if the hirer's own strength collapses mid-war; the excess
+mercenaries stand down to garrison, they do not desert over it):
+- HIRER FRACTION: a hirer's total mercenary EFFECTIVE STRENGTH
+  (rank/quality-weighted roster strength, the same weighting the
+  war GUI uses for expected defenders) may not exceed a config
+  fraction of the hirer's OWN muster strength (standing soldiers
+  + reserves callable) — proposed default 0.5 — nor a config
+  fraction of the hirer's population. You can rent half an army;
+  you cannot rent the army.
+- WAR-HOST MAJORITY RULE: in any declared war, mercenaries may
+  never be the majority of a war host — mercenary effective
+  strength must remain strictly below 50% of the host's total
+  strength at muster/dispatch. A war fought mostly by rented
+  swords is not your war, and the system will not field it.
+- SERVER CAP: total band strength under contract server-wide is
+  capped (config), and total band population (contracted or not)
+  is capped against the citizen economy — bands recruit from the
+  same human material as factions (§29.1), and a mercenary boom
+  that starves every town of veterans is a failure state, not a
+  feature.
+- BODYGUARD EXEMPTION: the personal bodyguard contract (§29.2)
+  sits outside the war-host math entirely and inside its own tiny
+  cap — it guards a person, it does not hold a claim.
+
+### 29.4 The board — hiring surfaces
+
+THE MERCENARY BOARD is where every contract in the world starts.
+GUI: a page in the /f war panel AND a page in the /npc hub (two
+doors, same board — a factionless player hiring a bodyguard
+should not need a faction panel). TEXT PARITY (Interface Law):
+`/merc board`, `/merc hire <band> <type> <term-days>` (with the
+type's target arguments), `/merc renew <contract>`,
+`/merc release <contract>` (early release is a negotiation, not
+a button — releasing a band mid-term costs the release fee in
+the contract, and the band's ledger records who ended it and
+how), `/merc contracts` (yours, both directions), admin/RCON
+status in the house pattern. The board shows, for every band:
+name + epithet, captain (name, rank, record summary), size band
++ exact roster count, quality rating, the computed PRICE (signing
+payment + daily wage at current size/quality — quoted, not
+estimated), reputation ledger summary, and AVAILABILITY
+(available / on contract until day N / refitting after losses).
+It also shows EMPLOYER records to captains evaluating an offer:
+a band weighing a signature sees the hirer's default history —
+the information flows both ways or the market is a lie. Contract
+offers to NPC bands are evaluated by captain math (price vs
+reputation of employer vs band's current state) — a band may
+REFUSE a legal offer from a defaulter or for a suicidal posting,
+and the refusal is shown with its reason. No silent noes.
+
+### 29.5 NPC & company hiring — the symmetry, kept honest
+
+FACTION DIRECTORS hire from the same board at the same prices,
+inside the mandate and handicap law that already binds them:
+- NPC FACTIONS: defensive and garrison hiring is FREE within
+  budget (a Director may always rent spears to hold its own
+  walls), subject to its reserve discipline (§25 — cautious
+  reserves; a Director that rents instead of saving is spending
+  the seed corn, and its contract choices show in its ledger).
+  OFFENSIVE use is bound by the hirer's own legal war set, in
+  the strongest form this spec can state it: A BAND MAY ONLY
+  FIGHT WARS THE HIRER COULD LEGALLY FIGHT. The handicap block's
+  no-offensive-war-against-player-factions rule binds an NPC
+  faction's CONTRACTS exactly as it binds its declarations —
+  mercenaries never launder a barred war. If the hirer could not
+  declare it, the band cannot be hired to fight it.
+- PLAYER-FACTION DIRECTORS (§25.7 mandates): hiring is spending,
+  and spending is mandate law — ADVISOR proposes contracts,
+  STEWARD may sign defensive/garrison/escort contracts within
+  the mandate budget cap, VICEROY may sign field-service
+  contracts within cap; war declarations remain on the NEVER
+  list, and no mandate lets a Director hire a band into a war
+  the leader has not declared. Every Director signature is
+  ledgered and reversible-by-expiry like every Director act.
+- COMPANIES hire ESCORT contracts (caravan/route, §29.2) from
+  the company treasury through the /company surface (parity:
+  `/company escort ...` rides the same contract machinery) —
+  the Companies §17.9 route-security choice is now three-way:
+  posted enlisted, mercenary escort, or run the road bare and
+  price the risk yourself. NPC companies do the same math with
+  their bid handicap; a company that cannot afford an escort
+  posts slower caravans, it does not get a free one.
+
+### 29.6 Player membership — sell your sword (Tyler 2026-11-27: "Allow players to join npc mercenary companies")
+
+The system is TWO-WAY: bands hire out, and PLAYERS HIRE ON. A
+player may join an NPC mercenary band as a member — a sellsword
+with a name on the roster — modeled on the Phase 9 NPC-faction
+membership pattern (§25.1–§25.4: join freely, rise by
+contribution, graduate at the top). This section CITES that
+pattern and states only where the band differs from a faction;
+where it does not differ, §25 governs and is not duplicated.
+
+JOINING: any band in a recruiting state (between contracts, or
+refilling after losses — the board shows it) accepts player
+members through the board: GUI page + `/merc join <band>`, with
+the band's terms shown before commitment (current contract
+status, wage share table, call expectations). Requirements are
+MINIMAL AND NAMED — the complete list:
+- CONFLICT OF INTEREST (the one hard bar): you cannot join a
+  band whose CURRENT employer is at declared war with a faction
+  you belong to, nor a band currently contracted AGAINST your
+  faction. Conflicts are data, checked at join and re-checked at
+  every new signature: if your faction declares war on the
+  band's employer mid-contract, you are not trapped — you are
+  RELEASED without breach (the contract's world changed, not
+  your word), with standing intact.
+- One band at a time. Faction membership is NOT suspended, not
+  paused, not second-class: band membership is EMPLOYMENT, not
+  allegiance — you remain your faction's person in everything
+  except the fights the contract flag covers (below). A faction
+  may set its own internal policy about members selling swords;
+  that is politics between a player and his faction, not a
+  system rule, and the system takes no side in it.
+- A Justice desertion/breach record does NOT bar joining —
+  captains see it on your record at the board, and it prices
+  (starting standing, wage share) like any reputation. Bands
+  have always taken desperate men; they just don't pay them
+  like honest ones.
+
+THE MEMBER LOOP: the band's daily cycle pays player members
+from the band purse on the SAME rails as citizen soldiers (§29.2
+payroll): your WAGE SHARE scales with your standing and band
+rank — members carry the military rank ladder inside the band
+(entry at the ladder's foot; promotion by the contribution
+inputs of the Factions military addendum: calls answered,
+battles present, contracts completed), and the pay table is the
+band's, posted on the board before you join. No contract, no
+wages: between engagements a band pays a retainer fraction
+(config, small) or nothing — the board says which, in advance;
+a sellsword's lean season is honest data, not a surprise.
+CALLS: when the band signs a contract, members are CALLED —
+GUI notice + login notice, the muster-alert pattern (Factions
+addendum) with the contract's type, employer, ROE, and term.
+Showing up is the job, and PARTICIPATION IS A FLAG, defined
+mechanically: while you operate with the band under its
+contract (in its war party, on its escort, at its garrison
+post), you carry BAND SERVICE — your kills, captures, and
+ledger events in that operation read as the BAND's, under the
+EMPLOYER's command responsibility and the contract's ROE, not
+your own faction's. Your faction neither gains your glory nor
+owns your atrocities while the flag flies; the hirer owns both,
+exactly as for citizen soldiers. Step away from the operation
+and the flag drops — band service is a place and a duty, not a
+state of your soul. SKIPPING CALLS costs standing per missed
+call (config), and a pattern of skips is a discharge: the
+captain strikes your name, which is a record, not a punishment
+— you may sell your sword elsewhere, at the price your record
+fetches. A PLAYER IS NEVER FORCED INTO PVP: calls are
+invitations with standing consequences, never teleports, never
+session obligations, never a lock on the person. The contract
+binds the character's standing; the player's evening is their
+own. This sentence is an invariant, and any future mechanic
+that pressures it is a bug against this spec.
+DESERTION (a person's breach, kept distinct from a band's
+default, §29.2): resigning BETWEEN contracts is clean — hand
+back the name at the muster point, standing preserved, no
+record. Leaving MID-CONTRACT without the captain's release is
+desertion: a Justice-readable breach record on the PERSON
+(standing with that band zeroed, the fact visible to every
+captain on the board thereafter), and wages owed to you are
+forfeit to the band. The captain may grant release mid-contract
+(hard postings shed men; a good captain knows the price of
+holding one) — a released member leaves clean.
+
+RISING — CAPTAINCY (a ruling, not an open question): YES, a
+player can come to LEAD a band — captaincy by standing, the
+mirror of faction GRADUATION (§25.4). When a captaincy falls
+VACANT (captain dead, retired, or the band voting with its feet
+at dissolution's edge), the band offers the sword to its
+highest-standing member — player or citizen, by the contribution
+record, no thumb on the scale for either kind. A player who
+accepts is CAPTAIN: contracts are now negotiated and signed
+PERSONALLY (the board becomes the captain's tool — offers
+arrive as proposals with the captain-math shown as ADVICE; the
+auto-evaluation that runs an NPC band steps back, it does not
+decide), the captain sets roster, discharges, and default ROE
+within each contract's terms, and the band's purse is the
+captain's to manage under the same payroll law (the roster is
+paid before the captain draws — a captain who starves the
+payroll discovers §29.2's invariant from the other side: the
+band leaves HIM, by the same warning-and-void math, mutiny
+being just a default with the names swapped). A player-captain
+band remains a MERCENARY COMPANY in full: it holds no land,
+flies no faction's flag, lives by contracts, and is hireable by
+players and NPCs alike — including, at posted prices and in
+public ledger view, the captain's own faction (self-dealing is
+not banned; it is VISIBLE, which is the honest cure). The one
+bar that survives captaincy is the conflict rule: the band may
+not take a contract against the captain's own faction while he
+holds both. If a player-captain goes inactive, §25.5's regency
+logic mirrors: after the config absence the senior veteran
+holds the band as acting captain, and the band endures —
+rosters outlive captains; that is what a band IS.
+SURFACES (Interface Law): join/leave/standing/calls all ship
+twice — the /merc panel (membership page: your band, rank,
+standing, wage share, current contract, calls outstanding) and
+`/merc join|leave|standing|calls`, with calls ALSO surfacing as
+muster-style alerts. A member's standing view shows the math
+(calls answered/missed, battles, contracts completed) — no
+hidden standing, ever.
+
+### 29.7 Interlocks
+
+- CROWN WAR EXHAUSTION (§C3): mercenary casualties accrue
+  exhaustion to the hirer at a LOWER weight than own citizens —
+  rented blood costs money, not exhaustion. The weight is one
+  config value (`mercenaries.exhaustion-casualty-weight`,
+  proposed default 0.25 against the soldier weight in §C3's
+  class table), read by Crown from `MercenaryMath`, not
+  re-implemented there. The asymmetry is the industry's whole
+  sales pitch and it is priced honestly elsewhere: mercenaries
+  cost treasury every single day, dead or alive, and a captain
+  who dies famous still makes the gazette — money and glory
+  bleed even when exhaustion doesn't.
+- JUSTICE reads the records this system writes: contract
+  breaches, personal desertions (§29.6), band defaults and
+  employer defaults (as ledger debts), and bribe attempts
+  against contracted bands (§29.2). Justice adjudicates; this
+  system only writes clean records for it.
+- THE ANNALS take: band foundings that matter (a band earning
+  its first epithet), great contracts (value above the config
+  chronicle threshold), captaincies changing hands (including a
+  player's), and every band destruction. The gazette draws its
+  military folklore from the same entries.
+- VETERANS & MEMORIALS (§24.9): band service is service — a
+  citizen soldier's band years count toward veteran standing,
+  and dead mercenaries are named on the memorials of the
+  muster point they fell from, though no faction claims them.
+- NON-GOALS (named, so nobody builds them by drift): HOLY
+  ORDERS are Faith's — temple guards and faith warbands live in
+  the Faith design; mercenary bands are secular companies and
+  no band takes a faith charter in this system. ESPIONAGE COVER:
+  bands are not a cover-identity channel (§25.11) — a
+  contract-loyal band is the worst imaginable spy vehicle, and
+  no agent rides one in this design.
+
+### 29.8 Math-as-spec — `MercenaryMath` (pure logic, tested with the Phase 9 build)
+
+- `effectiveStrength(roster)` — rank/quality-weighted strength,
+  the same weighting the war GUI's expected-defenders math uses.
+- `capFor(hirer)` — the §29.3 caps composed: hirer fraction of
+  own muster, population fraction, server cap headroom, war-host
+  majority check at muster time.
+- `quote(band, type, termDays)` — signing payment + daily wage
+  from size, quality, captain premium, employer-reputation
+  adjustment; the board's number, reproducible by anyone.
+- `payrollStep(contract, paid)` — the default timeline as a
+  state machine: PAID → WARNING (one missed cycle) → VOID
+  (second consecutive miss), with debt accrual and employer-
+  record writes as pure outputs.
+- `exhaustionWeight(casualtyClass)` — mercenary classes at the
+  §29.7 config weight, citizens at §C3's table; one function,
+  Crown cites it.
+- `reputationStep(ledger, event)` — contract honored / default
+  suffered / battle / epithet threshold crossings
+  (`epithetFor`), employer-reputation steps and refusal floor.
+- `standingStep(member, event)` — §29.6 member standing: calls
+  answered/missed, battles, contract completions, discharge and
+  desertion outputs; `captainSuccessor(band)` — the vacancy
+  offer order by contribution record, player and citizen in one
+  list.
+- `bandViability(band)` — dissolution check (roster floor,
+  captain vacancy with no successor), scattering outputs.
+
+### 29.9 Config (`mercenaries.*`)
+
+seed-band-count · roster size bands + viability floor ·
+base-wage-per-soldier-day + quality/captain multipliers ·
+signing-fraction (default 0.25 of term wages) · hirer-strength
+fraction (default 0.5) · population fraction · server strength
+cap · bodyguard detachment cap · retainer fraction between
+contracts · exhaustion-casualty-weight (default 0.25) ·
+employer-reputation refusal floor · chronicle contract-value
+threshold · member call-skip standing cost · captain-absence
+days before acting-captain. Every number in this section is a
+config value; the defaults above are design defaults for the
+balance audit to judge, not locked calls.
+
+### 29.10 Player-founded bands — the third side of the triangle (Tyler 2026-11-27: "Let players make meecenary companies too")
+
+THE TRIANGLE, COMPLETE: §29.1 put NPC bands in the world;
+§29.6 let players JOIN them; this chapter lets players FOUND
+their own. Three kinds of band, ONE board, ONE contract law:
+NPC bands, player-crewed NPC bands (§29.6 captaincy), and
+player-founded bands sit on the mercenary board (§29.4) as
+peers, quoted by the same `MercenaryMath.quote`, judged by
+the same reputation ledger, and bound by the same §29.2
+invariants. A hirer reading the board cannot tell from the
+contract which kind of band he is signing — only from the
+name, the captain, and the record, which is exactly the
+information the board exists to show.
+
+COMPANY-FORM (the shape, settled by this chapter): a
+player-founded band is a COMPANY-FORM organization built on
+the ArgutusCompanies chassis, cited not re-invented —
+FOUNDING flow, roles, and treasury per Companies §1 (a
+player founds, names the band, and becomes its head; the
+treasury is a Vault-railed band bank; founding cost is
+config); GOVERNANCE per Companies §4 (see DEPOSITION below);
+CONTRACT discipline per Companies §6's board-and-escrow
+pattern as specialized by §29.2 (the mercenary contract is
+the band's contract type; the Companies board and the
+mercenary board are cousins, not twins, and a band's
+contracts live only on §29.4's board). MINUS THE LAND HALF:
+Companies §2/§3 do not apply — no claims, no HQ territory,
+no tenancy, no industries. A band's assets are its ROSTER,
+its TREASURY, and its NAME (the §29.1 reputation ledger) —
+nothing else can be seized, taxed as land, or overclaimed.
+PLUS THE WAR HALF, which is §29 itself: fighting obligations
+and ROE under contracts (§29.2), command responsibility
+(the hirer owns the band's ledger lines under his orders),
+and the rented-strength caps — read carefully: a
+player-founded band HIRED OUT counts against the EMPLOYER's
+§29.3 caps (`capFor(hirer)`), never against its own. Founding
+a band is not a way to field strength outside the cap math;
+the band's swords are rented strength in the hirer's host,
+whoever forged them. (Corollary, stated so nobody builds the
+loophole: bands do not hire bands. A band under contract
+cannot sub-contract another band to fill its roster — rented
+strength cannot rent strength, or the caps are a fiction.)
+
+CAPTAINCY & DEPOSITION: the founder is the band's first
+CAPTAIN, and everything §29.6 wrote about a player-captain
+is simply this band's native state — contracts arrive as
+proposals with the captain-math shown as advice, the captain
+signs personally, sets roster and default ROE, and manages
+the purse under payroll law (the roster is paid before the
+captain draws). The Companies §4 board pushout has its band
+analog, renamed for the form: DEPOSITION — any OFFICER of
+the band (roster members at or above a config rank on the
+military ladder; officers are the band's board) may call a
+deposition vote naming a successor FROM the officers.
+Majority of the officers passes it → the captain is deposed
+to ordinary member (not kicked — Companies §4's rule), the
+successor takes the sword, and a config cooldown locks
+re-votes. A band is a voluntary company of armed people; a
+captain who has lost his officers has lost the band, and the
+system writes that down instead of pretending otherwise.
+Vacancy without a vote (death, retirement, inactivity) runs
+§29.6's law unchanged: the sword is offered by contribution
+record, and §25.5's regency mirror holds the band meanwhile.
+
+TREASURY & PAYROLL: contract income (signing payment + daily
+wages, §29.2) lands in the band treasury; the NPC daily
+cycle (04:00 America/Detroit) runs the band's roster payroll
+out of it exactly as it runs any company's — the band is an
+employer on the same rails, and §29.2's payroll state machine
+(`payrollStep`) is the band's internal law too: a player
+band that cannot make payroll WARNS, then its soldiers
+exercise §4.5's discipline from the inside — citizen soldiers
+strike and quit to the migrant pool, player members are
+released without breach (the band defaulted, not them), and
+the captain learns what §29.6 promised: unpaid swords leave,
+and it does not matter whose name is on the charter.
+
+SAME LAW, BLANK NAME: a player-founded band's reputation
+ledger (§29.1) starts EMPTY — no founding bonus, no borrowed
+glory from the founder's faction record; contracts honored,
+defaults, battles, and epithets accrue by
+`reputationStep` identically to an NPC band's. Contract
+loyalty and the unpaid-wages default timeline are §29.2's,
+word for word. NPC DIRECTORS evaluate player bands on the
+board by the same reputation data they use for NPC bands and
+CAN hire them (defensive/garrison/escort within their own
+mandate and handicap law, §29.5) — a player band's best early
+customers may be NPC factions, and a famous player band will
+be bid for by Directors who have never met its captain. The
+employer's side is symmetric: a player band that takes a
+Director's coin is bound by the same contract-loyalty, and a
+Director who stiffs a player band takes the same employer-
+record default a player hirer would (§29.2) — the board does
+not grade on a curve for anyone.
+
+RECRUITING CITIZENS — the band as employer: a player band
+recruits soldier citizens under the SAME rules as every NPC
+employer in this spec. The recruit is a full citizen record
+(§29.1: purse, family, death pipeline) whose employer of
+record is the BAND; he is hired through the recruiting
+surface (§29.4 board + /npc hub pattern, §4.1) for the §4.1
+hire fee paid from the band treasury, arrives with generated
+name, race tag, and trait, and enters at the foot of the
+military rank ladder. The §4 lifecycle binds with "owner"
+read as the band throughout: an assigned bed at the band's
+HOME MUSTER POINT (the camp is the band's HQ-area analog for
+§4.2 — a place, not a claim, per §29.1), food drawn from the
+band's designated camp chest (§4.3), wages from the band
+treasury (§4.4 as run by the payroll above), strike/quit
+discipline (§4.5), and the standard death pipeline with the
+band as crew (§4.6). Bands also recruit from the factionless
+veteran/migrant pool (§29.1's growth source) through the
+board — a discharged veteran walks onto a player band's
+roster by the same door he walks onto an NPC band's.
+FLAGGED DIVERGENCE (a choice, stated, not a silent one):
+§6's `caps.citizens-per-company` (10) does NOT bind a band,
+even though a band is company-form. Reason: §29.1's size
+bands (Skirmish / Company / Legion-scale) are the band's own
+roster law and run past 10 by design; applying the trade-
+company citizen cap would strangle Legion-scale bands at
+birth. What binds instead: a per-band roster cap (config,
+by size band), §29.3's server-wide band-population cap, and
+the hard server NPC budget (`caps.npcs-per-server`, §6/§9)
+— a player band's recruiting stops at those numbers, and the
+surface shows WHICH cap stopped it, per §4.1's discipline.
+Player members (§29.6 pattern) are not citizens and never
+count against any NPC cap.
+
+LEAVING A BAND TO FOUND ONE (the §29.6 interlock): a player
+may resign from an NPC band and found their own — the exit
+runs §29.6's law (clean between contracts; mid-contract
+without the captain's release is a desertion record, and
+founding a band does not launder it — the record follows the
+person onto the new band's board page for every hirer to
+read). The founder takes NO ROSTER with them: members are
+people, not assets, and no roster entry moves by the
+founder's act. Anyone who follows does so by their OWN act —
+player members resign and re-enlist under §29.6; citizen
+soldiers must first leave the old band by its own doors
+(discharge by their captain, or quit under §4.5) and then be
+recruited fresh, at the new band's hire fee. DISCHARGED
+VETERANS are the natural first roster: a mustered-out or
+discharged citizen — INCLUDING A DISCHARGED NPC CAPTAIN —
+is a recruitable individual like any other, and a veteran
+captain's record walks in with him (the band's quality math
+reads it, §29.1; he serves as an officer under the player
+captain, and if the sword ever falls vacant §29.6's one
+list, no thumb on the scale, may offer it to him).
+FLAGGED (registry note): a band is company-FORM but is
+registered in the MERCENARY registry, not the Companies
+registry — band membership (as founder-captain or member)
+does NOT consume the player's one-company membership under
+Companies §1. A trade CEO may also captain a band. The
+chassis is borrowed; the registries are separate, and no
+surface in either plugin may treat the two memberships as
+the same fact.
+
+DISBANDING: a captain may disband the band — owed wages are
+paid first out of the treasury (a captain cannot disband
+out of a wage debt; any shortfall becomes a ledger debt on
+the founder's record under §29.2's employer-default pattern),
+citizen soldiers scatter to the migrant pool, player members
+are released clean, the treasury's remainder goes to the
+founder, the name retires, and the Annals take the entry
+(§29.1/§29.7: a band's end is chronicle, like its founding
+epithet was). Involuntary dissolution is `bandViability`
+(§29.8) unchanged — a player band below the floor or
+captainless past its succession dissolves exactly as an NPC
+band does.
+
+SURFACES (Interface Law): founding and management ship
+twice, like every company surface. GUI: a FOUND A BAND page
+on the mercenary board (both doors, §29.4) and a captain's
+management page in the /merc panel — roster + ranks, officer
+list and deposition calls, treasury and payroll state,
+contract offers and actives, recruiting, disband — mirroring
+the /company hub's layout discipline. TEXT PARITY:
+`/merc found <name>`, `/merc band` (the management view),
+`/merc band recruit`, `/merc band officer <member>`,
+`/merc band depose` (call/confirm the vote),
+`/merc band disband`, with the board's existing hire-side
+commands (§29.4) reading player bands without distinction.
+Admin/RCON status in the house pattern.
+
+CONFIG (`mercenaries.*`, extending §29.9): founding fee
+(Companies §1 pattern) · minimum founding roster (founder +
+citizen soldiers recruited at founding; proposed default 2 —
+a charter below the floor never activates) · per-band
+roster caps by size band · officer rank threshold for
+deposition eligibility · deposition vote cooldown ·
+muster-point placement discipline (§29.1's, unchanged).
+Design defaults for the balance audit, not locked calls.
+
+### 28.16 Phase 9 wave 1 — NPC factions + the Faction Director + the autonomous growth loop (SHIPPED in v1.2.0 / 1.2.0-hybrid1, 2026-11-27)
+
+Foundation wave for §25; later Phase 9 waves (politics §25.9/§25.10,
+espionage, mercenaries §29) build on these stores and APIs in the same
+tree. NOT deployed by this wave — jars staged at staged-phase9/ for the
+coordinator's central deploy.
+
+SHIPPED:
+- `store/NpcFactionStore` (npc-factions.yml): per-NPC-faction entry
+  (control state DIRECTOR/PLAYER_LEADER/REGENCY per
+  `ContributionMath.controlFor` — storage here, TRANSITIONS owned by
+  the politics wave; default DIRECTOR; empty Director persona slot
+  reserved for that wave; founded day, origin, growth stage, beds,
+  expansion watermark, capped faction log) + per-player-faction
+  DirectorEntry (mandate, posture, population target, budget caps,
+  request auto-approve cap, state-company caps, industry whitelist,
+  leader-approved plan list, daily briefing, capped activity log with
+  undo references, claim-approval queue). Public getters/setters are
+  the later waves' surface. Codec round-trip tested.
+- Seeding (§25.12): on first enable (and retried on the daily cycle
+  until it lands), `npc-faction.seed-count` (default 2) factions are
+  created via Factions `createSystemFaction` (hook extended
+  reflectively: createSystemFaction, claimLimit, setHome, and a
+  programmatic claim that mirrors claimChunk's bookkeeping minus the
+  Player actor — caller pays the cost). Governments from
+  `npc-faction.seed-governments`; capital searched on unclaimed land
+  at `capital-min-distance-blocks` (750) from every player faction
+  home and other capitals; founding claim + home set; capital point
+  designated in TownStore (plot) with one empty town chest as the
+  food/material store; founding population = founder + seed-population
+  (default 5) real NpcRecords homed/bedded at the capital, Seedling
+  stage. SEEDED SMALL (seed-shape test). Land-search failure seeds
+  fewer and logs — never crashes, never force-claims player land.
+- Director daily cycle for NPC factions inside `runDaily`, inside the
+  HANDICAP BLOCK (all `npc-faction.*`: claim cap ≈1/3 via
+  `FactionDirectorMath.npcClaimCap`, citizen cap 15, build cadence
+  ×0.7 applied as a daily gate on build/institution steps, expansion
+  decisions only every 3 days, reserve ratio 0.35, bid-penalty extra
+  0.10 carried in config for company bids). The §25.12 loop runs IN
+  ORDER via the new pure `logic/GrowthLoopMath.decide`: (1) food
+  security (reserve-days target; BREAD buy contracts on shortfall,
+  treasury-funded through CompaniesHook), (2) housing (TownPlanner
+  via BuildEngine.checkAutoStart, houses first; material buy
+  contracts on shortfall), (3) population (unaligned-pool hires at
+  handicapped cadence, hire fee BURNED from the treasury exactly like
+  a player hire; migration/generations already run globally), (4)
+  jobs (residents posted to missing industries; state companies),
+  (5) territory (ONE contiguous claim, only when population presses
+  capacity AND treasury ≥ claim cost + reserve floor AND cap AND
+  expansion day), (6) institutions (planner queue at thresholds).
+  BRAKES in GrowthLoopMath + tests: food < reserve or beds < citizens
+  blocks recruitment and claims; unemployment > half pauses expansion
+  (jobs step still runs to lift it); treasury below the reserve floor
+  or a food deficit = consolidation mode (food/housing fixes only).
+  NO spawned money or resources anywhere: every spend is a treasury
+  withdrawal, every contract escrowed, refunds on failure.
+  Government flavor (LIGHT TOUCHES, honestly scoped): Collective runs
+  under the same loop with jobs absorbing before foundings (ordering),
+  Warband posts hunters to guard-post industries first (raids stay
+  within war law — the Director has NO war action at all, and no
+  offensive war vs player factions exists in its vocabulary), Feudal
+  logs outlying claims as fiefs (full fief splintering = politics
+  wave), Theocracy logs faith-following from citizen faith records
+  (faith-spread mechanics = Faith/politics waves), Oligarchy profit
+  gating not separately modeled (treasury/reserve brakes bind it).
+- Player-faction Director (§25.7, the MIRROR): mandate per faction,
+  leader-set, default OFF. ADVISOR stores a daily briefing (payroll
+  health, food days + beds, migration tracked arrivals + pull score,
+  project status, suggested actions incl. state-company proposal).
+  STEWARD executes standing orders within leader-set budget caps
+  (`FactionDirectorMath.withinBudget`, per-action + per-day): food
+  top-up buy contracts, wage-shortfall alerts, road-grade maintenance
+  notes (execution rides the daily roads pass), infrastructure-request
+  auto-approve under the value cap, material contracts for active
+  projects. VICEROY adds hiring toward the leader-set population
+  target, buildings from the leader-approved plan list, and state
+  companies. Online-pause: with the leader online, recruitment above
+  `director.online-pause-threshold` waits. THE NEVER LIST is enforced
+  by ABSENCE: `GrowthLoopMath.Step` contains no war/nationalization/
+  government-change/dismiss/kill/ballot/campaign step, and tests
+  assert no NEVER action is mandate- or NPC-allowed at any level and
+  that player-faction claims are QUEUE-only at every mandate/posture.
+  Every executed action lands in the per-faction activity log;
+  reversible actions undo: open contracts cancel via a new
+  CompaniesHook.cancelOpenContract + escrow refund, queued claims
+  dequeue, queued projects cancel via BuildEngine.cancelProject.
+- State companies (§25.8): founded through the existing NPC-company
+  path under Companies law, tagged as state companies in the store,
+  flavor table in `GrowthLoopMath.stateCompanyForm` (Fascist state
+  enterprise, Collective co-op, Junta military supplier, Theocracy
+  temple workshop, Monarchy crown company, Feudal household company,
+  Technocracy certified firm); leader industry whitelist, max
+  simultaneous (default 2), per-founding budget cap. VICEROY founds
+  directly; ADVISOR/STEWARD propose and the leader one-click approves
+  (`/npc director statecompany`, panel button). Republic/Oligarchy
+  found NOTHING — briefing carries the charter-management line
+  instead; Anarchist mandates clamp at STEWARD.
+- Growth posture (§25.12 mirror): MAINTAIN (default) / GROW /
+  CONSOLIDATE on the DirectorEntry; the dashboard (food days, free
+  beds, unemployment, treasury-floor status) is computed by the same
+  `dashboardFor` the Director acts on, and pause reasons are stored
+  and shown ("the engine reports why"). NPCs-off (§28 toggle) = no
+  growth engine for that faction. Zero-build guarantee (§28.9)
+  honored: the Director needs no leader-placed block; the one
+  management act it can wait on is a designated build plot (any
+  officer may mark one), and it says so in the log instead of failing.
+- Surfaces (INTERFACE LAW parity): Director panel page in the /npc
+  hub (mandate/posture cycle buttons, briefing + dashboard + activity
+  log as panel lines, claim-approval button, undo button, state-
+  company approval button; read-only for NPC factions) AND
+  `/npc director [mandate|posture|target|budget|briefing|log|
+  approveclaim|undo|statecompany|plan|status]` with tab completion;
+  NPC-faction overview in the hub AND `/npc factions [seed]`; admin/
+  RCON status via `/npc director status` (console-safe) and the
+  overview in `/npc factions`. PARITY LINE: Director panel (hub) ≡
+  /npc director — every panel datum and every leader action exists in
+  both; NPC Factions panel ≡ /npc factions; /npc director status is
+  the RCON surface for both.
+
+TESTS: 280/variant green (258 baseline + 22 new): GrowthLoopMathTest
+(15 — loop ordering: no claim while food < reserve, no recruitment
+while beds < citizens or food < reserve; brakes under treasury/food
+deficit; unemployment brake; player claims queued-never-bought at
+every mandate × posture; expansion interval + cap; seed-state shape
++ locked handicap numbers; NEVER-list absence; state-company flavor
++ asymmetry; reserve/food math) and NpcFactionStoreTest (3 — codec
+round-trips, OFF/MAINTAIN defaults, control-state machine).
+
+NAMED REMAINDERS (wave 1, honest):
+- Persona effects (§25.9 PoliticsMath personas steering Director
+  targets): the persona SLOT ships in the store; persona-driven
+  behavior lands with the politics wave that fills it.
+- Feudal fief splintering and Theocracy faith-spread growth are log-
+  level flavor this wave (above); full mechanics belong to the
+  politics/Faith waves. Warband raiding is deliberately NOT
+  implemented: the Director has no war vocabulary this wave.
+- Republic/Oligarchy charter/contract-priority management is a
+  briefing line this wave; no charter registry exists yet to manage.
+- NPC-faction company bids: the extra −10% handicap is config-carried
+  (`npc-faction.bid-penalty-extra`) and the math is tested in
+  FactionDirectorMath; Companies' bid path exposes no addon hook to
+  apply it — named API gap, same class as the §19.4 climate gap.
+- Seeded capitals designate an empty town chest placed by the plugin
+  (founding infrastructure, no contents); food security fills it only
+  through real contracts/work, per the no-spawned-resources law.
+- Migration pull for NPC factions reuses the global migration pass
+  and MigrationMath scoring (destinations include NPC factions via
+  allFactions); no NPC-specific migrant quota beyond the citizen cap.
+
+## 30. Great Projects — the monumental layer (Tyler approved the system 2026-11-27; DESIGN chapter — implementation wave to be scheduled; all numbers DESIGN DEFAULTS awaiting Tyler / the balance audit)
+
+(Appended at file end per this file's convention — §28.16's record
+physically precedes this chapter; nothing above is renumbered.)
+
+### 30.1 What a Great Project is — and is not
+
+The catalog (§19, §28.10e) builds a town: houses, a temple, a jail —
+sized to a settlement, queued by the planner, raised in hours of
+builder-time. A **Great Project** is the class above that:
+faction-scale, multi-day, staged construction that a faction points
+at its map and its history. The catalog builds a TEMPLE; a project
+raises the CATHEDRAL. The planner (§20) lays town streets; a project
+drives the HIGHWAY between two claims. A project is a BuildEngine
+job with four things no catalog build has: **stages** (each stage a
+visible change in the world), **a staged bill** (materials drawn
+stage by stage, §30.5), **a workforce allocation** (builders are a
+contested resource, §30.6), and **a name in the Annals** (§30.10).
+
+The heart of the chapter is §28.9, unchanged and absolute: **the
+leader places ZERO blocks.** NPC labor builds everything; officers
+perform management acts only (designate the plot, set the priority)
+— and §28.9 already rules those are not construction. No stage, no
+bill, no benefit of any project in this chapter may require the
+leader — or any player — to place a block, craft an item, or stand
+anywhere. Requirements bind the FACTION (materials, money,
+citizens), never anyone's hands. Progress accrues on the **daily
+cycle only**: there is no project chore, no daily check-in, nothing
+to click to make it go faster. A player who loves building may
+still hand-build anything they like and designate it (§28.10d) —
+that path stays an option, never a requirement, and it is not a
+project.
+
+### 30.2 The project list
+
+Six project types. Siting for all of them is §30.3; bills and
+workforce are §§30.5–30.6; every benefit below is an input consumed
+by the cited system — this chapter defines the project's side of
+each contract and redefines nothing on the other side.
+
+1. **INTER-CLAIM ROAD (highway class).** Connects two of the
+   faction's claims, or a claim to a border gate (§20.1). Stages:
+   survey & grade → surface → lighting & wayposts. This is NOT a
+   §20 planner road: planner roads are intra-town and automatic;
+   the highway is deliberate, named, and built between claims.
+   Benefits: the segment joins the §24.6 transport network (tolls
+   per §24.6 where the faction sets them); NPC efficiency per
+   §20.3; caravan routing (§24.5) prefers completed highways; and
+   the **player-speed benefit of §30.11** — this project is where
+   Q13 lands.
+2. **WALLS (perimeter works).** Fortification segments along a
+   claim's edge, with checkpoint gates in the §20 government style.
+   Built per claim, in segments, so a border can be walled over
+   several projects. Benefit: a defense input to the war systems —
+   a walled claim is harder to occupy (Crown's occupation math
+   consumes the wall state as a cited modifier; the number lives in
+   Crown's config, not here) and a wall segment must be **damaged
+   down a stage** (§30.9) before occupation of that edge proceeds.
+   Peacetime: gates are toll/checkpoint points per §24.6.
+3. **CATHEDRAL.** Faith's top holy-site tier (§27: shrine / temple
+   / cathedral) built as a PROJECT, not a designation and not a
+   planner build. The §28.10e CATHEDRAL template supplies the
+   geometry and government styling; the project system supplies the
+   scale and staging (foundation → nave → towers & consecration).
+   The planner NEVER auto-queues a cathedral — it is project-only,
+   so no town wakes up to find its treasury committed to one. The
+   cathedral registers with ArgutusFaith as a holy site exactly as
+   catalog churches do (§28.10e), on the Factions altar system
+   Faith extends (FAITH-SPEC §F3 anti-duplication — cited, never
+   duplicated here). Benefits are Faith's cathedral-tier effects
+   (conversion radius, priest staffing, pilgrimage on the §24.6
+   network) plus the completion effects of §30.10.
+4. **GRAND HARBOR.** The monumental form of the §24 ports: docks,
+   cranes, a warehouse row. Stages: quay → cranes & rigging →
+   warehouse & lighthouse. Benefit: raises the port's **capacity**
+   number that §24 ports & ships and §24.5 caravans consume (ships
+   berthed, cargo throughput); the warehouse row is company-storage
+   adjacency per §21.1 store 3 — tenant companies at a Grand Harbor
+   get the logistics adjacency the transport network already prices.
+5. **AQUEDUCT & GRANARY (food-logistics pair).** Two builds, one
+   project class — a faction may raise either or both. The
+   AQUEDUCT is a water work from a source to the home claim; the
+   GRANARY is monumental food storage beside the HQ. Neither
+   rebuilds any food system: both feed the existing ones. The
+   granary raises the **storage ceiling** behind the §21.1 food
+   chest chain (the growth loop's food-security step, §25.12 step
+   1, targets reserve-days — a granary is what lets a large faction
+   actually HOLD its reserve target). The aqueduct raises the
+   effective reserve the same step computes and blunts the food
+   side of §28.10c shocks (harvest blight, flood, well
+   contamination hit a faction with an aqueduct at reduced food
+   loss, inside the shock caps — the reduction is a ShockMath
+   input, cited not redefined).
+6. **FACTION HALL / PALACE.** The seat-of-government monument:
+   council chamber, treasury vault dressing, and the project's one
+   unique mechanic — **artifact display slots**
+   (`great-projects.hall-display-slots`, DESIGN DEFAULT 8). This
+   chapter defines DISPLAY CAPACITY ONLY: a slot is a pedestal
+   point in the hall (a BuildingValidator point, §28.10d pattern).
+   What an artifact is, how it is made, stolen, inherited or
+   empowered is the Artifacts spec's chapter (companion spec, this
+   wave) — the hall is where a faction PUTS them, and a displayed
+   artifact's audience effects, if any, are defined there, not
+   here. Secondary: the hall is the natural neighbor of the
+   EMBASSY building type (§28 marriage chapter) and the prestige
+   surface for §30.10's completion record.
+
+Government styling for every project comes from the §19 style
+table (layout/materials per government) exactly as catalog builds
+— a Fascist cathedral and a Collective cathedral are different
+buildings. Anarchist note: Anarchists get desire-path highways
+(§20.2's aesthetic at project scale — the road project completes
+as a worn, waymarked route, no plaza dressing) and raise no
+Cathedral or Palace (no throne, no altar-throne: the types are
+absent from their propose list, by the same logic that gives them
+no planner); their Hall slot is a Commons with the same display
+capacity. Warband walls are palisade-class (material bill swaps to
+timber-heavy). Flavor only — the math below is government-blind
+except where a cited system already prices government.
+
+### 30.3 Siting — projects live in claims
+
+A project sits **in the faction's own claims** (Factions claims —
+cited; this chapter owns no land system). The proposing officer
+designates the plot/anchor points with the existing point tools
+(§28.10d pattern: `/npc point` + designate), inside a claim the
+faction holds; BuildingValidator checks footprint, claim
+ownership, and overlap with existing buildings/projects. The
+inter-claim road is the one project that LEAVES claim land: its
+segments cross the faction's own claims and the unclaimed land
+between them; a segment entering ANOTHER faction's claim follows
+§20.1 exactly — border gate, diplomacy agreement, joint segment
+as a joint project (both factions' bills and workforces, split
+per the agreement). Walls sit on the claim edge they defend. A
+cathedral/harbor/hall/aqueduct/granary anchors in one claim and
+never spans.
+
+### 30.4 Proposal & approval — who may start one
+
+- **Leader:** proposes and approves freely; the propose action IS
+  the approval for a leader. Any officer may PREPARE a proposal
+  (plot designated, bill computed, shown in the surfaces) — it sits
+  as a draft until the leader approves or a mandate covers it.
+- **Director (player factions, §25.7 mandates):** ADVISOR lists
+  proposed projects in the daily briefing with bill and readiness,
+  starts nothing. STEWARD may run an already-APPROVED project
+  (posting its material contracts is already Steward work, §28.16)
+  but may not approve a new one. VICEROY may approve and start
+  projects from the **leader-approved plan list** (the same list
+  mechanism as Viceroy buildings, §28.16) within the mandate's
+  budget caps. The NEVER list binds unchanged: no mandate level
+  lets the Director propose a project whose purpose is a NEVER
+  item, and projects are never a back door to claim purchases —
+  land is still the leader's signature (§25.12).
+- **NPC factions (Phase 9):** the Director proposes and builds
+  under the HANDICAP BLOCK (§25): project stage progress is a
+  build step, so the ×0.7 build cadence gates it, and the growth
+  loop (§25.12) treats institutions/projects as its step 6 —
+  a project starts only when food, housing and jobs are green,
+  under the same brakes. NPC factions favor the aqueduct/granary
+  and walls in their government flavor order; cathedrals only for
+  Theocracies and faith-majority factions (their §28.16 log-level
+  faith flavor, made structural here).
+
+### 30.5 The bill — staged draws, real materials, escrowed money
+
+Every project type has a **bill per stage** (materials by stage,
+computed by `ProjectMath` from footprint/length like
+`RoadPlanner.segmentCost` and the §19 template bills — the bill is
+data on the project type, government style swaps materials per
+§19/§20.2). The draw discipline is §21's, unchanged:
+
+- A stage draws its materials from the **faction material chest**
+  (§21.1 store 1) **only when the stage starts** — nothing is
+  reserved or consumed for later stages, so an abandoned project
+  (§30.8) never strands a treasury's worth of stone in a field.
+- Shortfall at stage start → **buy contracts** post automatically
+  (§21.2), exactly as §20.3 roads do; a faction may instead sign a
+  **company supply contract** (Companies contract machinery —
+  cited) naming a company as the stage's supplier, delivered into
+  the material chest and auto-counted on deposit (§21.1). Players
+  may deposit directly toward the open stage — credited as supply
+  per §21.3.
+- Money: stage costs (contract escrows, hauler fees, any bought
+  materials) are **faction treasury withdrawals, escrowed per
+  stage**, under the GrowthLoop discipline — every spend a
+  withdrawal, every contract escrowed, refunds on failure, **no
+  spawned money or materials anywhere** (§5 safeguards apply in
+  full).
+- If the chest plus contracts cannot cover the next stage, the
+  project **pauses** — it does not fail, does not decay, and says
+  why in the surfaces ("stage 3 waiting: stone brick 40/120").
+  Pausing is a state, not a punishment.
+
+### 30.6 Workforce — allocation and the priority rule
+
+Projects draw builders from the same citizen workforce as §19
+town building and ordinary jobs (§3 roles; builder work at the
+standard worker rate law — the 28%-of-player rate and the 50%
+absolute ceiling of §2/§3 apply to project labor unchanged, which
+is WHY great projects take days: the rate law is the pacing).
+Allocation is set **at the daily cycle** — no worker is pulled off
+a service desk or a job mid-day for a project. THE PRIORITY RULE,
+in order, evaluated each cycle before any project draws a builder:
+
+1. **Survival first.** Food and housing work (growth-loop steps
+   1–2: food security, housing/beds) takes the builders it needs.
+   A project NEVER starves the faction that builds it.
+2. **Ordinary jobs keep their floor.** Staffed jobs and service
+   desks keep a config minimum share of the workforce
+   (`great-projects.workforce-job-floor-percent`, DESIGN DEFAULT
+   60% of citizens remain on jobs/desks) — a project cannot idle
+   the economy to raise itself.
+3. **Projects take the remainder**, split across active projects
+   in the leader-set priority order (surfaces, §30.13): the first
+   project draws up to its stage's builder demand, then the next.
+   Concurrent active projects per faction are capped
+   (`great-projects.max-concurrent`, DESIGN DEFAULT 2) — a cap on
+   SPRAWL, not on ambition: finished and paused projects don't
+   count against it.
+
+Site safety is a workforce fact, not an afterthought: a project
+site outside a claim's guarded interior may be **garrisoned** —
+faction Guards posted per §3, or a **§29 garrison contract**
+(mercenary bands guarding the site for the project's duration is a
+named §29.2 contract use; the band's ROE and command
+responsibility follow §29 unchanged). Unguarded sites in wartime
+are simply exposed (§30.9) — the spec does not protect them by
+rule.
+
+### 30.7 Stages on the daily cycle
+
+Each stage has a size in **builder-days** (`ProjectMath.stageSize`
+from footprint/length and the project type's stage table). At the
+04:00 cycle, allocated builders × the rate law accrue progress
+against the current stage; when a stage completes, BuildEngine
+places that stage's blocks (the §19/TownPlanner construction
+machinery — cited; projects add staging and scale, not a second
+builder) and the next stage's draw is attempted (§30.5). Stage
+completions are the visible rhythm of the system: the nave rises,
+the wall run closes, the highway's lamps appear — one stage per
+cycle at most per project (a stage is a day-scale unit by
+construction; surplus builder-days do NOT bank into the next
+stage — pacing is a design value here, and banking would let a
+huge faction one-cycle a cathedral).
+
+### 30.8 Abandonment & partial ruins
+
+The leader (or the Director, within the mandate that approved the
+project) may **abandon** at any stage boundary or mid-stage.
+What stands, stands: completed stages remain in the world as a
+**partial ruin** — a roofless nave, a wall run that stops
+mid-border, a graded road to nowhere. Ruins are physical and
+persistent; they do not decay on their own (they are stone, and
+decay-as-pressure is a chores mechanic this chapter refuses).
+A ruin holds its plot: nothing else builds on the footprint until
+the ruin is dealt with. Two exits, both management acts:
+
+- **Resume:** a new project of the same type on the same plot
+  adopts the ruin — standing stages are credited, the bill and
+  stage count resume from what exists (ProjectMath credit check:
+  stage geometry must match the current template; a restyled
+  government rebuilds the difference, it does not inherit a
+  foreign nave for free).
+- **Demolish:** haulers and builders clear the plot over days
+  (workforce allocation like any project, lowest priority);
+  salvage returns a config fraction
+  (`great-projects.salvage-fraction`, DESIGN DEFAULT 0.5) of the
+  standing stages' materials to the faction material chest.
+  Demolition of a COMPLETED project works the same way — a faction
+  may unbuild its own cathedral, and the Annals (§30.10) record
+  that too.
+
+### 30.9 War — damage, sabotage, repair
+
+Projects are **war targets**, complete and in-progress alike,
+through the systems that already own war (Factions wars, Crown
+occupation — cited; this chapter adds project state to their
+target set and redefines no war rule):
+
+- **Damage:** a stage can be knocked back — besieging/occupying
+  forces damage project structures as war actions under Factions
+  war law; a fully damaged stage reverts the project to the
+  previous stage (its blocks are rubble: salvage per §30.8 rates
+  to whoever holds the claim when the war ends — no, simpler and
+  final: rubble is cleared as demolition work by the OWNER's
+  workforce; there is no loot-the-rubble economy). Walls are the
+  sharp case: occupation across a walled edge requires the wall
+  segment damaged down (§30.2 item 2), which is the wall's whole
+  purpose.
+- **Repair:** damage creates a **repair project** automatically —
+  same machinery, same surfaces, bill = a fraction of the damaged
+  stages' bills (`great-projects.repair-bill-fraction`, DESIGN
+  DEFAULT 0.5), workforce per §30.6. Repair of a completed project
+  restores it fully; a project damaged mid-build repairs back to
+  its pre-damage stage and resumes.
+- **Sabotage outside war** — an individual wrecking a project site
+  in peacetime — is a property crime: evidence and cases run
+  through ArgutusJustice's offense/court machinery (cited; the
+  v1.1 crime basics of §28 are the intake), and a caught saboteur
+  is Justice's problem, never a new mechanic here. Theft from a
+  project site's staging follows §21's chest discipline: project
+  materials live in the faction material chest, not in field
+  chests, precisely so there is no soft target at the site.
+
+### 30.10 Completion — Annals, legitimacy, the map
+
+Completion is a faction milestone and lands in three places:
+
+- **The Annals** (ArgutusCore's append-only chronicle — cited,
+  §29 passim): an entry naming the project, the faction, the
+  approving leader, start and completion dates, and the builder
+  credit (the §28.10d plaque principle at faction scale: the
+  entry and an in-world plaque at the site credit the faction and
+  its citizens, never a plugin). Abandonments, demolitions of
+  completed projects, and war destructions take Annals entries
+  too — the chronicle is not a highlight reel.
+- **Crown legitimacy:** completion files a triumph-class event to
+  Crown's legitimacy ledger (Crown SPEC §C4 — legitimacy is
+  derived from the event ledger and triumphs are a named input;
+  the delta is proposed as
+  `great-projects.completion-legitimacy-delta`, DESIGN DEFAULT
+  +4, consumed through Crown's ledger API — cited, never written
+  to Crown's store from here). A cathedral additionally files
+  through Faith's sanction inputs (Crown §C4's faith-sanction
+  line) when the faction's state faith consecrates it — Faith
+  marks it, Crown prices it, this chapter only builds it.
+- **BlueMap:** a completed project earns a marker on the map in
+  a **"Great Projects" marker set**, implemented on the Crown
+  political layer's marker pattern (Crown SPEC §C5 map modes —
+  cited; same serving path, its own set and icons per project
+  type). COMPLETED projects only: in-progress sites are not
+  shown, because a half-built wall on a public map is targeting
+  data for the enemy (the fog discipline Crown's map already
+  observes for exhaustion applies here by analogy).
+
+Theater: completion posts through the faction-milestone bridge
+path (the §10 theater rules and the founding-announcement
+precedent), and the Gazette carries the full entry on demand.
+
+### 30.11 Q13 — RESOLVED by this chapter
+
+**Q13 asked:** should a small player speed effect on your own
+faction's roads ever be turned on? **Answer, as designed here:
+yes — as a Great Project benefit, and only there.** The §20
+planner roads stay NPC-efficiency-only (§20.3 unchanged — town
+streets are plumbing, not prizes). The benefit attaches to a
+**completed INTER-CLAIM ROAD project** (§30.2 item 1): a member
+of the road's faction, traveling on that faction's completed
+project roads, gains a small speed effect
+(`great-projects.road-player-speed-percent`, DESIGN DEFAULT +10%,
+with the existing §20.3 gate `roads.player-speed-enabled`
+becoming this benefit's master switch — default ON at the
+project tier, and a server that wants the old world back sets
+one config line). Non-members gain nothing: the road is faction
+infrastructure, and outsiders' passage is priced by §24.6 tolls,
+not gifted as speed. The effect is a road-surface effect (on the
+road's blocks/segments, member of the owning faction) — it does
+not follow the player off the road, does not stack with the §20.3
+NPC efficiency (different subjects entirely), and suspends on
+segments damaged in war until repaired (§30.9) — a broken highway
+is just dirt. This closes Q13; §13 carries the resolution pointer.
+
+### 30.12 Config (`great-projects.*` — ALL DESIGN DEFAULTS, awaiting Tyler / balance audit)
+
+- `great-projects.enabled: true` (per-server master; per-faction
+  availability follows the §28.10a NPC toggle — NPCs off, no
+  workforce, no projects)
+- `great-projects.max-concurrent: 2`
+- `great-projects.workforce-job-floor-percent: 60`
+- `great-projects.salvage-fraction: 0.5`
+- `great-projects.repair-bill-fraction: 0.5`
+- `great-projects.completion-legitimacy-delta: 4`
+- `great-projects.hall-display-slots: 8`
+- `great-projects.road-player-speed-percent: 10` (with
+  `roads.player-speed-enabled` as its master gate, §30.11)
+- Per-type stage tables and bills: data on the project types
+  (stage count, builder-days per stage, materials per stage by
+  government style), tuned in the build wave's config pass.
+
+### 30.13 Surfaces (INTERFACE LAW)
+
+- **GUI:** a **Projects page in the /f hub** (the ownership view:
+  propose from the type list with bill preview, drafts awaiting
+  approval, active projects with stage x/y and bill have/need,
+  priority order controls, pause/resume/abandon/demolish with
+  confirms, completed list with Annals links) AND a **Projects
+  panel in the /npc hub** (the labor view: workforce allocation
+  across projects and jobs, builder assignment, site status,
+  stage-waiting reasons). Both hubs expose every project action
+  their holder is entitled to — entitlement is by role (leader /
+  officer / Director mandate), never by surface.
+- **Text parity:** `/f project <list|propose|approve|plan|
+  priority|pause|resume|abandon|demolish|status>` and
+  `/npc project <list|status|allocate>` with full tab completion;
+  every datum and action in either GUI exists in text and vice
+  versa. Admin/RCON: `/f project status` is console-safe and is
+  the RCON surface; project admin (force-pause, inspect) rides
+  the existing admin command patterns of both hubs.
+- **PARITY LINE:** /f Projects page ≡ /npc Projects panel ≡
+  `/f project` + `/npc project` text — proposal, approval,
+  allocation, priority, pause/resume, abandon, demolish, repair
+  and status all reachable from GUI and text alike; no
+  GUI-only or text-only project function exists.
+
+### 30.14 Math-as-spec — `ProjectMath` (pure logic, tested with the implementing build)
+
+Stage sizing from footprint/length and type tables; per-stage
+bill computation with government-style material swaps; draw
+order and shortfall detection against a chest snapshot (the
+§21.1 have/need view is ProjectMath output); workforce
+allocation under the §30.6 priority rule (survival → job floor →
+priority-ordered projects, caps applied); stage credit checks
+for ruin adoption; salvage and repair-bill fractions; road-speed
+eligibility (member × completed segment × undamaged). No Bukkit
+types; the BuildEngine/TownPlanner adapters consume it exactly
+as RoadPlanner consumes its math today.
+
+### 30.15 OPEN QUESTIONS for Tyler
+
+- **Q-GP1.** Concurrency cap: is `max-concurrent: 2` the right
+  default sprawl limit, or should a City-tier faction earn a
+  third slot (tier-scaled cap)?
+- **Q-GP2.** General contractors: may a faction hire a COMPANY to
+  BUILD a project with the company's own workforce (Companies
+  labor, faction bill), or is building faction-labor-only with
+  companies limited to supply contracts (§30.5 draft position)?
+- **Q-GP3.** Joint projects beyond roads: §30.3 allows joint road
+  segments per §20.1. Should two allied factions be able to raise
+  a joint HARBOR or shared granary on a border claim, or are
+  roads the only shared stone (draft position: roads only)?
+- **Q-GP4.** Ruins forever: §30.8 has ruins stand until resumed
+  or demolished. Should a ruin on land the faction LOSES (claim
+  taken in war) pass to the conqueror as an adoptable ruin, or
+  be cleared with the conquest (draft position: it passes —
+  conquerors inherit stone)?
+- **Q-GP5.** Cathedral & state faith: must the faction's Faith
+  settlement be resolved (no longer settlement-pending) before a
+  cathedral project can be approved, or may a cathedral be raised
+  to the faction's majority faith while the state question is
+  still open (draft position: settlement must be resolved — a
+  cathedral IS a state answer)?
+- **Q-GP6.** Dedications: may a completed project be DEDICATED —
+  named for a leader, a saint, a battle — with the dedication in
+  its Annals entry and plaque (draft position: yes, leader names
+  it at approval; renaming costs a rededication entry, never an
+  edit — the Annals are append-only)?
+- **Q-GP7.** Road speed: is +10% the right size, and should the
+  §30.11 benefit extend to a member's HORSE while on the road
+  (draft position: player only — the road serves the citizen,
+  the horse has its own stats)?
+
+### 28.17 Phase 9 wave 2 — politics, suffrage, ideology, membership/graduation/regency (SHIPPED in v1.2.0 / 1.2.0-hybrid1, 2026-11-27)
+
+Second Phase 9 wave, on the Wave-1 stores/APIs (§28.16). NOT deployed
+by this wave — jars staged at staged-phase9/ (same names, overwriting
+Wave-1) for the coordinator's central deploy. 289/289 tests per
+variant (280 baseline + 9 new: PoliticsWave2Test 6, PoliticsStoreTest 3).
+
+SHIPPED:
+- Membership (§25.1–25.3, §25.6): NpcFactionStore.MemberEntry per
+  player member (rank, joined day, source counters, insider Dread,
+  expelled flag), synced daily from Factions' member map. Readable
+  sources accrue for real: tenure (2/day from join day) and
+  taxes/contributions (positive deltas of Factions
+  MemberData.lifetimeContribution × 0.01). Promotions at the daily
+  reset need points AND minimum tenure (config membership.*), are
+  executed onto the Factions ladder via the extended FactionsHook
+  (members/rank/joinedAt/lifetimeContribution/setMemberRank/
+  removeMember/setGovernment/claimKeys/transferClaim/setRelation/
+  relationBetween + MilitaryHook playerRank/playerArrears/
+  activeSoldiers/espionageAccessLevel, all reflective) and are
+  theater + gazette announced. Demotion ONLY on atrocity/outlaw or
+  config inactivity. Officer powers: decide citizen/transit requests
+  (deny refunds escrow; transit approve/deny moves the infRequest
+  state), set build priority is the Director's proposed list via the
+  existing plan surface, PROPOSE wars/alliances (proposal records
+  feed the diplomacy pass; officers cannot declare — there is no
+  declare path). Insider Dread accrues at the kill site for a member
+  killing their own faction's citizens; at the config threshold the
+  Director opens an EXPULSION ballot. Standing is fully public:
+  /npc standing + the hub Politics page print every source, weight,
+  and the next rank's points+tenure gate.
+- Graduation (§25.4): reaching LEADER flips control to PLAYER_LEADER
+  (store), the Director demotes to ADVISOR (mandate entry), the claim
+  cap lifts at membership.graduation-claim-lift-per-day via
+  FactionDirectorMath.liftedClaimFraction in dashboardFor, the NPC
+  founder retires to a veteran RESIDENT citizen and a founder
+  memorial record lands in the memorials + the faction entry; the
+  graduated leader rules through the existing Director mandate/panel
+  surfaces (the Director obeys the leader's mandate, not NPC
+  auto-policy). REGENCY (§25.5): leader inactive >= membership.
+  regency-days (14) -> REGENCY — dashboardFor freezes the claim cap
+  at current claims and expansion is disabled in the Wave-1 loop,
+  no wars (officer war proposals refused); leader return (login or
+  online at the cycle) restores PLAYER_LEADER automatically; formal
+  abdication (hub button + /npc politics abdicate) -> DIRECTOR, the
+  ex-leader drops to OFFICER, existing land never stripped, NPC caps
+  bind new claims only.
+- Politics (§25.9), daily on politicsDaily() inside directorDaily:
+  personas now FILL the store slot and STEER the Director every
+  cycle (reserve ratio via personaEffects in dashboardFor, build/
+  population cadence and state-company appetite gates in the growth
+  loop, migration openness in pullScore). Leadership change per
+  government: Republic 14d elections / Collective 14d assemblies /
+  Junta 7d officer-council / Feudal lord moot at high Dread /
+  Technocracy council review / Monarchy+Theocracy succession on
+  leader death (Theocracy also on disgrace = Tyrant-line Dread) —
+  voting governments run the succession as a real ELECTION ballot
+  with player franchise and the winning option sets the persona;
+  Fascist changes only via coup/death (purge path = coup machinery);
+  Warband challenge after lost war/high Dread (combat-power roll,
+  loser dies via dieNaturally or exiles via tryMigrate); Anarchist
+  rotating spokesperson = scheduled persona rotation, flavor only.
+  Coups: PoliticsMath.coupChance with leader Dread, strikes/unpaid,
+  lost war (civil-war state), atrocity backlash (Dread threshold),
+  MISER purse hoarding, composition cohesion, player "support
+  opposition" funding (contract record + modifier + 25% attribution
+  -> grievance), MilitaryHook arrears pressure, Crown legitimacy <
+  35 and active pretenders (new reflective CrownHook:
+  legitimacyOf/exhaustionOf/prestigeOf/activePretenderOf) as
+  multipliers. Outcomes: SUCCESS (leader replaced, persona changes,
+  government may shift Republic->Junta etc. via
+  PoliticsMath.governmentAfterCoup), FAILED (plotters executed via
+  the standard death pipeline or exiled, Dread +1), CIVIL_WAR.
+  Civil wars: split meter (PoliticsMath.splitMeter from live race
+  clusters, Feudal lord-crown Dread proxy, faith split) crossing
+  politics.split-meter-threshold or a big failed coup -> SPLIT:
+  PoliticsMath.splitShares citizens move to a NEW system faction via
+  createSystemFaction (rebel form: movement ideology >= S2, Feudal
+  -> Monarchy, Theocracy -> Theocracy, else Junta), edge claims
+  transfer via the new claim seam, war set via Factions setRelation
+  ENEMY best-effort + NPCs record; server cap full -> REBEL CAMP
+  with a config countdown to independence-or-dissolve; recognition
+  and mediation ballots open for members; peace by
+  PoliticsMath.peaceChance over exhaustion (Crown exhaustion read
+  where present) -> reunification / permanent split / collapse, with
+  citizens migrating or dying by normal rules (no mass-delete).
+  Alliances: PoliticsMath.diplomacyScore over caravan trade volume,
+  officer proposals, government compatibility; the ethnostate
+  KINSHIP LOCK is checked first and is absolute (unit-tested in
+  Wave 1); standard bundle via Factions setRelation ALLY (transit/
+  caravan priority ride the existing relation consumers), OFFENSIVE
+  participation only under FULL PACT (fullPactEligible: score >=
+  politics.full-pact-score-threshold + compatible governments);
+  Republic/Collective ratify by ALLIANCE ballot; a new MISER leader
+  may renounce (theater notice). Player actions: support opposition,
+  recognize, mediate (hub + /npc politics).
+- Suffrage (§25.10): PoliticsMath.franchiseFor (3-arg spec form +
+  5-arg full form: Theocracy falls back to officer+ when Faith is
+  absent; Junta gates on MilitaryHook rank Lieutenant+, §25.2 rank
+  fallback) and PoliticsMath.tally — BOTH were missing and are now
+  implemented + unit-tested (blocs first, player ballots added
+  after, turnout split preserved, abstentions counted). Ballot
+  lifecycle in NpcFactionStore.BallotEntry: window =
+  politics.player-vote-window-hours (36) AND always spans a daily
+  reset; one login notice per member per ballot (PlayerJoinEvent);
+  one ballot per player, changeable until close; the expulsion
+  subject cannot vote on their own case; results publish citizen
+  share AND player split separately, and when the citizens outvote
+  the players the line says so and the result stands — NO PLAYER
+  PRIVILEGE, enforced structurally: playerBallots has exactly one
+  writer (castBallot) and the Director never casts/alters/pre-fills,
+  including under REGENCY (it only opens/counts/publishes). Ballot
+  kinds: ELECTION, EXPULSION (real: membership + rank lost,
+  contribution record kept, rejoin at Recruit), ALLIANCE,
+  RECOGNITION, MEDIATION, REFERENDUM (ideology), DEMAND (movement
+  petitions are logged; see remainders). Surfaces: hub Ballots page
+  (one button per option) + /npc vote [cast], login notice.
+- Ideology (§26): per-faction citizen sympathy distributions
+  persisted on the faction entry (player factions use a shadow entry
+  in the same store — citizens only, players never assigned
+  sympathy). Daily drift in ideologyDaily via IdeologyPressure:
+  passive border/route drift (source prosperity from treasury,
+  susceptibility from live unpaid/hungry/Dread/war records), funded
+  CAMPAIGNS (treasury/day charged to the source; cost =
+  IdeologyPressure.campaignDailyCost over target population +
+  home distance; REQUIRE a channel — channelBetween detects shared
+  border (claim adjacency), caravan/trade link (caravan log),
+  tunnel/subway routes (town routes, bandwidth 1.25/1.5), espionage
+  network (espionageAccessLevel) — no channel, no campaign;
+  Anarchist campaigns cannot be aimed), people vectors (migrant
+  carry, trade pull doubled for Oligarchy, allied cultural
+  exchange), all cut by the target's defenses
+  (IdeologyPressure.defenseFactor: counter-propaganda spend charged
+  daily, border controls, censorship). Stages S1-S4 with theater;
+  S2 movements named (movementName) and file demands; S3 bends via
+  referendum events in Republics + movement pressure logged;
+  S4 flip for NPC factions only (vote/referendum result, or
+  ideological civil war through the §25.9 machinery with rebels =
+  the movement). HARD RULES unit-tested: flipEligible returns false
+  for player factions at any share and effectiveStage caps them at
+  PRESSURE — a player faction's government can NEVER be changed by
+  pressure. Defenses: counter-propaganda, border controls (vectors
+  cut, trade cost named), censorship toggle (Republic liberty cost =
+  censorshipStrikeRisk, named in hub + command output), purges
+  (Dread action: purgeDrop, Dread +1, theater). Visibility: /npc
+  ideology + hub Ideology page — own citizens exact; foreign
+  internals espionage-gated via espionageAccessLevel (until the
+  espionage wave lands its own surfaces, foreign = S2+ public
+  stages only); campaign existence secret unless exposed (the
+  target's own book shows incoming campaigns to its officers).
+- Config: membership.*, politics.*, ideology.* blocks added; all
+  locked numbers are the defaults. Seasons untouched. Zero-build /
+  no-maintenance hold: politics runs on the existing daily cycle,
+  ballots are the only player act and abstention is free.
+- PARITY LINE: Membership Standing (hub Politics page) ≡ /npc
+  standing; Ballots page ≡ /npc vote; Politics page + its buttons ≡
+  /npc politics (propose/decide/abdicate/support/recognize/mediate);
+  Ideology page ≡ /npc ideology (view/campaign/stop/defense);
+  /npc politics status is the console/RCON surface for all of it;
+  admin record feed = /npc politics record (admin permission).
+
+NAMED REMAINDERS (wave 2, honest — missing seams, never faked):
+- Contribution sources contracts/materials/caravans/defense:
+  Companies exposes no per-player contract-completion record,
+  supplier-credit/plaque data lives in no readable store, caravan
+  logs are faction-level, and MilitaryHook exposes no per-player
+  muster-answer count. Those four counters exist on MemberEntry,
+  are shown in the standing math as recorded values, and are fed
+  ONLY by the admin record command (/npc politics record) until a
+  sibling plugin exposes the records. Tenure + taxes accrue live.
+- Theocracy player franchise: FaithHook exposes no per-PLAYER faith
+  read (faithOfNpc is citizen-side), so a player member's
+  state-faith status cannot be verified; with a state faith set,
+  player ballots in Theocracies stay closed and the refusal message
+  names this gap. The officer+ fallback applies when no state faith
+  is set / Faith is absent.
+- Technocracy council-score electorate: franchiseFor returns
+  COUNCIL_SCORE and citizens resolve by score, but a player's real
+  Skill totals have no readable Core hook in this tree (Factions'
+  SkillsHook is internal to Factions), so player ballots in
+  Technocracies count as single ballots like every other franchise
+  — the score-weighting of PLAYER ballots is the remainder, named
+  here rather than approximated.
+- Factions constitutional-crisis state: FactionManager runs
+  evaluateCrises() internally with no public read on the manager or
+  MilitaryHook, so crisis pressure does NOT feed Collective demand
+  assemblies or coup chance in this wave. Collective crisis-demand
+  assemblies ride the scheduled assembly + the split/coup inputs
+  that ARE readable. Seam needed: a crisis read on MilitaryHook.
+- Civil-war war state: setRelation(ENEMY) is invoked best-effort;
+  Factions' war bookkeeping (WarData creation) sits behind its
+  declare-war command path, which has no programmatic system
+  caller — if the relation write does not create a WarData, the war
+  stands in NPCs' records + theater only. Splinter factions are
+  founded without a set home (no location seam from the parent's
+  entry alone); their Director expansion claims from held edge
+  claims. Splinter citizens keep their beds/anchors at the parent
+  capital until the growth loop re-homes them.
+- The /f panel ballot door (§25.10 names it) is Factions' tree —
+  the /npc hub Ballots page + /npc vote ship here; the /f door is a
+  remainder for a Factions patch.
+- S3 ideological strikes in player factions: stage is computed and
+  reported, and ideological strike CAUSE tagging on the existing
+  strike pipeline is not wired (citizen strikes remain wage/food
+  driven) — the movement's S3 effects on player factions are
+  reporting + migration pull only this wave.
+- Officer building-queue priority: officers act on the Director's
+  proposed list through the existing approved-plan surface (Wave 1);
+  a dedicated drag-to-reorder queue UI is not in this wave.
+
+### 28.18 Phase 9 wave 3 — espionage runtime (§25.11) (SHIPPED in v1.2.0 / 1.2.0-hybrid1, 2026-11-27)
+
+Third Phase 9 wave: the espionage layer politics, ideology, faith and
+Crown consume. NOT deployed by this wave — jars staged at
+staged-phase9/ (same names, overwriting Wave-2) for the coordinator's
+central deploy. 304/304 tests per variant (289 baseline + 15 new:
+EspionageMathTest 12, EspionageStoreTest 3).
+
+SHIPPED:
+- Agents (§25.11): the CITIZEN agent network. A handler faction's
+  citizen is PLANTED in a foreign faction — the record physically
+  moves (migration machinery's re-home: owner becomes the target,
+  anchor at the target home, bed cleared) and lives there as part of
+  the target's population, with cover state on the citizen record
+  itself (cover-handler / cover-target / cover-mission /
+  cover-planted-day / cover-days / cover-turned in NpcRecord's
+  map-based store, codec-tested incl. pre-wave saves loading clean).
+  PLAYER agents are not duplicated: they ride Factions' infiltrator
+  system; effective access everywhere in this plugin is the DEEPER of
+  Factions' espionageAccessLevel and the citizen-agent access
+  (manager.effectiveAccessLevel). Access levels align with Factions'
+  EspionageAccess (NONE/RESIDENT/WORKER/OFFICER) and deepen with days
+  planted (config espionage.worker-after-days 7 / officer-after-days
+  21; OBSERVE deepens faster). Chosen model, honestly: planting moves
+  a handler citizen INTO the target — there is no separate
+  recruited-defector path this wave.
+- Reports: filed on the daily cycle (one topic per agent per day,
+  rotating through its access level's topics) and on demand
+  (/npc spy report, config cooldown). Topics by access: RESIDENT
+  public facts (exact), WORKER + treasury band + stockpile levels,
+  OFFICER + garrison strength + ideology/faith state; STEAL_DOCUMENTS
+  files war plans (live war relations) + open ballot questions.
+  Facts above RESIDENT are BANDED, never exact (EspionageMath.band /
+  bandWidth, unit-tested); stale reports DECAY — the displayed band
+  widens with age and reports past report-stale-days are marked
+  STALE; retention pruning bounds the store (new EspionageStore,
+  espionage.yml). Reports are HANDLER-ONLY secrets: the only reader
+  is reportsFor(handler) behind the leader/officer gate; the console
+  status surface shows counts, never contents.
+- Missions (per agent, resolved daily, all espionage.* config):
+  OBSERVE (deepens cover, lowest risk), STEAL FUNDS (bounded percent
+  of target treasury, hard cap — a ledgered TRANSFER target→handler
+  through the Factions treasuries, never a faucet; attribution roll
+  → grievance + theater), STEAL DOCUMENTS (above), SABOTAGE
+  STOCKPILES (bounded percent of food+material stores, hard item
+  cap, items destroyed in place; fire-risk roll burns a further
+  capped share and posts theater), BOOST (the agent is the §26
+  channel + amplifier: daily ideology drift into the target scaled
+  by cover depth, funded campaigns from the handler are amplified by
+  campaignBoostMult, and Faith proselytizing pressure — the agent's
+  own faith takes root in a neighbor at config chance). NO
+  assassination mission exists: the Mission enum is closed at five
+  values and a test asserts no ASSASSIN/KILL entry can parse.
+- Exposure & counter-intelligence: every mission resolution rolls
+  exposure (per-mission base risk × target guard-staffing defense
+  multiplier). SWEEPS: a faction funds treasury/day in the surfaces;
+  the daily cycle charges it and rolls per foreign agent resident,
+  catch chance scaled by guard + educated-investigator staffing,
+  Technocracy surveillance multiplier (1.5) and Fascist National
+  Unity citizen-loyalty bonus (+0.10), hard-capped (EspionageMath.
+  sweepCatchChance, tested). A caught spy is TURNED at config chance
+  (double agent: stays in place, files FALSE reports — falseBand
+  excludes the true value; the false flag is internal-only and never
+  shown to the handler) or EXPOSED: a Justice offense record via the
+  new reflective JusticeHook (ArgutusJustice#recordOffense, the
+  Justice 1.0.0 public API), a grievance, theater, and the agent is
+  expelled home. Trial/exchange/execution remain Justice's machinery.
+- Director NEVER (structural): EspionageMath.directorAllowed refuses
+  every offensive mission (steal/sabotage/boost/documents) for a
+  Director-controlled handler against a PLAYER faction — checked at
+  assignment AND re-checked on the daily cycle (a control change
+  cannot smuggle an offensive mission in); unit-tested for every
+  mission × handler/target combination. Player-led factions (incl.
+  graduated) run agents freely.
+- Consumers wired: (a) Crown contract — public
+  espionageFogWidth(UUID, UUID) on NpcManager, exactly the signature
+  Crown 1.1.0 reads reflectively; width per effective access from
+  espionage.fog-width-resident/worker/officer (25/15/7), negative
+  when no access. (b) Ideology: channelBetween now detects the
+  espionage channel from effective access (citizen agents included),
+  BOOST agents amplify funded campaigns and push drift directly.
+  (c) Foreign-internal visibility: ideologyLines' gate and the new
+  public agentAccessLevel(UUID, UUID) read the deeper-of-two access,
+  so citizen agents open foreign ideology/faith internals. (d) Coup
+  seam: "support opposition" attribution chance is halved
+  (config multiplier) when the funder holds a WORKER+ agent inside
+  the target — agents launder the money trail.
+- Surfaces (INTERFACE LAW parity): hub Espionage page (agents list +
+  selection, target picker, plant selected citizen / recall / cycle
+  mission / pull report / fund + stop sweeps, reports as page lines)
+  AND /npc spy [plant|recall|mission|reports|report|sweep|status]
+  with full tab completion; leader/officer-gated by Factions rank
+  (graduated NPC-faction leaders count); /npc spy status is the
+  console/RCON surface (counts only). Config: the whole espionage.*
+  block; seasons untouched; version stays 1.2.0 / 1.2.0-hybrid1.
+- PARITY LINE: Espionage page (hub) ≡ /npc spy — every panel datum
+  and every leader/officer action (plant, recall, mission assignment,
+  report pull, reports view, sweep funding) exists in both;
+  /npc spy status is the RCON surface for the network.
+
+NAMED REMAINDERS (wave 3, honest — missing seams, never faked):
+- Justice has no "espionage" article: Justice 1.0.0's offense
+  catalogue (LawMath.OFFENSES) and default law codes carry no
+  espionage entry, so an exposure record lands ONLY where a target
+  faction's code carries the configured article (espionage.
+  justice-offense, default "espionage"); everywhere else Justice
+  returns "" (no crime without a law) and the exposure line in-game
+  says exactly that, with the record kept in NPCs' own ledger
+  (grievance + theater + expulsion). Seam needed: an "espionage"
+  entry in Justice's catalogue/default codes (a Justice-side patch).
+  Bribe-attempt records ride the same hook the day a bribery surface
+  exists in NPCs — none does yet, so no bribe records are written.
+- Justice outcomes are not readable back: JusticeHook exposes only
+  the write; there is no custody/outcome read for a specific NPC
+  offender key, so an exposed agent is always expelled home after
+  the record is written (trial/exchange/quiet execution proceed
+  inside Justice on its own records, not on the agent's body).
+- Investigator staffing for sweeps is proxied by educated adult
+  citizens (education > 0) plus posted guards — no dedicated
+  investigator role/posting exists in the NPC role set to read.
+- Turned agents are known only to the turning faction's faction log
+  (NPC factions) and the server log; a player faction that turns an
+  agent gets no private notification surface yet (its officers learn
+  from the catch itself — the agent simply stays in place).
+
+### 28.19 Phase 9 wave 4 — the MERCENARY runtime (§29 + §29.10) (SHIPPED in v1.2.0 / 1.2.0-hybrid1, 2026-11-27)
+
+Fourth and final Phase 9 wave on the NPCs side: the triangle goes
+live — NPC bands exist, players join them, players found their own.
+Built on the Wave-1–3 stores/hooks and Factions 1.5.0's military
+surface. NOT deployed by this wave — jars staged at staged-phase9/
+for the coordinator's central deploy. This record closes Phase 9's
+NPCs side.
+
+SHIPPED:
+- `logic/MercenaryMath` (pure, 17 tests): effectiveStrength (rank
+  weight 1.0 + 0.2/step on the shared RECRUIT..GENERAL ladder,
+  battle seasoning, veteran premium, deserter discount), qualityOf
+  (veteran share / seasoning / captain record − deserter share),
+  sizeBand + rosterCapFor, capFor composed (hirer fraction /
+  population fraction / server headroom, binding cap NAMED),
+  warHostLegal (strict < 50%), quote (per-soldier base × rank ×
+  quality × captain premium; signing = reputation-adjusted fraction
+  of term wages; bodyguard bills only the capped detachment),
+  payrollStep (ACTIVE → WARNING → VOID state machine, debt =
+  missed days × daily wage), releaseFee, exhaustionWeight
+  (citizen table SOLDIER 1.0 / CIVILIAN 1.5 / LEADER 3.0;
+  MERCENARY classes at the config weight), reputationScore /
+  epithetFor (the Unbroken / the Twice-Paid / the Proven /
+  the Bloodied / the Twice-Stiffed, earned from the record),
+  employerReputationStep + refusal floor, captainEvaluate (refusal
+  reasons as data: ALREADY_CONTRACTED / EMPLOYER_DEFAULTS /
+  ILLEGAL_WAR / SUICIDAL_POSTING — never a silent no),
+  standingStep / dischargeDue / memberWageShare / startingStanding
+  (a breach record PRICES the start, never bars), captainSuccessor
+  (ONE list, player and citizen together), bandViability,
+  charterActivates, depositionPasses (majority of ALL officers),
+  travelDays, chronicleWorthy, bandNameFor.
+- `store/MercenaryStore` (mercenaries.yml, map-based, 4 codec/file
+  tests): BandRec (name, epithet, kind NPC|PLAYER_FOUNDED, captain
+  key NPC:/PLAYER:, citizen roster + band-local rank/battle maps
+  flagged as such — ladder MATH is read through the new
+  `hook/MilitaryHook` whenever Factions is present, deserter list,
+  muster point, purse, public reputation ledger counters, internal
+  payroll misses, acting captain / captain-offer / deposition
+  state, capped log), ContractRec (type, hirer kind/id, target,
+  ROE, term, signing, daily wage, payroll state + missed days,
+  ended-by/how, war-party state + travel days + location, AAR
+  flag), MemberRec (standing, band rank, calls answered/missed,
+  battles, contracts completed, outstanding call, BAND SERVICE
+  contract flag, breach-record count, login-notice flag — plus
+  band-less TOMBSTONE rows so a breach record outlives membership),
+  EmployerRec (mechanical reputation, defaults, collectible ledger
+  debts "bandId|amount|day|reason", log), OfferRec (pending
+  signatures for player captains, captain-math stored as ADVICE),
+  and the Crown casualty ledger list (see remainders).
+- Owner rails extended: `OwnerType.BAND` — band citizens are full
+  NpcRecords (CITIZEN/GUARD) whose employer of record is the band;
+  ownerWithdraw/Deposit/Balance route to the band purse; the death
+  waterfall's crew for a band soldier IS the band (§29.1), the
+  captain's purse funds the funeral share when no kin exist; the
+  main citizen daily loop skips BAND-owned records and the
+  mercenary cycle runs their aging (incl. the old-age reaper
+  through dieNaturally), food (camp chest via the town store's
+  BAND key), wages and §4.5 strike/quit discipline.
+- Bands (§29.1): seeding at enable + daily retry
+  (`mercenaries.seed-band-count`, default 3) — generated veteran
+  captains (CAPTAIN, level 6, battles 6–11) + 5–9 sword rosters,
+  muster points searched at `muster-min-distance-blocks` (500)
+  from capitals on unclaimed land (a place, never a claim). Growth
+  between contracts recruits from the veteran/migrant pool; NEW
+  bands form from QUIT-state guards rallying (the discharged
+  veteran pool; a recruit who quit unpaid washes in flagged
+  DESERTER — the record stays and prices into quality). Deaths
+  reconcile daily into the band ledger at full weight; captain
+  death runs captainSuccessor; dissolution via bandViability
+  scatters citizens to the migrant pool, releases members clean,
+  retires the name, Annals entry (MERC_DESTRUCTION). Epithets via
+  epithetFor at contract completion; first epithet = Annals +
+  gazette (MERC_EPITHET).
+- Contracts (§29.2): GARRISON / FIELD_SERVICE / ESCORT /
+  BODYGUARD at the posted quote — signing payment (default 0.25
+  of term wages) moves hirer → band purse up front; daily payroll
+  on the 04:00 cycle moves hirer → band purse (TRANSFER rails:
+  faction treasury / company treasury / Vault — never a faucet)
+  and the captain distributes as paymaster (citizen wages first,
+  then member wage shares; a player captain draws only what the
+  purse leaves). UNPAID = THEY LEAVE runs payrollStep exactly:
+  WARNING (hirer leader messaged + employer log + band holds, no
+  new orders) → VOID (band departs under safe conduct, owed wages
+  become a collectible debt on the hirer's PUBLIC employer record,
+  reputation −25, worse signing fractions to defaulters, refusal
+  below `employer-reputation-floor`). CONTRACT-LOYAL: hiring a
+  contracted band is refused by construction AND recorded —
+  employer reputation step + JusticeHook.recordOffense under the
+  current hirer's faction law with `mercenaries.bribe-offense`
+  (default "bribery") — this WRITES the bribe hook the espionage
+  wave (§28.18) left unwritten on purpose. Hirer ROE is set at
+  signature (default SOLDIERS_ONLY) and rides the party record;
+  command responsibility is stated on the party's arrival log and
+  the AAR (band atrocities under orders ledger to the hirer — the
+  atrocity ledger itself is killer-keyed in TownStore, so band
+  conduct under orders is attributed in the party/AAR record, see
+  remainders). Early release = releaseFee (fraction of remaining
+  wages) with ended-by/how on the contract; renewal inside the
+  window re-quotes at current size/reputation.
+- Caps (§29.3): capFor enforced at signature AND re-checked at
+  every signature against live contracted strength; war-host
+  majority checked for field service; server contracted-strength
+  cap + total band-population cap + caps.npcs-per-server bind
+  recruiting, with the stopping cap NAMED on the surface.
+  Reading (flagged): the hirer/population fractions are faction
+  quantities — a COMPANY hirer (escorts) is bound by the server
+  cap + treasury discipline instead; a personal bodyguard sits in
+  its own cap outside war-host math, per spec. The three balance
+  defaults (hirer fraction 0.5, signing 0.25, exhaustion 0.25)
+  are marked DESIGN DEFAULT awaiting the balance audit in
+  config.yml comments — not locked calls.
+- The board (§29.4): `gui/MercenaryHub` (Board / Band detail /
+  Membership / Captain / Found pages) reachable from /merc, the
+  /npc hub (new Mercenary Board button), and Factions' /f
+  mercenary door — ArgutusNpcs now exposes the exact reflective
+  target Factions 1.5.0's NpcsHook probes:
+  `public void openMercenaryBoard(Player)`. Band detail shows
+  name+epithet, captain, size band + exact roster, quality,
+  computed price per type, reputation summary, availability, the
+  roster with desertion flags, and the VIEWER's own employer
+  record (information flows both ways). NPC captains evaluate via
+  captainEvaluate and refuse with the reason shown.
+- Hiring symmetry (§29.5): NPC-faction Directors hire garrison
+  contracts on the daily cycle inside budget + reserve discipline
+  (FactionDirectorMath handicap reserve), ledgered in the faction
+  log; the no-offensive-war-vs-player-factions handicap binds
+  contracts exactly as declarations (hirerCanLegallyFight: field
+  service requires a DECLARED war the hirer could legally fight).
+  Player-faction Directors: ADVISOR adds a costed proposal to the
+  briefing; STEWARD/VICEROY sign garrison contracts within the
+  mandate action/daily caps, every signature in the Director
+  activity log (MERC_HIRE); no Director hires into an undeclared
+  war (structural — field service is never Director-signed).
+  Companies sign ESCORT from the company treasury via
+  CompaniesHook treasuries; players sign BODYGUARD from their
+  personal purse.
+- Player membership (§29.6): join via board GUI + /merc join with
+  terms on the board first; the ONE hard bar is conflict of
+  interest (employer's declared war / contract against the
+  member's faction), checked at join AND re-checked at every
+  signature — a mid-contract conflict releases the member WITHOUT
+  breach, standing intact. One band at a time; faction membership
+  untouched (no Factions membership write exists in the mercenary
+  code); a breach record prices starting standing via
+  startingStanding. Calls at signature (GUI + login notice +
+  immediate message, muster-alert pattern with type/employer/
+  ROE/term); answering raises the BAND SERVICE flag
+  (bandServiceActive) — kills/captures under it ledger to the
+  band/employer by the flag's data. Skips resolve on the
+  contract's first full day: standing −cost, pattern = discharge
+  (record kept). INVARIANT, structural: no mercenary code path
+  teleports, locks or session-binds a player — calls move
+  standing numbers only. Desertion (mid-contract, no captain
+  release) writes the Justice record (`mercenaries.
+  desertion-offense`, default "desertion"), zeroes band standing,
+  forfeits wages, and leaves a tombstone breach record. Captaincy
+  vacancy offers the sword by captainSuccessor — player or
+  citizen, one list; a player captain signs PERSONALLY (offers
+  arrive as OfferRecs with captain-math as advice; /merc offers,
+  accept, decline + Captain GUI page), sets roster/officers/ROE
+  defaults, and manages the purse under the same payroll law —
+  internal payroll misses warn, then release player members
+  WITHOUT breach and run §4.5 on citizens (the band leaves HIM).
+  Player-captain inactivity runs the regency mirror: senior
+  veteran as acting captain after `captain-absence-days`.
+- Player-founded bands (§29.10): /merc found <name> + the board's
+  FOUND A BAND page (name is given by text — the one GUI step
+  that names its text twin on the page itself). Founder = first
+  captain; founding fee (config, burned) + min-founding-roster
+  (default 2) fresh citizen recruits at the §4.1 hire fee;
+  charterActivates gates activation. Registered ONLY in
+  MercenaryStore — founding/joining/captaining writes NO
+  Companies membership (asserted in code review: MercenaryManager
+  and MercCommand contain no Companies membership call; the only
+  Companies surface used is treasury withdraw/deposit + CEO reads
+  for escort hirers). Treasury = band purse on the house rails;
+  contract income lands there; internal payroll binds the founder
+  exactly as an NPC captain. DEPOSITION: officers (rank ≥
+  `officer-rank`, default CAPTAIN — citizens + players) vote,
+  successor named from the officers by the successor list,
+  majority of ALL officers deposes the captain to ordinary member
+  (not kicked), config cooldown; citizen officers vote
+  arithmetically against a captain who starves payroll or
+  vanishes. Recruiting citizens: §4.1 fee from the band treasury,
+  full records, bed at the muster camp, food from the camp chest,
+  §4 lifecycle with owner = band; veterans incl. discharged NPC
+  captains recruitable through the pool paths. FLAGGED
+  DIVERGENCE implemented as specced: caps.citizens-per-company
+  does NOT bind bands — per-band size-band roster caps +
+  server band-population cap + caps.npcs-per-server bind, and
+  recruit refusals name the cap. Leaving-to-found: founder takes
+  NO roster; a desertion record shows on the new band's board log
+  (founding does not launder it). Disband: wages first, shortfall
+  = founder's employer-record ledger debt + reputation step,
+  citizens scatter, members released clean, remainder to founder,
+  name retires, Annals entry.
+- War parties (§29.2 machinery): field-service contracts create
+  the party record on the contract (state TRAVELING → DEPLOYED →
+  RETURNING, location + travel days by route distance on the
+  transport abstraction — never entity teleportation); arrival
+  counts the battle into roster/member records under the hirer's
+  ROE with command responsibility stated; contract end files the
+  AAR — against a matching Factions war-party record via
+  MilitaryHook.fileAfterActionReport when one exists (same
+  hirer + target), always into the band ledger + a gazette line
+  that says which. Garrison postings publish through
+  `ArgutusNpcs#citizenDefendersAt(UUID, String)` +
+  `citizenPopulationOf(UUID)` — the exact shapes Factions'
+  MilitaryRuntime citizen stubs (citizenPopulation /
+  expectedDefenders citizen argument) consume; MercenaryManager
+  also composes expectedDefendersAt = Factions player postings +
+  NPCs citizen postings. Casualties in war service are real
+  citizen deaths feeding the band ledger, the Annals, and the
+  Crown ledger (below).
+- Config: full `mercenaries.*` block (§29.9 + §29.10 extensions)
+  in config.yml; seasons untouched; no-maintenance (payroll,
+  calls, succession, Director hiring all resolve on the daily
+  cycle); version stays 1.2.0 / 1.2.0-hybrid1; trees differ only
+  in plugin.yml version.
+- PARITY LINE (mercenaries): Board page (both doors + /f
+  mercenary) ≡ /merc board; band detail hire buttons (garrison /
+  escort / bodyguard at the standard 7-day term, claim stood in)
+  ≡ /merc hire (any term/target/ROE — field service names its
+  enemy by text in both, the GUI button routes to the text form
+  and says so); Membership page ≡ /merc standing|calls|answer|
+  leave|accept-captain; Captain page (roster, officer raise,
+  recruit, offer signing, two-click disband) ≡ /merc band
+  [recruit|officer|release|depose|vote|disband] + /merc
+  offers|accept|decline; Found page (full terms + costed charter)
+  ≡ /merc found <name> (the name itself is text in both — the
+  page states this); /merc status + /npc merc status are the
+  admin/RCON surface. No silent exceptions.
+
+NAMED REMAINDERS (wave 4, honest — missing seams, never faked):
+- CROWN EXHAUSTION INGESTION: Crown 1.1.0 exposes reads only
+  (ArgutusCrown#exhaustionOf / legitimacyOf / prestigeOf and
+  CrownManager#recordPrestige for prestige) — there is NO public
+  exhaustion/casualty ingestion API. So §29.7 ships as: the
+  weight computed by MercenaryMath.exhaustionWeight (the one
+  function, ready for Crown to cite) and every mercenary casualty
+  under a faction contract APPENDED to the shipped casualty
+  ledger in mercenaries.yml (crown-ledger: "factionId|amount|
+  day|note", readable via MercenaryStore.crownOwed). Exact seam
+  needed on the Crown side: a public
+  `addExhaustion(UUID factionId, double amount, String why)` on
+  ArgutusCrown/CrownManager — one call per ledger line drains it.
+- FACTIONS expected-defenders WIRING: the counts are published
+  (citizenDefendersAt above), but Factions 1.5.0's
+  MilitaryRuntime still hardcodes its citizen arguments to 0
+  (citizenPopulation(f) and expectedDefenders(f, claim) pass 0).
+  Consuming the published API reflectively is a Factions-side
+  one-method patch; from this tree the remainder is closed on the
+  publishing side only, exactly as the seam allows.
+- COMPANIES ESCORT DOOR: contracts are fully signable from the
+  NPCs side (company treasury via CompaniesHook — /merc hire
+  escort resolves the signer's company), and the contract API
+  (MercenaryManager.hireBand with a COMPANY Hirer) is exposed
+  for it; the `/company escort ...` command + Companies-hub
+  button themselves live in the Companies tree and were not
+  built here.
+- COMMAND RESPONSIBILITY LEDGER KEY: band conduct under a
+  hirer's orders is attributed in the war-party record, the
+  arrival log line and the AAR (hirer named as commander); the
+  TownStore atrocity ledger itself is keyed by the individual
+  killer, so a band citizen's atrocity cannot be re-keyed to the
+  hirer inside that store without a schema change there. The
+  seam: an atrocity-record "commander" field (TownStore) or a
+  Factions-side commander charge at AAR filing.
+- BAND SERVICE COMBAT CREDIT: the flag is data (answered call +
+  live contract) and surfaces read it; per-kill/capture credit
+  for player members mid-operation awaits a combat-event seam —
+  battles present are credited at party arrival + contract
+  completion, not per PvP kill.
+- JUSTICE ARTICLES: as with espionage (§28.18), "bribery" and
+  "desertion" land only where a faction's law code carries the
+  article (config: mercenaries.bribe-offense / desertion-offense);
+  everywhere else the record lives in the employer/band ledgers
+  and the surface says so. A Justice-side catalogue entry closes
+  it fleet-wide.

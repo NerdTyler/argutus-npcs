@@ -223,6 +223,20 @@ public final class CompaniesHook {
         }
     }
 
+    /** Remove a still-OPEN contract from the board (Director undo path). Escrow refund is the caller's job. */
+    public boolean cancelOpenContract(UUID contractId) {
+        if (!resolve()) return false;
+        try {
+            Map<?, ?> map = (Map<?, ?>) contractsM.invoke(manager);
+            Object ct = map.get(contractId);
+            if (ct == null) return false;
+            if (!"OPEN".equals(String.valueOf(ctState.invoke(ct)))) return false;
+            map.remove(contractId);
+            saveM.invoke(manager);
+            return true;
+        } catch (ReflectiveOperationException e) { return false; }
+    }
+
     public List<ContractInfo> openContracts() {
         List<ContractInfo> out = new ArrayList<>();
         if (!resolve()) return out;
