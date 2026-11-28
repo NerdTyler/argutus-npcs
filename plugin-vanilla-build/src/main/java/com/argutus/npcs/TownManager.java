@@ -1,0 +1,977 @@
+package com.argutus.npcs;
+
+import com.argutus.npcs.build.BuildEngine;
+import com.argutus.npcs.hook.FactionsHook;
+import com.argutus.npcs.logic.ElectionMath;
+import com.argutus.npcs.logic.ExplorationMath;
+import com.argutus.npcs.logic.FactionDirectorMath;
+import com.argutus.npcs.logic.LocRef;
+import com.argutus.npcs.logic.PopulationTiers;
+import com.argutus.npcs.logic.TownMath;
+import com.argutus.npcs.model.NpcKind;
+import com.argutus.npcs.model.NpcRecord;
+import com.argutus.npcs.model.NpcRole;
+import com.argutus.npcs.model.NpcState;
+import com.argutus.npcs.model.OwnerType;
+import com.argutus.npcs.model.Town;
+import com.argutus.npcs.store.NpcFactionStore;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.entity.Player;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.ItemStack;
+
+import java.util.*;
+
+/**
+ * Multiple towns per faction (SPEC §36, Tyler ruling 2026-11-28).
+ * Owns: capital synthesis/migration, town founding + dissolution,
+ * citizen town assignment, mayors (appointment / election /
+ * scoreboard / none — by government), exploration parties, the
+ * per-town Director build pass, and NPC-faction town founding.
+ * All rules live in the pure logic classes (TownMath /
+ * ElectionMath / ExplorationMath); this class is the runtime glue.
+ */
+public final class TownManager {
+    private final NpcManager manager;
+
+    public TownManager(NpcManager manager) { this.manager = manager; }
+
+    // ------------------------------------------------------------ config
+
+    public boolean enabled() { return manager.plugin().getConfig().getBoolean("towns.enabled", true); }
+    private double charterCost() { return manager.plugin().getConfig().getDouble("towns.charter-cost", 500); }
+    private double minDistance() { return manager.plugin().getConfig().getDouble("towns.min-distance-blocks", 100); }
+    private int citizensPerTown() { return manager.plugin().getConfig().getInt("towns.citizens-per-town", 20); }
+    private int termDays() { return manager.plugin().getConfig().getInt("towns.election-term-days", 7); }
+    private int windowDays() { return manager.plugin().getConfig().getInt("towns.election-window-days", 1); }
+    private int vacancyFillDays() { return manager.plugin().getConfig().getInt("towns.vacancy-fill-days", 1); }
+    private double oligarchyPurse() { return manager.plugin().getConfig().getDouble("towns.oligarchy-candidacy-purse", 250); }
+    private int minGuards() { return manager.plugin().getConfig().getInt("towns.exploration.min-guards", 2); }
+    private int settlersCount() { return manager.plugin().getConfig().getInt("towns.exploration.settlers", 5); }
+    private int foodPerMember() { return manager.plugin().getConfig().getInt("towns.exploration.food-per-member", 3); }
+    private double contiguousBlocks() { return manager.plugin().getConfig().getDouble("towns.exploration.contiguous-blocks", 32); }
+    private double blocksPerDay() { return manager.plugin().getConfig().getDouble("towns.exploration.blocks-per-day", 100); }
+
+    private long day() { return manager.town().dayIndex; }
+    private NpcFactionStore phase9() { return manager.phase9(); }
+
+    // ------------------------------------------------------------ identity / lookup
+
+    /** The store key a town's chests/plot live under: the capital reuses the faction key (zero migration). */
+    public static String storeKey(Town t) {
+        return t.capital ? NpcManager.factionKey(UUID.fromString(t.factionId))
+                : NpcManager.factionKey(UUID.fromString(t.factionId)) + "@" + t.id;
+    }
+
+    public Map<String, String> storeFor(Town t) { return manager.town().storeFor(storeKey(t)); }
+
+    /** The Director book of a town: the capital's is the faction DirectorEntry; other towns have their own. */
+    public NpcFactionStore.DirectorEntry directorFor(Town t) {
+        return t.capital ? phase9().directorFor(t.factionId) : phase9().townDirectorFor(t.factionId, t.id);
+    }
+
+    /** A record's effective town id: blank reads as the capital (whose id IS the faction id). */
+    public static String effectiveTownId(NpcRecord r) {
+        return r.townId().isBlank() ? r.ownerId() : r.townId();
+    }
+
+    public List<Town> townsOf(UUID factionId) { return manager.town().townsOf(factionId.toString()); }
+    public Town townById(String townId) { return manager.town().townById(townId); }
+
+    /** Find a town of a faction by name (case-insensitive, partial ok) — command/GUI resolution. */
+    public Town townByName(UUID factionId, String name) {
+        if (name == null) return null;
+        Town partial = null;
+        for (Town t : townsOf(factionId)) {
+            if (t.name.equalsIgnoreCase(name)) return t;
+            if (partial == null && t.name.toLowerCase().contains(name.toLowerCase())) partial = t;
+        }
+        return partial;
+    }
+
+    public Town capitalOf(UUID factionId) {
+        Town t = manager.town().capitalOf(factionId.toString());
+        return t != null ? t : ensureCapital(factionId);
+    }
+
+    /** All live (non-DEAD/QUIT) records of a town; kind == null means citizens + workers. */
+    public List<NpcRecord> recordsOfTown(Town t, NpcKind kind) {
+        List<NpcRecord> out = new ArrayList<>();
+        for (NpcRecord r : manager.records()) {
+            if (r.ownerType() != OwnerType.FACTION || !r.ownerId().equals(t.factionId)) continue;
+            if (r.state() == NpcState.DEAD || r.state() == NpcState.QUIT) continue;
+            if (!effectiveTownId(r).equals(t.id)) continue;
+            if (kind != null && r.kind() != kind) continue;
+            out.add(r);
+        }
+        return out;
+    }
+
+    public List<NpcRecord> citizensOfTown(Town t) { return recordsOfTown(t, NpcKind.CITIZEN); }
+
+    /** A town's own tier, from its own assigned citizens (SPEC §36.1). */
+    public PopulationTiers.Tier townTier(Town t) {
+        var cfg = manager.plugin().getConfig();
+        return PopulationTiers.tierFor(citizensOfTown(t).size(),
+                cfg.getInt("population.hamlet-at", 5), cfg.getInt("population.town-at", 10), cfg.getInt("population.city-at", 20));
+    }
+
+    public TownMath.SelectionMode selectionMode(FactionsHook.FactionInfo f) {
+        return TownMath.selectionModeFor(f == null ? null : f.governmentId());
+    }
+
+    // ------------------------------------------------------------ migration (load path)
+
+    /**
+     * Capital synthesis: every faction the plugin already knows —
+     * from the Director book, the NPC-faction book, faction-owned
+     * records, or an existing faction store — gets a capital Town
+     * record (id = faction id) if it has none. Stores, projects and
+     * records are NOT touched: the capital reads through the exact
+     * keys they already use. Idempotent; also backfills a blank
+     * capital center from the faction home / NPC capital / a
+     * citizen anchor when the Factions hook is up.
+     */
+    public void migrate() {
+        Set<String> factionIds = new LinkedHashSet<>();
+        factionIds.addAll(phase9().directors.keySet());
+        factionIds.addAll(phase9().npcFactions.keySet());
+        for (NpcRecord r : manager.records()) if (r.ownerType() == OwnerType.FACTION) factionIds.add(r.ownerId());
+        for (String key : manager.town().stores.keySet()) {
+            if (key.startsWith("FACTION:")) {
+                String rest = key.substring("FACTION:".length());
+                int at = rest.indexOf('@');
+                factionIds.add(at >= 0 ? rest.substring(0, at) : rest);
+            }
+        }
+        for (String fid : factionIds) {
+            try { ensureCapital(UUID.fromString(fid)); } catch (IllegalArgumentException ignored) {}
+        }
+    }
+
+    public Town ensureCapital(UUID factionId) {
+        Town existing = manager.town().capitalOf(factionId.toString());
+        if (existing != null) {
+            if (existing.centerRef.isBlank()) existing.centerRef = hqRefFor(factionId);
+            return existing;
+        }
+        Town t = new Town();
+        t.id = factionId.toString();
+        t.factionId = factionId.toString();
+        var f = manager.factions().available() ? manager.factions().byId(factionId) : null;
+        t.name = f != null ? f.name() : "Capital";
+        t.capital = true;
+        t.centerRef = hqRefFor(factionId);
+        t.mayorKind = "LEADER";
+        var npcEntry = phase9().npcFaction(factionId.toString());
+        t.foundedDay = npcEntry != null ? npcEntry.foundedDay : day();
+        t.mandateCap = defaultMandateCap();
+        manager.town().towns.add(t);
+        return t;
+    }
+
+    private String defaultMandateCap() {
+        String s = manager.plugin().getConfig().getString("towns.mayor-mandate-cap-default", "STEWARD");
+        try { return FactionDirectorMath.Mandate.valueOf(s.toUpperCase()).name(); }
+        catch (Exception e) { return "STEWARD"; }
+    }
+
+    /** Best-known HQ reference for a faction: NPC capital, else faction home, else a citizen anchor. */
+    private String hqRefFor(UUID factionId) {
+        var npcEntry = phase9().npcFaction(factionId.toString());
+        if (npcEntry != null && !npcEntry.capitalRef.isBlank()) return npcEntry.capitalRef;
+        if (manager.factions().available()) {
+            var f = manager.factions().byId(factionId);
+            if (f != null && f.hasHome()) return LocRef.encode(f.homeWorld(), (int) f.homeX(), (int) f.homeY(), (int) f.homeZ());
+        }
+        for (NpcRecord r : manager.records()) {
+            if (r.ownerType() == OwnerType.FACTION && r.ownerId().equals(factionId.toString()) && !r.anchorRef().isBlank())
+                return r.anchorRef();
+        }
+        return "";
+    }
+
+    // ------------------------------------------------------------ founding / dissolution
+
+    /** Founding gate evaluation shared by every founding path; returns null when founding may proceed. */
+    public String foundingError(FactionsHook.FactionInfo f, Location center) {
+        if (f == null || center == null) return "No faction / no site.";
+        var owner = manager.factions().claimOwnerAt(center);
+        boolean owned = owner != null && owner.id().equals(f.id());
+        double nearest = Double.MAX_VALUE;
+        for (Town t : townsOf(f.id())) {
+            if (t.centerRef.isBlank()) continue;
+            double d = LocRef.distance(BuildEngine.locRef(center), t.centerRef);
+            if (d < nearest) nearest = d;
+        }
+        int cap = TownMath.townCapFor(manager.tierOf(f.id()),
+                manager.plugin().getConfig().getInt("towns.max-towns-hamlet", 1),
+                manager.plugin().getConfig().getInt("towns.max-towns-town", 2),
+                manager.plugin().getConfig().getInt("towns.max-towns-city", 3));
+        var block = TownMath.foundingBlock(new TownMath.FoundingFacts(enabled(), owned,
+                townsOf(f.id()).size(), cap, nearest, minDistance(), f.treasuryBalance(), charterCost()));
+        return switch (block) {
+            case OK -> null;
+            case DISABLED -> "The towns system is disabled (towns.enabled).";
+            case CLAIM_NOT_OWNED -> "The town center must be on land your faction claims.";
+            case AT_CAP -> "Your faction is at its town cap (" + cap + ") for its capital tier.";
+            case TOO_CLOSE -> "Too close to an existing town — centers must be at least " + (int) minDistance() + " blocks apart.";
+            case CANNOT_AFFORD -> "The charter costs " + (long) charterCost() + " from the faction treasury.";
+        };
+    }
+
+    /** Create the town record (charter already handled by the caller). */
+    public Town createTown(FactionsHook.FactionInfo f, String name, Location center, String founderName) {
+        Town t = new Town();
+        t.id = UUID.randomUUID().toString();
+        t.factionId = f.id().toString();
+        t.name = name == null || name.isBlank() ? (f.name() + " Town") : name.trim();
+        t.centerRef = BuildEngine.locRef(center);
+        t.capital = false;
+        t.foundedDay = day();
+        t.founderName = founderName == null ? "" : founderName;
+        t.mayorKind = "NONE";
+        t.vacantSinceDay = day();
+        t.mandateCap = defaultMandateCap();
+        manager.town().towns.add(t);
+        return t;
+    }
+
+    /** Immediate founding (founder present / contiguous site): gates, charter, record, settlers relocate. */
+    public String foundTownNow(FactionsHook.FactionInfo f, String name, Location center, String founderName,
+                               Town origin, int settlerCount) {
+        String err = foundingError(f, center);
+        if (err != null) return err;
+        if (!manager.factions().treasuryWithdraw(f.id(), charterCost()))
+            return "The charter costs " + (long) charterCost() + " from the faction treasury.";
+        Town t = createTown(f, name, center, founderName);
+        List<NpcRecord> settlers = pickSettlers(origin, settlerCount, null);
+        for (NpcRecord r : settlers) relocateToTown(r, t);
+        logDirector(f, "TOWN_FOUNDED", charterCost(), "Founded " + t.name + " at " + t.centerRef
+                + " with " + settlers.size() + " settlers from " + origin.name + ".");
+        manager.postEvent("TOWN_FOUNDED", f.name() + " founded the town of " + t.name
+                + " (" + settlers.size() + " settlers from " + origin.name + ").");
+        manager.save();
+        return null;
+    }
+
+    /** Leader-only dissolution of a non-capital town: citizens fall back to the capital. */
+    public String dissolveTown(Town t, String actorName) {
+        if (t == null) return "No such town.";
+        if (t.capital) return "The capital cannot be dissolved.";
+        Town capital = capitalOf(UUID.fromString(t.factionId));
+        for (NpcRecord r : recordsOfTown(t, null)) relocateToTown(r, capital);
+        // Parties from the dissolved town are cancelled — their members never left.
+        manager.town().parties.removeIf(p -> t.id.equals(String.valueOf(p.get("from-town"))));
+        t.dissolved = true;
+        t.mayorKind = "NONE"; t.mayorId = ""; t.mayorName = "";
+        t.electionOpen = false; t.votes.clear(); t.candidates.clear();
+        var f = manager.factions().available() ? manager.factions().byId(UUID.fromString(t.factionId)) : null;
+        if (f != null) logDirector(f, "TOWN_DISSOLVED", 0, actorName + " dissolved " + t.name + "; its citizens returned to " + capital.name + ".");
+        manager.postEvent("TOWN_DISSOLVED", (f != null ? f.name() : "A faction") + " dissolved the town of " + t.name + ".");
+        manager.save();
+        return null;
+    }
+
+    /** Move a record into a town: assignment + anchor/zone relocation to the town center. */
+    public void relocateToTown(NpcRecord r, Town t) {
+        r.setTownId(t.capital ? "" : t.id);
+        Location center = BuildEngine.parseLoc(t.centerRef);
+        if (center != null) {
+            String ref = BuildEngine.locRef(center);
+            r.setAnchorRef(ref);
+            r.setZoneRef(ref);
+            if (manager.entityOf(r) != null) { manager.despawn(r); manager.spawn(r); }
+        }
+    }
+
+    /** Settlers for a founding: junior citizens first (the origin keeps its seniors), mayor and excluded ids stay. */
+    public List<NpcRecord> pickSettlers(Town origin, int count, Set<String> excludeIds) {
+        List<NpcRecord> pool = new ArrayList<>();
+        for (NpcRecord r : citizensOfTown(origin)) {
+            if (r.state() != NpcState.ACTIVE && r.state() != NpcState.IDLE) continue;
+            if (manager.isChild(r) || manager.isElder(r)) continue;
+            if (excludeIds != null && excludeIds.contains(r.id().toString())) continue;
+            if ("NPC".equals(origin.mayorKind) && origin.mayorId.equals(r.id().toString())) continue;
+            pool.add(r);
+        }
+        pool.sort((a, b) -> TownMath.seniorityCompare(b, a)); // junior first
+        // Never drain the origin bare: at least one citizen stays behind.
+        int take = Math.min(Math.max(0, count), Math.max(0, pool.size() - 1));
+        return new ArrayList<>(pool.subList(0, take));
+    }
+
+    // ------------------------------------------------------------ mayors
+
+    public String mayorLine(Town t, FactionsHook.FactionInfo f) {
+        if (t.capital) return "the faction leader (capital seat)";
+        var mode = selectionMode(f);
+        if (mode == TownMath.SelectionMode.NONE) return "no mayor — anarchist towns have no rulers";
+        return switch (t.mayorKind) {
+            case "PLAYER", "NPC" -> t.mayorName + " (" + t.mayorKind.toLowerCase() + ", since day " + t.mayorSinceDay + ")";
+            default -> "vacant";
+        };
+    }
+
+    public String mayorKey(Town t) {
+        return switch (t.mayorKind) {
+            case "PLAYER" -> "P:" + t.mayorId;
+            case "NPC" -> "N:" + t.mayorId;
+            default -> "";
+        };
+    }
+
+    public boolean isLeader(FactionsHook.FactionInfo f, UUID player) {
+        return f != null && player != null && player.equals(f.leader());
+    }
+
+    public boolean isMayor(Town t, UUID player) {
+        return "PLAYER".equals(t.mayorKind) && player != null && t.mayorId.equals(player.toString());
+    }
+
+    /** Who may run a town's surfaces/actions: its mayor, or the faction leader. */
+    public boolean canManage(Town t, FactionsHook.FactionInfo f, UUID player) {
+        return isLeader(f, player) || isMayor(t, player);
+    }
+
+    /**
+     * Leader appointment (APPOINTMENT governments). candidateKey is
+     * "P:<playerUuid>" or "N:<npcId>". Returns null on success.
+     */
+    public String appointMayor(Town t, FactionsHook.FactionInfo f, String candidateKey, String actorName) {
+        if (t.capital) return "The capital's mayor is the faction leader — there is no seat to appoint.";
+        var mode = selectionMode(f);
+        if (mode == TownMath.SelectionMode.NONE) return "Anarchist towns have no mayor seat.";
+        if (mode == TownMath.SelectionMode.ELECTION) return "Mayors here are elected, not appointed (" + f.governmentId() + ").";
+        if (mode == TownMath.SelectionMode.SCOREBOARD) return "The scoreboard seats the mayor here (" + f.governmentId() + ") — no appointments.";
+        String err = validateCandidate(t, f, candidateKey);
+        if (err != null) return err;
+        installMayor(t, candidateKey, candidateName(candidateKey), day() + termDays());
+        logDirector(f, "MAYOR_APPOINTED", 0, actorName + " appointed " + t.mayorName + " mayor of " + t.name + ".");
+        manager.postEvent("TOWN_MAYOR", t.mayorName + " was appointed mayor of " + t.name + " (" + f.name() + ").");
+        manager.save();
+        return null;
+    }
+
+    /** Leader dismissal: instant for appointment governments; an elected mayor serves the term. */
+    public String dismissMayor(Town t, FactionsHook.FactionInfo f, String actorName) {
+        if (t.capital) return "The capital's mayor is the faction leader.";
+        var mode = selectionMode(f);
+        if (mode == TownMath.SelectionMode.NONE) return "Anarchist towns have no mayor seat.";
+        if (mode == TownMath.SelectionMode.ELECTION && !"NONE".equals(t.mayorKind))
+            return "An elected mayor serves their term — only dissolving the town removes them early.";
+        if (mode == TownMath.SelectionMode.SCOREBOARD && !"NONE".equals(t.mayorKind))
+            return "The scoreboard seats the mayor here — the seat turns over at the cycle, not by dismissal.";
+        if ("NONE".equals(t.mayorKind)) return "The seat is already vacant.";
+        String old = t.mayorName;
+        clearMayor(t);
+        t.vacantSinceDay = day();
+        logDirector(f, "MAYOR_DISMISSED", 0, actorName + " dismissed " + old + " as mayor of " + t.name + ".");
+        manager.postEvent("TOWN_MAYOR", old + " was dismissed as mayor of " + t.name + " (" + f.name() + ").");
+        manager.save();
+        return null;
+    }
+
+    private void clearMayor(Town t) {
+        t.mayorKind = "NONE"; t.mayorId = ""; t.mayorName = ""; t.mayorSinceDay = -1; t.termEndDay = -1;
+    }
+
+    private void installMayor(Town t, String candidateKey, String name, long termEnd) {
+        if (candidateKey.startsWith("P:")) { t.mayorKind = "PLAYER"; t.mayorId = candidateKey.substring(2); }
+        else if (candidateKey.startsWith("N:")) { t.mayorKind = "NPC"; t.mayorId = candidateKey.substring(2); }
+        else { clearMayor(t); return; }
+        t.mayorName = name;
+        t.mayorSinceDay = day();
+        t.termEndDay = termEnd;
+        t.vacantSinceDay = -1;
+        t.electionOpen = false;
+        t.votes.clear();
+        t.candidates.clear();
+    }
+
+    /** Candidate validation shared by appointment + election candidacy. Returns null when eligible. */
+    public String validateCandidate(Town t, FactionsHook.FactionInfo f, String candidateKey) {
+        if (candidateKey == null) return "No candidate.";
+        if (candidateKey.startsWith("P:")) {
+            UUID uuid;
+            try { uuid = UUID.fromString(candidateKey.substring(2)); } catch (Exception e) { return "No such player."; }
+            if (!manager.factions().playerMembers(f.id()).containsKey(uuid))
+                return "Mayoral candidates must be members of the faction.";
+            if (!playerTownId(f.id(), uuid).equals(t.id))
+                return "That player is not assigned to " + t.name + " (they can /town join it).";
+            return null;
+        }
+        if (candidateKey.startsWith("N:")) {
+            NpcRecord r = recordById(candidateKey.substring(2));
+            if (r == null || r.kind() != NpcKind.CITIZEN || !effectiveTownId(r).equals(t.id)
+                    || r.state() == NpcState.DEAD || r.state() == NpcState.QUIT)
+                return "That citizen does not live in " + t.name + ".";
+            // Theocracy: the mayor must be of the state faith — when Faith answers.
+            if ("theocracy".equalsIgnoreCase(f.governmentId()) && manager.faith().available()) {
+                String stateFaith = manager.faith().stateFaithOf(f.id());
+                if (stateFaith != null && !stateFaith.isBlank()) {
+                    String faith = manager.faith().faithOfNpc(r.id(), r.faith());
+                    if (faith == null || !faith.equalsIgnoreCase(stateFaith))
+                        return "A theocracy's mayor must be of the state faith (" + stateFaith + ").";
+                }
+            }
+            return null;
+        }
+        return "No such candidate.";
+    }
+
+    public String candidateName(String candidateKey) {
+        if (candidateKey == null) return "";
+        if (candidateKey.startsWith("P:")) {
+            try {
+                var op = Bukkit.getOfflinePlayer(UUID.fromString(candidateKey.substring(2)));
+                return op.getName() != null ? op.getName() : candidateKey.substring(2);
+            } catch (Exception e) { return candidateKey.substring(2); }
+        }
+        if (candidateKey.startsWith("N:")) {
+            NpcRecord r = recordById(candidateKey.substring(2));
+            return r != null ? r.name() : candidateKey.substring(2);
+        }
+        return candidateKey;
+    }
+
+    public NpcRecord recordById(String id) {
+        try { return manager.records().stream().filter(r -> r.id().equals(UUID.fromString(id))).findFirst().orElse(null); }
+        catch (Exception e) { return null; }
+    }
+
+    /** Fill a vacant seat with the town's senior citizen (appointment auto-fill / scoreboard / acclaim). */
+    public boolean autoFillMayor(Town t, FactionsHook.FactionInfo f, String how) {
+        NpcRecord senior = TownMath.pickSenior(citizensOfTown(t).stream()
+                .filter(r -> r.state() == NpcState.ACTIVE || r.state() == NpcState.IDLE).toList());
+        if (senior == null) return false;
+        installMayor(t, "N:" + senior.id(), senior.name(), day() + termDays());
+        logDirector(f, "MAYOR_SEATED", 0, senior.name() + " seated as mayor of " + t.name + " (" + how + ").");
+        manager.postEvent("TOWN_MAYOR", senior.name() + " became mayor of " + t.name + " (" + f.name() + ", " + how + ").");
+        return true;
+    }
+
+    // ------------------------------------------------------------ player town assignment
+
+    /** A player's effective town in a faction: their MemberEntry assignment, capital by default. */
+    public String playerTownId(UUID factionId, UUID player) {
+        var e = phase9().memberIfPresent(factionId.toString(), player.toString());
+        String t = e == null ? "" : e.townId;
+        return t == null || t.isBlank() ? factionId.toString() : t;
+    }
+
+    public void setPlayerTown(UUID factionId, UUID player, Town t) {
+        var e = phase9().member(factionId.toString(), player.toString());
+        e.townId = t.capital ? "" : t.id;
+    }
+
+    // ------------------------------------------------------------ elections
+
+    /** Eligible candidate keys for a town: assigned players + up to 3 senior citizens, oligarchy gate applied. */
+    public List<String> candidateKeys(Town t, FactionsHook.FactionInfo f) {
+        List<String> keys = new ArrayList<>();
+        double threshold = ElectionMath.oligarchyGateApplies(f.governmentId()) ? oligarchyPurse() : 0;
+        for (var e : phase9().membersOf(f.id().toString())) {
+            if (!playerTownId(f.id(), safeUuid(e.player)).equals(t.id)) continue;
+            UUID uuid = safeUuid(e.player);
+            if (uuid == null || !manager.factions().playerMembers(f.id()).containsKey(uuid)) continue;
+            var cand = new ElectionMath.Candidate("P:" + uuid, true, candidateName("P:" + uuid),
+                    playerPurse(uuid), playerOwnsCompany(uuid), mayorKey(t).equals("P:" + uuid), 0, 0, 0);
+            if (ElectionMath.candidacyEligible(cand, TownMath.SelectionMode.ELECTION, threshold)) keys.add(cand.key());
+        }
+        for (NpcRecord r : TownMath.seniorPool(citizensOfTown(t).stream()
+                .filter(c -> (c.state() == NpcState.ACTIVE || c.state() == NpcState.IDLE) && !manager.isChild(c)).toList(), 3)) {
+            var cand = new ElectionMath.Candidate("N:" + r.id(), false, r.name(),
+                    r.purseBalance(), npcOwnsCompany(r), mayorKey(t).equals("N:" + r.id()), 0, 0, 0);
+            if (ElectionMath.candidacyEligible(cand, TownMath.SelectionMode.ELECTION, threshold)) keys.add(cand.key());
+        }
+        return keys;
+    }
+
+    private UUID safeUuid(String s) {
+        try { return UUID.fromString(s); } catch (Exception e) { return null; }
+    }
+
+    private double playerPurse(UUID uuid) {
+        var eco = manager.economy();
+        if (eco == null) return 0;
+        var p = Bukkit.getOfflinePlayer(uuid);
+        try { return eco.getBalance(p); } catch (Exception e) { return 0; }
+    }
+
+    private boolean playerOwnsCompany(UUID uuid) {
+        if (!manager.companies().available()) return false;
+        for (var c : manager.companies().allCompanies()) if (uuid.equals(c.ceo())) return true;
+        return false;
+    }
+
+    private boolean npcOwnsCompany(NpcRecord r) {
+        for (Map<String, Object> c : manager.town().npcCompanies.values()) {
+            if (r.id().toString().equals(String.valueOf(c.get("ceo"))) || r.id().toString().equals(String.valueOf(c.get("ceo-npc")))) return true;
+        }
+        return false;
+    }
+
+    /** Town satisfaction ratios [paid, fed, housed] from the inputs that already exist (SPEC §36.2). */
+    public double[] satisfaction(Town t) {
+        List<NpcRecord> citizens = citizensOfTown(t);
+        if (citizens.isEmpty()) return new double[]{1, 1, 1};
+        int paid = 0, fed = 0, housed = 0;
+        for (NpcRecord r : citizens) {
+            if (r.unpaidDays() == 0) paid++;
+            if (r.health() >= 50) fed++;                 // health is the fed proxy the record keeps
+            if (!r.bedRef().isBlank()) housed++;
+        }
+        double n = citizens.size();
+        return new double[]{paid / n, fed / n, housed / n};
+    }
+
+    public String openElection(Town t, FactionsHook.FactionInfo f) {
+        List<String> keys = candidateKeys(t, f);
+        if (keys.isEmpty()) {
+            // Nobody to elect: the senior citizen is acclaimed (also the NPC-faction path when a town is empty of players).
+            if (autoFillMayor(t, f, "acclaimed — no candidates stood")) { manager.save(); return null; }
+            return "No candidates for " + t.name + ".";
+        }
+        t.candidates = new ArrayList<>(keys);
+        t.votes.clear();
+        t.electionOpen = true;
+        t.electionCloseDay = day() + Math.max(1, windowDays());
+        logDirector(f, "ELECTION_OPEN", 0, "Election opened in " + t.name + " — " + keys.size() + " candidates, window "
+                + Math.max(1, windowDays()) + " day(s).");
+        manager.postEvent("TOWN_ELECTION", "Election in " + t.name + " (" + f.name() + "): "
+                + keys.stream().map(this::candidateName).reduce((a, b) -> a + ", " + b).orElse("") + ".");
+        manager.save();
+        return null;
+    }
+
+    /** Cast (or change) a player's ballot in an open election. Returns null on success. */
+    public String castVote(Town t, FactionsHook.FactionInfo f, Player voter, String candidateKey) {
+        if (!t.electionOpen) return "No election is open in " + t.name + ".";
+        if (!playerTownId(f.id(), voter.getUniqueId()).equals(t.id))
+            return "You are not assigned to " + t.name + " — /town join it to vote there.";
+        String key = resolveCandidateKey(t, candidateKey);
+        if (key == null) return "No such candidate in " + t.name + "'s election.";
+        t.votes.put(voter.getUniqueId().toString(), key);
+        manager.save();
+        return null;
+    }
+
+    /** Resolve a typed candidate name/key against the open candidate list (exact key, else unique name match). */
+    public String resolveCandidateKey(Town t, String typed) {
+        if (typed == null) return null;
+        if (t.candidates.contains(typed)) return typed;
+        String found = null;
+        for (String k : t.candidates) {
+            if (candidateName(k).equalsIgnoreCase(typed)) {
+                if (found != null) return null; // ambiguous
+                found = k;
+            }
+        }
+        return found;
+    }
+
+    public void closeElection(Town t, FactionsHook.FactionInfo f) {
+        double[] sat = satisfaction(t);
+        List<ElectionMath.Candidate> cands = new ArrayList<>();
+        for (String key : t.candidates) {
+            boolean incumbent = mayorKey(t).equals(key);
+            if (key.startsWith("P:")) {
+                UUID uuid = safeUuid(key.substring(2));
+                cands.add(new ElectionMath.Candidate(key, true, candidateName(key),
+                        uuid == null ? 0 : playerPurse(uuid), uuid != null && playerOwnsCompany(uuid),
+                        incumbent, sat[0], sat[1], sat[2]));
+            } else {
+                NpcRecord r = recordById(key.substring(2));
+                cands.add(new ElectionMath.Candidate(key, false, candidateName(key),
+                        r == null ? 0 : r.purseBalance(), r != null && npcOwnsCompany(r),
+                        incumbent, sat[0], sat[1], sat[2]));
+            }
+        }
+        var result = ElectionMath.tally(cands, citizensOfTown(t).size(), t.votes.values());
+        t.electionOpen = false;
+        t.votes.clear();
+        t.candidates.clear();
+        if (result.winnerKey() == null) {
+            autoFillMayor(t, f, "acclaimed — the ballot was empty");
+            manager.save();
+            return;
+        }
+        installMayor(t, result.winnerKey(), candidateName(result.winnerKey()), day() + termDays());
+        StringBuilder sb = new StringBuilder();
+        result.totals().forEach((k, v) -> sb.append(candidateName(k)).append(" ").append(v).append(", "));
+        logDirector(f, "ELECTION_RESULT", 0, t.mayorName + " elected mayor of " + t.name + " — votes: "
+                + (sb.length() > 2 ? sb.substring(0, sb.length() - 2) : "none") + ".");
+        manager.postEvent("TOWN_ELECTION", t.mayorName + " was elected mayor of " + t.name + " (" + f.name() + ").");
+        manager.save();
+    }
+
+    // ------------------------------------------------------------ exploration parties
+
+    /** Distance from a site to the faction's nearest OTHER claim (the site's own chunk excluded). */
+    public double nearestOtherClaimDistance(FactionsHook.FactionInfo f, Location site) {
+        double best = Double.MAX_VALUE;
+        int siteCx = site.getBlockX() >> 4, siteCz = site.getBlockZ() >> 4;
+        for (String key : manager.factions().claimKeys(f.id())) {
+            String[] p = key.split(":");
+            if (p.length != 3 || !p[0].equals(site.getWorld().getName())) continue;
+            int cx, cz;
+            try { cx = Integer.parseInt(p[1]); cz = Integer.parseInt(p[2]); } catch (NumberFormatException e) { continue; }
+            if (cx == siteCx && cz == siteCz) continue;
+            double dx = (cx * 16 + 8) - site.getBlockX(), dz = (cz * 16 + 8) - site.getBlockZ();
+            best = Math.min(best, Math.sqrt(dx * dx + dz * dz));
+        }
+        return best;
+    }
+
+    public boolean siteNeedsParty(FactionsHook.FactionInfo f, Location site) {
+        return ExplorationMath.requiresParty(nearestOtherClaimDistance(f, site), contiguousBlocks());
+    }
+
+    /** Guards assigned to a town (Guard-role records, active). */
+    public List<NpcRecord> guardsOfTown(Town t) {
+        List<NpcRecord> out = new ArrayList<>();
+        for (NpcRecord r : recordsOfTown(t, null))
+            if (r.role() == NpcRole.GUARD && (r.state() == NpcState.ACTIVE || r.state() == NpcState.IDLE)) out.add(r);
+        return out;
+    }
+
+    /**
+     * Dispatch an exploration party (or found immediately when the
+     * site is contiguous). Returns null on success, else the refusal
+     * — including the guard gate's exact wording. Charter is charged
+     * at dispatch and not refunded by a turned-back party (§36.3).
+     */
+    public String dispatchFounding(FactionsHook.FactionInfo f, Town origin, Location site, String newName, String founderName) {
+        String err = foundingError(f, site);
+        if (err != null) return err;
+        if (!siteNeedsParty(f, site)) {
+            return foundTownNow(f, newName, site, founderName, origin, settlersCount());
+        }
+        // --- the party path: guards are REQUIRED (Tyler's rule) ---
+        List<NpcRecord> guards = guardsOfTown(origin);
+        if (!ExplorationMath.guardGate(guards.size(), minGuards()))
+            return "An exploration party needs at least " + minGuards() + " guards — " + origin.name
+                    + " has " + guards.size() + " assigned. Hire guards first.";
+        // Party leader: the town's senior citizen who is not its NPC mayor (the mayor stays and governs).
+        List<NpcRecord> citizens = citizensOfTown(origin);
+        NpcRecord leader = null;
+        for (NpcRecord r : TownMath.seniorPool(citizens.stream()
+                .filter(c -> (c.state() == NpcState.ACTIVE || c.state() == NpcState.IDLE) && !manager.isChild(c) && !manager.isElder(c)).toList(), citizens.size())) {
+            if ("NPC".equals(origin.mayorKind) && origin.mayorId.equals(r.id().toString())) continue;
+            leader = r; break;
+        }
+        if (leader == null && "NPC".equals(origin.mayorKind)) leader = recordById(origin.mayorId);
+        if (leader == null) return origin.name + " has no citizen able to lead an exploration party.";
+        Set<String> taken = new HashSet<>();
+        taken.add(leader.id().toString());
+        guards.subList(0, minGuards()).forEach(g -> taken.add(g.id().toString()));
+        List<NpcRecord> settlers = pickSettlers(origin, settlersCount(), taken);
+        List<String> memberIds = new ArrayList<>();
+        memberIds.add(leader.id().toString());
+        settlers.forEach(r -> memberIds.add(r.id().toString()));
+        List<String> guardIds = new ArrayList<>();
+        guards.subList(0, minGuards()).forEach(g -> guardIds.add(g.id().toString()));
+        int partySize = memberIds.size() + guardIds.size();
+        // Food from the origin town's food chest.
+        int foodNeeded = ExplorationMath.foodNeeded(partySize, foodPerMember());
+        Inventory food = BuildEngine.chestInventoryAt(storeFor(origin).getOrDefault("food", ""));
+        if (countEdible(food) < foodNeeded)
+            return "The party needs " + foodNeeded + " food in " + origin.name + "'s food chest (has " + countEdible(food) + ").";
+        if (!manager.factions().treasuryWithdraw(f.id(), charterCost()))
+            return "The charter costs " + (long) charterCost() + " from the faction treasury.";
+        consumeEdible(food, foodNeeded);
+        Location originCenter = BuildEngine.parseLoc(origin.centerRef);
+        double distance = originCenter == null ? minDistance() : originCenter.distance(site);
+        Map<String, Object> party = new LinkedHashMap<>();
+        party.put("id", UUID.randomUUID().toString());
+        party.put("faction", f.id().toString());
+        party.put("from-town", origin.id);
+        party.put("site", BuildEngine.locRef(site));
+        party.put("name", newName == null || newName.isBlank() ? (f.name() + " Town") : newName.trim());
+        party.put("members", memberIds);
+        party.put("guards", guardIds);
+        party.put("depart-day", day());
+        party.put("arrive-day", day() + ExplorationMath.travelDays(distance, blocksPerDay()));
+        party.put("founder", founderName == null ? "" : founderName);
+        manager.town().parties.add(party);
+        logDirector(f, "EXPEDITION", charterCost(), "Exploration party left " + origin.name + " for a new town site ("
+                + memberIds.size() + " settlers, " + guardIds.size() + " guards, " + (int) distance + " blocks).");
+        manager.postEvent("TOWN_EXPEDITION", "An exploration party from " + origin.name + " (" + f.name() + ") set out to found "
+                + party.get("name") + " — " + guardIds.size() + " guards escort " + memberIds.size() + " settlers.");
+        manager.save();
+        return null;
+    }
+
+    private int countEdible(Inventory inv) {
+        if (inv == null) return 0;
+        int n = 0;
+        for (ItemStack it : inv.getContents()) if (it != null && it.getType().isEdible()) n += it.getAmount();
+        return n;
+    }
+
+    private void consumeEdible(Inventory inv, int units) {
+        if (inv == null) return;
+        int left = units;
+        for (int i = 0; i < inv.getSize() && left > 0; i++) {
+            ItemStack it = inv.getItem(i);
+            if (it == null || !it.getType().isEdible()) continue;
+            int take = Math.min(left, it.getAmount());
+            it.setAmount(it.getAmount() - take);
+            if (it.getAmount() <= 0) inv.setItem(i, null);
+            left -= take;
+        }
+    }
+
+    private void resolveParty(Map<String, Object> party) {
+        var f = manager.factions().byId(safeUuid(String.valueOf(party.get("faction"))));
+        Location site = BuildEngine.parseLoc(String.valueOf(party.get("site")));
+        if (f == null || site == null) return;
+        List<NpcRecord> members = new ArrayList<>(), guards = new ArrayList<>();
+        if (party.get("members") instanceof List<?> l) for (Object o : l) { NpcRecord r = recordById(String.valueOf(o)); if (r != null && r.state() != NpcState.DEAD && r.state() != NpcState.QUIT) members.add(r); }
+        if (party.get("guards") instanceof List<?> l) for (Object o : l) { NpcRecord r = recordById(String.valueOf(o)); if (r != null && r.state() != NpcState.DEAD && r.state() != NpcState.QUIT) guards.add(r); }
+        Town origin = townById(String.valueOf(party.get("from-town")));
+        Location originCenter = origin == null ? null : BuildEngine.parseLoc(origin.centerRef);
+        double distance = originCenter == null ? minDistance() : originCenter.distance(site);
+        double risk = ExplorationMath.riskChance(distance, guards.size(),
+                manager.plugin().getConfig().getDouble("towns.exploration.base-risk", 0.10),
+                manager.plugin().getConfig().getDouble("towns.exploration.risk-per-1000-blocks", 0.05),
+                manager.plugin().getConfig().getDouble("towns.exploration.guard-risk-reduction", 0.03),
+                manager.plugin().getConfig().getDouble("towns.exploration.min-risk", 0.02),
+                manager.plugin().getConfig().getDouble("towns.exploration.max-risk", 0.60));
+        var outcome = ExplorationMath.outcome(manager.rng().nextDouble(), risk);
+        int losses = ExplorationMath.losses(members.size(), outcome);
+        // The fallen: settlers first, the leader last (documented in §36.3's band math).
+        List<NpcRecord> fallen = new ArrayList<>();
+        if (losses > 0 && !members.isEmpty()) {
+            List<NpcRecord> shuffled = new ArrayList<>(members.subList(1, members.size()));
+            Collections.shuffle(shuffled, manager.rng());
+            List<NpcRecord> order = new ArrayList<>(shuffled);
+            order.add(members.get(0));
+            for (int i = 0; i < Math.min(losses, order.size()); i++) fallen.add(order.get(i));
+        }
+        String townName = String.valueOf(party.get("name"));
+        for (NpcRecord r : fallen) manager.dieNaturally(r, "was lost on the expedition to found " + townName);
+        if (outcome == ExplorationMath.Outcome.TURNED_BACK) {
+            logDirector(f, "EXPEDITION_FAILED", 0, "The party to found " + townName + " was turned back — "
+                    + fallen.size() + " lost, survivors returned to " + (origin == null ? "their town" : origin.name) + ". The charter is spent.");
+            manager.postEvent("TOWN_EXPEDITION", "The expedition to found " + townName + " (" + f.name() + ") was turned back — "
+                    + fallen.size() + " lost. No town was founded.");
+            return;
+        }
+        Town t = createTown(f, townName, site, String.valueOf(party.get("founder")));
+        for (NpcRecord r : members) if (!fallen.contains(r)) relocateToTown(r, t);
+        for (NpcRecord r : guards) relocateToTown(r, t); // the escort stays as the garrison
+        String how = outcome == ExplorationMath.Outcome.BLOODIED ? "bloodied (" + fallen.size() + " lost)" : "intact";
+        logDirector(f, "TOWN_FOUNDED", 0, "The expedition founded " + t.name + " — arrived " + how + "; "
+                + (members.size() - fallen.size()) + " settlers and " + guards.size() + " guards hold it.");
+        manager.postEvent("TOWN_FOUNDED", f.name() + " founded the town of " + t.name + " — the expedition arrived " + how + ".");
+    }
+
+    /** The town a hire at this location joins: nearest town center of the faction; the capital when ambiguous (§36.1). */
+    public Town townForHire(FactionsHook.FactionInfo f, Location at) {
+        Town capital = capitalOf(f.id());
+        if (at == null) return capital;
+        Town best = capital;
+        double bestDist = Double.MAX_VALUE;
+        String ref = BuildEngine.locRef(at);
+        for (Town t : townsOf(f.id())) {
+            if (t.centerRef.isBlank()) continue;
+            double d = LocRef.distance(ref, t.centerRef);
+            if (d < bestDist) { bestDist = d; best = t; }
+        }
+        return best;
+    }
+
+    /** Where a migrating citizen lands in the destination faction (§36.4): best-scoring town with space, capital fallback. */
+    public String pickMigrationTown(UUID destFactionId) {
+        List<TownMath.TownSlot> slots = new ArrayList<>();
+        for (Town t : townsOf(destFactionId))
+            slots.add(new TownMath.TownSlot(t.id, citizensOfTown(t).size(), citizensPerTown(), t.capital, t.name));
+        String picked = TownMath.pickMigrationTown(slots);
+        return picked.equals(destFactionId.toString()) ? "" : picked; // capital reads blank
+    }
+
+    // ------------------------------------------------------------ mandates
+
+    /** The leader sets a town's mandate CAP; the mayor sets the town Director's mandate up to it. */
+    public String setMandateCap(Town t, String level) {
+        try {
+            t.mandateCap = FactionDirectorMath.Mandate.valueOf(level.toUpperCase()).name();
+            var entry = directorFor(t);
+            if (entry.mandate.ordinal() > FactionDirectorMath.Mandate.valueOf(t.mandateCap).ordinal())
+                entry.mandate = FactionDirectorMath.Mandate.valueOf(t.mandateCap);
+            manager.save();
+            return null;
+        } catch (Exception e) { return "Unknown mandate level: " + level; }
+    }
+
+    /** Mayor (or leader) sets the town Director's mandate — clamped by the leader's cap. Returns null on success. */
+    public String setTownMandate(Town t, String level) {
+        FactionDirectorMath.Mandate want;
+        try { want = FactionDirectorMath.Mandate.valueOf(level.toUpperCase()); }
+        catch (Exception e) { return "Unknown mandate level: " + level; }
+        var cap = FactionDirectorMath.Mandate.valueOf(t.mandateCap);
+        if (want.ordinal() > cap.ordinal())
+            return "The faction leader capped " + t.name + "'s Director at " + cap.name() + " — the mayor cannot raise it past the cap.";
+        directorFor(t).mandate = want;
+        manager.save();
+        return null;
+    }
+
+    /** Mayor approves the next project from the town plan: planner queue head, built from the TOWN chest. */
+    public String startNextProject(Town t, FactionsHook.FactionInfo f) {
+        if (manager.build().activeProjectForTown(t.id) != null) return t.name + " already has a project underway.";
+        var store = storeFor(t);
+        if (!LocRef.valid(store.getOrDefault("plot", ""))) return "No build plot is marked for " + t.name + " yet.";
+        Inventory inv = BuildEngine.chestInventoryAt(store.getOrDefault("material", ""));
+        var queue = com.argutus.npcs.logic.TownPlanner.buildQueue(townTier(t), f.governmentId(), f.doctrineId(),
+                industriesOfTown(t), BuildEngine.chestTotals(inv));
+        for (var p : queue) {
+            if (manager.build().completedCountForTown(t.id, p.template()) > 0) continue;
+            if (!p.shortfall().isEmpty()) continue;
+            Location plot = BuildEngine.parseLoc(store.get("plot"));
+            int idx = 0;
+            for (Map<String, Object> pr : manager.town().projects) if (t.id.equals(String.valueOf(pr.get("town-id")))) idx++;
+            Location origin = new Location(plot.getWorld(), plot.getBlockX() + (idx % 4) * 11,
+                    plot.getWorld().getHighestBlockYAt(plot.getBlockX() + (idx % 4) * 11, plot.getBlockZ() + (idx / 4) * 11),
+                    plot.getBlockZ() + (idx / 4) * 11);
+            manager.build().startProject(f, p.template(), origin, store.getOrDefault("cancelMode", "stay"), storeKey(t), t.id);
+            manager.save();
+            return null;
+        }
+        return "Nothing in " + t.name + "'s plan is both unbuilt and fully stocked in its material chest.";
+    }
+
+    public Set<String> industriesOfTown(Town t) {
+        Set<String> out = new HashSet<>();
+        for (NpcRecord r : recordsOfTown(t, NpcKind.WORKER)) out.add(r.role().name().toLowerCase());
+        return out;
+    }
+
+    // ------------------------------------------------------------ daily pass
+
+    /** Called from NpcManager.runDaily after directorDaily(). Guarded: towns off or no Factions = no-op. */
+    public void dailyTowns() {
+        if (!enabled() || !manager.factions().available()) return;
+        migrate();
+        // Exploration parties resolve on arrival.
+        for (Map<String, Object> party : new ArrayList<>(manager.town().parties)) {
+            long arrive = party.get("arrive-day") instanceof Number n ? n.longValue() : Long.MAX_VALUE;
+            if (day() >= arrive) {
+                manager.town().parties.remove(party);
+                resolveParty(party);
+            }
+        }
+        for (var f : manager.factions().allFactions()) {
+            boolean npcFaction = phase9().isNpcFaction(f.id().toString());
+            for (Town t : townsOf(f.id())) {
+                if (!t.capital) mayorDaily(t, f);
+            }
+            townBuildPass(f, npcFaction);
+            if (npcFaction) npcFoundingPass(f);
+        }
+        manager.save();
+    }
+
+    /** Seat maintenance for one non-capital town: validity sweep, then the government's fill rule. */
+    private void mayorDaily(Town t, FactionsHook.FactionInfo f) {
+        var mode = selectionMode(f);
+        // Validity: a mayor who died, left the town, or left the faction vacates the seat.
+        if ("NPC".equals(t.mayorKind)) {
+            NpcRecord r = recordById(t.mayorId);
+            if (r == null || r.state() == NpcState.DEAD || r.state() == NpcState.QUIT || !effectiveTownId(r).equals(t.id)) {
+                clearMayor(t); t.vacantSinceDay = day();
+                logDirector(f, "MAYOR_VACATED", 0, "The mayor seat of " + t.name + " fell vacant.");
+            }
+        } else if ("PLAYER".equals(t.mayorKind)) {
+            UUID uuid = safeUuid(t.mayorId);
+            if (uuid == null || !manager.factions().playerMembers(f.id()).containsKey(uuid)
+                    || !playerTownId(f.id(), uuid).equals(t.id)) {
+                clearMayor(t); t.vacantSinceDay = day();
+                logDirector(f, "MAYOR_VACATED", 0, "The mayor seat of " + t.name + " fell vacant.");
+            }
+        }
+        switch (mode) {
+            case NONE -> {
+                if (!"NONE".equals(t.mayorKind)) {
+                    clearMayor(t);
+                    logDirector(f, "MAYOR_ABOLISHED", 0, t.name + " has no mayor — anarchist towns have no rulers.");
+                }
+            }
+            case APPOINTMENT -> {
+                if ("NONE".equals(t.mayorKind) && t.vacantSinceDay >= 0 && day() - t.vacantSinceDay >= vacancyFillDays())
+                    autoFillMayor(t, f, "senior citizen, the seat left unfilled");
+            }
+            case SCOREBOARD -> {
+                if ("NONE".equals(t.mayorKind) || day() >= t.termEndDay)
+                    autoFillMayor(t, f, "top of the merit table — the scoreboard decides");
+            }
+            case ELECTION -> {
+                if (t.electionOpen) {
+                    if (day() >= t.electionCloseDay) closeElection(t, f);
+                } else if ("NONE".equals(t.mayorKind) || (t.termEndDay >= 0 && day() >= t.termEndDay)) {
+                    openElection(t, f);
+                }
+            }
+        }
+    }
+
+    /** Non-capital towns build through their own Director book + TOWN store when their mandate allows. */
+    private void townBuildPass(FactionsHook.FactionInfo f, boolean npcFaction) {
+        for (Town t : townsOf(f.id())) {
+            if (t.capital) continue;
+            var entry = directorFor(t);
+            var mandate = npcFaction ? FactionDirectorMath.Mandate.VICEROY : entry.mandate;
+            if (!FactionDirectorMath.mandateAllows(mandate, FactionDirectorMath.Action.QUEUE_BUILDING)) continue;
+            manager.build().checkAutoStartScoped(f, townTier(t), industriesOfTown(t), storeKey(t), t.id);
+        }
+    }
+
+    /** NPC factions found towns themselves (SPEC §36.4): CITY capital + surplus + treasury, same exploration law. */
+    private void npcFoundingPass(FactionsHook.FactionInfo f) {
+        if (manager.tierOf(f.id()) != PopulationTiers.Tier.CITY) return;
+        Town capital = capitalOf(f.id());
+        int cityAt = manager.plugin().getConfig().getInt("population.city-at", 20);
+        int surplus = manager.plugin().getConfig().getInt("towns.npc-founding.surplus-citizens", 5);
+        if (citizensOfTown(capital).size() < cityAt + surplus) return;
+        double reserve = manager.plugin().getConfig().getDouble("towns.npc-founding.reserve-after-charter", 200);
+        if (f.treasuryBalance() < charterCost() + reserve) return;
+        int cap = TownMath.townCapFor(PopulationTiers.Tier.CITY,
+                manager.plugin().getConfig().getInt("towns.max-towns-hamlet", 1),
+                manager.plugin().getConfig().getInt("towns.max-towns-town", 2),
+                manager.plugin().getConfig().getInt("towns.max-towns-city", 3));
+        if (townsOf(f.id()).size() >= cap) return;
+        // Site: the farthest own claim that still satisfies the founding gates.
+        Location capitalCenter = BuildEngine.parseLoc(capital.centerRef);
+        Location best = null;
+        double bestDist = -1;
+        for (String key : manager.factions().claimKeys(f.id())) {
+            String[] p = key.split(":");
+            if (p.length != 3) continue;
+            var w = Bukkit.getWorld(p[0]);
+            if (w == null) continue;
+            int cx, cz;
+            try { cx = Integer.parseInt(p[1]); cz = Integer.parseInt(p[2]); } catch (NumberFormatException e) { continue; }
+            Location site = new Location(w, cx * 16 + 8, w.getHighestBlockYAt(cx * 16 + 8, cz * 16 + 8), cz * 16 + 8);
+            if (foundingError(f, site) != null) continue;
+            double d = capitalCenter == null ? 0 : capitalCenter.distance(site);
+            if (d > bestDist) { bestDist = d; best = site; }
+        }
+        if (best == null) return;
+        String name = f.name() + " " + (townsOf(f.id()).size() + 1);
+        String err = dispatchFounding(f, capital, best, name, "the Director");
+        var entry = phase9().npcFaction(f.id().toString());
+        if (entry != null) NpcFactionStore.logFaction(entry, day(),
+                err == null ? "Founded/settling a new town: " + name + "." : "Town founding deferred: " + err);
+    }
+
+    private void logDirector(FactionsHook.FactionInfo f, String action, double cost, String detail) {
+        var entry = phase9().directorFor(f.id().toString());
+        NpcFactionStore.logActivity(entry, day(), action, cost, detail, "", "");
+        var npcEntry = phase9().npcFaction(f.id().toString());
+        if (npcEntry != null) NpcFactionStore.logFaction(npcEntry, day(), detail);
+    }
+}

@@ -542,3 +542,36 @@ pilgrimage:
   citizen-request-chance-per-day: 0.02
   citizen-concurrent-cap: 3
   citizen-period-cap: 6
+
+# ---- Multiple Towns (SPEC §36, 1.5.0 — Tyler ruling 2026-11-28) ----
+# A faction has 1..N towns; the existing per-faction state is the CAPITAL (zero-loss migration).
+# Mayors are seated by the faction's GOVERNMENT: appointment (fascist/monarchy/junta/feudal/
+# theocracy/warband), election (republic/collective/oligarchy), scoreboard (technocracy),
+# none (anarchist). Founding a non-contiguous town needs a guard-escorted exploration party.
+towns:
+  enabled: true                    # master switch — off = graceful single-town (capital-only) behaviour
+  charter-cost: 500                # founding charter, from the faction treasury, spent at dispatch/founding
+  min-distance-blocks: 100         # town centers must be at least this far apart
+  max-towns-hamlet: 1              # town cap by CAPITAL tier
+  max-towns-town: 2
+  max-towns-city: 3
+  citizens-per-town: 20            # per-town citizen cap (faction + server caps still apply on top)
+  election-term-days: 7            # mayoral term for election + scoreboard governments
+  election-window-days: 1          # days the ballot stays open once the daily cycle opens it
+  vacancy-fill-days: 1             # appointment governments: an unfilled seat auto-fills with the senior citizen after this
+  oligarchy-candidacy-purse: 250   # oligarchy candidacy gate: purse at/above this OR company ownership
+  mayor-mandate-cap-default: STEWARD  # the leader's default cap on a town Director's mandate (leader can raise per town)
+  exploration:
+    min-guards: 2                  # REQUIRED Guard-role escort — dispatch refuses below this (Tyler's rule)
+    settlers: 5                    # citizens who relocate to found the town (plus the party leader)
+    food-per-member: 3             # trip food per party member, drawn from the ORIGIN town's food chest
+    contiguous-blocks: 32          # a site within this of the nearest other own claim founds at once, no party
+    blocks-per-day: 100            # party travel speed — arrival day = ceil(distance / this)
+    base-risk: 0.10                # wilderness risk before distance and escort
+    risk-per-1000-blocks: 0.05
+    guard-risk-reduction: 0.03     # per escort guard
+    min-risk: 0.02
+    max-risk: 0.60
+  npc-founding:
+    surplus-citizens: 5            # NPC factions: capital citizens above CITY tier + this before the Director founds
+    reserve-after-charter: 200     # NPC factions: treasury must still hold this after the charter

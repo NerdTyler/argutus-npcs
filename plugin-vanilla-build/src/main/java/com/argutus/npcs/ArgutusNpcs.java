@@ -2,8 +2,10 @@ package com.argutus.npcs;
 
 import com.argutus.npcs.command.MercCommand;
 import com.argutus.npcs.command.NpcCommand;
+import com.argutus.npcs.command.TownCommand;
 import com.argutus.npcs.gui.MercenaryHub;
 import com.argutus.npcs.gui.NpcHub;
+import com.argutus.npcs.gui.TownHub;
 import com.argutus.npcs.hook.CompaniesHook;
 import com.argutus.npcs.hook.FactionsHook;
 import com.argutus.npcs.hook.FaithHook;
@@ -59,6 +61,16 @@ public final class ArgutusNpcs extends JavaPlugin {
         if (getCommand("merc") != null) {
             getCommand("merc").setExecutor(mercCmd);
             getCommand("merc").setTabCompleter(mercCmd);
+        }
+        // §36 (1.5.0) multiple towns: the Towns panel + /town parity, hub button at slot 43.
+        TownHub townHub = new TownHub(manager);
+        townHub.setBackToHub(hub::openHub);
+        hub.setTownHub(townHub);
+        getServer().getPluginManager().registerEvents(townHub, this);
+        TownCommand townCmd = new TownCommand(townHub, manager);
+        if (getCommand("town") != null) {
+            getCommand("town").setExecutor(townCmd);
+            getCommand("town").setTabCompleter(townCmd);
         }
         getServer().getPluginManager().registerEvents(new Listener() {
             @EventHandler public void onJoin(PlayerJoinEvent e) {

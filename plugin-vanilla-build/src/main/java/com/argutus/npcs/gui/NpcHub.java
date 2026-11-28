@@ -34,6 +34,8 @@ import java.util.*;
 public final class NpcHub implements Listener {
     private static final String T = "§8Argutus NPCs";
     private final NpcManager manager;
+    private TownHub townHub; // §36: wired by ArgutusNpcs.onEnable (the Towns panel lives in its own hub)
+    public void setTownHub(TownHub townHub) { this.townHub = townHub; }
     private final Map<UUID, String> pendingHire = new HashMap<>(); // player -> "KIND:ROLE"
     private final Map<UUID, UUID> selectedNpc = new HashMap<>();
 
@@ -85,6 +87,7 @@ public final class NpcHub implements Listener {
         i.setItem(40, item(Material.SPYGLASS, "§eEspionage", "§7Citizen agents, banded reports, missions, sweeps (§25.11)", "§7Leader/officer only — reports are handler secrets"));
         i.setItem(41, item(Material.IRON_SWORD, "§eMercenary Board", "§7Bands, contracts, sellsword membership, founded bands (§29)", "§7One board, one law, posted prices — also /merc and /f mercenary"));
         i.setItem(42, item(Material.BEACON, "§eGreat Projects", "§7Monumental faction works (§30): roads, walls, cathedrals,", "§7harbors, halls — and THE GREAT WORK. Labor view + status."));
+        i.setItem(43, item(Material.OAK_DOOR, "§eTowns", "§7Multiple towns per faction (§36): mayors by government,", "§7elections, guard-escorted exploration — also /town"));
         p.openInventory(i);
     }
 
@@ -415,6 +418,7 @@ public final class NpcHub implements Listener {
             else if (name.contains("Ideology")) openIdeology(p);
             else if (name.contains("Mercenary Board")) { manager.mercenary().openBoard(p); return; }
             else if (name.contains("Great Projects")) openProjects(p);
+            else if (name.contains("Towns")) { if (townHub != null) townHub.openTowns(p); return; }
             return;
         }
         if (title.endsWith("Great Projects")) {

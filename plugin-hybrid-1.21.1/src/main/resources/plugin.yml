@@ -1,5 +1,5 @@
 name: ArgutusNpcs
-version: 1.4.3-hybrid1
+version: 1.5.0-hybrid1
 main: com.argutus.npcs.ArgutusNpcs
 api-version: '1.21'
 author: Gord (for Argutus Gaming)
@@ -17,6 +17,10 @@ commands:
   merc:
     description: The mercenary board - bands, contracts, sellsword membership, founded bands (SPEC S29)
     usage: /merc [board|hire|renew|release|contracts|join|leave|standing|calls|answer|found|band|offers|status]
+    permission: argutusnpcs.use
+  town:
+    description: Multiple towns per faction - mayors by government, elections, exploration parties (SPEC S36)
+    usage: /town [list|info|found|dissolve|join|assign|mayor|appoint|dismiss|candidates|vote|mandate|mandatecap]
     permission: argutusnpcs.use
 permissions:
   argutusnpcs.use:

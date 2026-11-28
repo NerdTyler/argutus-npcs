@@ -121,6 +121,9 @@ public final class SitePrep {
             this.cap = cap;
         }
 
+        /** §36: spoil haul store override — a town project's haul routes to the TOWN material chest. */
+        String storeKey;
+
         boolean budgetLeft() {
             if (changed >= maxBlocks()) { budgetHit = true; return false; }
             return true;
@@ -327,7 +330,7 @@ public final class SitePrep {
     /** Route the haul (felled logs + cut earth) to the faction material chest; log overflow drops at the stump. */
     private void routeHaul(Ctx ctx, Location dropAt) {
         if (ctx.haul.isEmpty()) return;
-        Map<String, String> store = town.storeFor("FACTION:" + ctx.factionId);
+        Map<String, String> store = town.storeFor(ctx.storeKey != null ? ctx.storeKey : "FACTION:" + ctx.factionId);
         Inventory chest = BuildEngine.chestInventoryAt(store.getOrDefault("material", ""));
         ctx.haul.forEach((name, count) -> {
             Material mat = Material.matchMaterial(name);
@@ -353,9 +356,15 @@ public final class SitePrep {
      * its existing origin and behaviour exactly.
      */
     public int prepareBuilding(FactionsHook.FactionInfo f, String template, Location origin) {
+        return prepareBuilding(f, template, origin, null);
+    }
+
+    /** §36: town-scoped variant — spoil routes to the town store named by storeKey (null = faction store). */
+    public int prepareBuilding(FactionsHook.FactionInfo f, String template, Location origin, String storeKey) {
         if (f == null || origin == null || origin.getWorld() == null) return Integer.MIN_VALUE;
         Ctx ctx = gate(f, origin.getWorld());
         if (ctx == null) return Integer.MIN_VALUE;
+        ctx.storeKey = storeKey;
         World w = ctx.world;
         int[] fp = Templates.footprint(template);
         List<int[]> columns = new ArrayList<>();

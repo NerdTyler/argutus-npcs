@@ -74,6 +74,7 @@ public final class NpcManager implements Listener {
     private CitizenInvestor citizenInvestor;
     private com.argutus.npcs.hook.HookRetryDriver hookDriver;
     private final BuildEngine build;
+    private final TownManager towns;
     private Economy economy;
     private NamespacedKey pdcKey;
 
@@ -114,6 +115,7 @@ public final class NpcManager implements Listener {
                     var e = phase9.directorIfPresent(fid.toString());
                     return e == null || e.terraform; // §35: no Director entry (NPC factions) = terraform ON, per the ruling's default
                 });
+        this.towns = new TownManager(this); // §36 (1.5.0): multiple towns per faction
     }
 
     // ------------------------------------------------------------ v1.1 life stages
@@ -127,6 +129,7 @@ public final class NpcManager implements Listener {
     }
 
     public BuildEngine build() { return build; }
+    public TownManager towns() { return towns; }
     public JavaPlugin plugin() { return plugin; }
     public FactionsHook factions() { return factions; }
     public CompaniesHook companies() { return companies; }
@@ -152,6 +155,7 @@ public final class NpcManager implements Listener {
         for (NpcRecord r : store.load()) records.put(r.id(), r);
         town.load();
         phase9.load();
+        towns.migrate(); // §36: capital synthesis over the loaded state — stores/projects untouched
         esp.load();
         merc.load();
         projectStore.load();
@@ -598,6 +602,15 @@ public final class NpcManager implements Listener {
             String err = CapChecks.checkCitizen(ownerCitizens, records.size(), cap, caps.perServer());
             if (err != null) return err;
         }
+        // §36: per-town citizen cap on top of the faction/server caps — a faction hire joins the town
+        // nearest the hiring player (see townForHire); the cap applies to every town, capital included.
+        com.argutus.npcs.model.Town hireTown = null;
+        if (kind == NpcKind.CITIZEN && ownerType == OwnerType.FACTION && towns.enabled() && f != null) {
+            hireTown = towns.townForHire(f, player.getLocation());
+            int townCap = plugin.getConfig().getInt("towns.citizens-per-town", 20);
+            if (towns.citizensOfTown(hireTown).size() >= townCap)
+                return hireTown.name + " is at its citizen cap (" + townCap + ") — found or grow another town.";
+        }
         double fee = kind == NpcKind.WORKER
                 ? plugin.getConfig().getDouble("workers.hire-fee", 100)
                 : plugin.getConfig().getDouble("citizens.hire-fee", 50);
@@ -625,6 +638,7 @@ public final class NpcManager implements Listener {
         r.setWage(kind == NpcKind.WORKER
                 ? plugin.getConfig().getDouble("workers.base-wage-per-day", 25)
                 : plugin.getConfig().getDouble("citizens.daily-wage", 10));
+        if (hireTown != null) r.setTownId(hireTown.capital ? "" : hireTown.id); // §36 town assignment
         records.put(r.id(), r);
         spawn(r);
         save();
@@ -1485,6 +1499,7 @@ public final class NpcManager implements Listener {
         festivalsDaily(today);
         caravansDaily();
         directorDaily();
+        towns.dailyTowns(); // §36: town seats, elections, exploration arrivals, town builds, NPC-faction founding
         espionageDaily();
         projectsDaily();
         traditionProducersDaily();
@@ -1719,6 +1734,7 @@ public final class NpcManager implements Listener {
         }
         r.setOwnerType(OwnerType.FACTION);
         r.setOwnerId(best.id().toString());
+        if (towns.enabled()) r.setTownId(towns.pickMigrationTown(best.id())); // §36: land in a town of the destination
         r.setBedRef("");
         r.setUnpaidDays(0);
         Location home = new Location(Bukkit.getWorld(best.homeWorld()), best.homeX(), best.homeY(), best.homeZ());
@@ -4891,6 +4907,7 @@ public final class NpcManager implements Listener {
         despawn(r);
         r.setOwnerType(OwnerType.FACTION);
         r.setOwnerId(dest.id().toString());
+        if (towns.enabled()) r.setTownId(towns.pickMigrationTown(dest.id())); // §36 town landing
         r.setBedRef("");
         r.setUnpaidDays(0);
         if (dest.hasHome()) {

@@ -137,6 +137,7 @@ public final class NpcFactionStore {
         public String player = "";               // uuid
         public String playerName = "";
         public String rank = "RECRUIT";
+        public String townId = "";              // §36 (1.5.0): the player's town assignment ("" = capital)
         public long joinedDay = 0;
         public long lastActiveDay = 0;
         public double taxesPaid = 0;             // last Factions lifetimeContribution reading (delta-accrued)
@@ -150,6 +151,7 @@ public final class NpcFactionStore {
         public Map<String, Object> toMap() {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("faction", factionId); m.put("player", player); m.put("name", playerName); m.put("rank", rank);
+            m.put("town", townId);
             m.put("joined-day", joinedDay); m.put("last-active-day", lastActiveDay);
             m.put("taxes-paid", taxesPaid); m.put("last-contribution-reading", lastContributionReading);
             m.put("contracts", contractsCompleted); m.put("materials", materialsSupplied);
@@ -163,6 +165,7 @@ public final class NpcFactionStore {
             e.player = String.valueOf(m.getOrDefault("player", ""));
             e.playerName = String.valueOf(m.getOrDefault("name", ""));
             e.rank = String.valueOf(m.getOrDefault("rank", "RECRUIT"));
+            e.townId = String.valueOf(m.getOrDefault("town", ""));
             e.joinedDay = m.get("joined-day") instanceof Number n ? n.longValue() : 0;
             e.lastActiveDay = m.get("last-active-day") instanceof Number n ? n.longValue() : 0;
             e.taxesPaid = m.get("taxes-paid") instanceof Number n ? n.doubleValue() : 0;
@@ -292,6 +295,7 @@ public final class NpcFactionStore {
     private final File file;
     public final Map<String, FactionEntry> npcFactions = new LinkedHashMap<>();   // factionId -> entry
     public final Map<String, DirectorEntry> directors = new LinkedHashMap<>();    // factionId -> entry (player factions)
+    public final Map<String, DirectorEntry> townDirectors = new LinkedHashMap<>(); // §36: "factionId|townId" -> entry (NON-capital towns; the capital uses directors)
     public final List<Map<String, Object>> stateCompanies = new ArrayList<>();    // {company-id, faction-id, form, industry, founded-day}
     public final Map<String, MemberEntry> members = new LinkedHashMap<>();        // "factionId|playerUuid" -> membership book (wave 2)
     public final List<BallotEntry> ballots = new ArrayList<>();                   // open + recently closed ballots (wave 2)
@@ -322,6 +326,11 @@ public final class NpcFactionStore {
         return directors.computeIfAbsent(factionId, k -> { DirectorEntry e = new DirectorEntry(); e.factionId = k; return e; });
     }
     public DirectorEntry directorIfPresent(String factionId) { return directors.get(factionId); }
+    /** §36: the Director book of a NON-capital town (the capital's book is {@link #directorFor}). */
+    public DirectorEntry townDirectorFor(String factionId, String townId) {
+        return townDirectors.computeIfAbsent(factionId + "|" + townId, k -> { DirectorEntry e = new DirectorEntry(); e.factionId = factionId; return e; });
+    }
+    public DirectorEntry townDirectorIfPresent(String factionId, String townId) { return townDirectors.get(factionId + "|" + townId); }
 
     public void load() {
         if (!file.exists()) return;
@@ -336,6 +345,12 @@ public final class NpcFactionStore {
             Map<String, Object> mm = cast(m);
             DirectorEntry e = DirectorEntry.fromMap(mm);
             if (!e.factionId.isBlank()) directors.put(e.factionId, e);
+        }
+        for (Map<?, ?> m : y.getMapList("town-directors")) {
+            Map<String, Object> mm = cast(m);
+            DirectorEntry e = DirectorEntry.fromMap(mm);
+            String key = String.valueOf(mm.getOrDefault("town-key", ""));
+            if (!key.isBlank()) townDirectors.put(key, e);
         }
         for (Map<?, ?> m : y.getMapList("state-companies")) stateCompanies.add(cast(m));
         for (Map<?, ?> m : y.getMapList("members")) {
@@ -357,6 +372,13 @@ public final class NpcFactionStore {
         List<Map<String, Object>> ds = new ArrayList<>();
         for (DirectorEntry e : directors.values()) ds.add(e.toMap());
         y.set("directors", ds);
+        List<Map<String, Object>> td = new ArrayList<>();
+        for (var e2 : townDirectors.entrySet()) {
+            Map<String, Object> mm = e2.getValue().toMap();
+            mm.put("town-key", e2.getKey());
+            td.add(mm);
+        }
+        y.set("town-directors", td);
         y.set("state-companies", stateCompanies);
         List<Map<String, Object>> ms = new ArrayList<>();
         for (MemberEntry e : members.values()) ms.add(e.toMap());

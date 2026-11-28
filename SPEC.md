@@ -5246,3 +5246,246 @@ alone, maybe even checking the seed vs the current blocks placed").
 - **Staging:** jars in `staged-terraform/` + ThinkPad server
   roots as `.new` files; stage-only, nothing deployed, no server
   restarted.
+
+## 36. Multiple towns per faction — mayors by government, NPC towns, guarded exploration (NPCs 1.5.0 / 1.5.0-hybrid1, 2026-11-28, STAGED not deployed)
+
+Implements Tyler's orders 2026-11-28 17:47–17:49 EST ("add multiple
+towns per faction, for example multiple players might want to be
+governor or mayor or whatever and be part of a different town with
+elections based on gov style and appointment based on gov style" +
+"the npcs can also participate in the multiple cities but need
+guards to explore land").
+
+### 36.1 Towns
+
+- A faction has **1..N towns**. The pre-1.5.0 per-faction town
+  state (tier, designated stores, build plot, the faction
+  DirectorEntry) IS the **capital town** — migration on first load
+  synthesises a capital `Town` record whose id IS the faction id
+  (stable, so a blank `NpcRecord.town` reads as "capital"), reuses
+  the existing faction store key (`FACTION:<id>`) and the existing
+  faction DirectorEntry untouched. **Zero data loss; the capital
+  cannot be dissolved.** Non-capital towns get their own store key
+  (`FACTION:<id>@<townId>`), their own DirectorEntry (in the new
+  `town-directors` book of npc-factions.yml), their own build plot
+  and designated material/food chests.
+- **Founding** (leader action; NPC-faction Directors for their own
+  factions, §36.4): the founder stands on the intended town-center
+  claim. Gates, all in pure logic (`TownMath.foundingBlock`), in
+  order: `towns.enabled` master switch → center claim owned by the
+  faction → per-faction town cap (by CAPITAL tier: HAMLET 1,
+  TOWN 2, CITY 3+, config `towns.max-towns-*`; below HAMLET the
+  capital is the only town) → minimum distance from every existing
+  town center (default **100 blocks**, `towns.min-distance-blocks`)
+  → charter cost from the faction treasury (default **500**,
+  `towns.charter-cost`, withdrawn through FactionsHook; no treasury
+  hook = no founding). Names are founder-chosen.
+- **Each town has its own tier** from ITS OWN assigned citizens
+  (same Hamlet 5 / Town 10 / City 20 thresholds, `population.*`),
+  its own citizens, chests, plot and Director. Faction-level stays
+  faction-level: treasury, wars, diplomacy, ideology, state faith,
+  claim limits, the faction tier (which still uses the existing
+  qualifying-citizen rule across ALL its towns).
+- **Citizens belong to towns.** `NpcRecord.town` (blank = capital).
+  Hire assigns the town whose center is nearest the hiring player
+  (capital when ambiguous/no centers parse). Per-town citizen cap
+  (default **20**, `towns.citizens-per-town`) ON TOP OF the
+  existing faction and server caps. A mayor or the leader can
+  reassign a citizen between towns of the faction; reassignment
+  re-anchors the record to the destination center and the entity
+  relocates on the next tick/cycle (existing anchor machinery —
+  no walking simulation). Players hold a town assignment too
+  (`MemberEntry.town`, default capital) via `/town join` — it
+  decides their electorate and mayoral candidacy.
+- **Dissolution** (leader only, non-capital only): citizens fall
+  back to the capital, the mayor seat is cleared, in-flight parties
+  to/from the town are cancelled (members stay home), the town's
+  store/plot records are kept as history but inert.
+
+### 36.2 Mayors — selection by government
+
+Every non-capital town has a **Mayor**; the capital's mayor seat
+IS the faction leader (no separate seat, surfaces say so). A mayor
+is a **player** (faction member assigned to that town) or an **NPC
+citizen** of that town. The selection mode is read from the
+faction's government id — all eleven ArgutusFactions governments
+are mapped (`TownMath.selectionModeFor`):
+
+| Government | Mode | How the seat is filled |
+|---|---|---|
+| fascist | APPOINTMENT | Leader names/dismisses at will |
+| monarchy | APPOINTMENT | Leader names/dismisses at will |
+| junta | APPOINTMENT | Leader names/dismisses at will |
+| feudal | APPOINTMENT | Leader names/dismisses at will |
+| theocracy | APPOINTMENT | Leader appoints; an NPC candidate must be of the state faith when ArgutusFaith answers (player candidates and no-Faith installs degrade gracefully — the check is skipped, never faked) |
+| warband | APPOINTMENT | Leader appoints. NO trial-by-combat machinery exists in this codebase for town seats, so v1 is plain appointment (noted per the ruling's fallback) |
+| republic | ELECTION | Term cycle (default 7 days) |
+| collective | ELECTION | Term cycle |
+| oligarchy | ELECTION | Term cycle + wealth gate: a candidate needs purse ≥ `towns.oligarchy-candidacy-purse` (default 250) or ownership of a company |
+| technocracy | SCOREBOARD | Ruled by the scoreboard: the seat auto-fills with the top of the merit table (level → age → tenure, `TownMath.pickSenior`) each cycle; no leader pick, no vote, no mid-term dismissal |
+| anarchist | NONE | **The seat does not exist.** No rulers: the town runs Director-only and every surface says so |
+
+An unmapped/unknown government id defaults to APPOINTMENT
+(leader-run) until it is mapped — documented, never silent in the
+code. A government switch re-reads the mode live; an elected mayor
+of a faction that turns appointment-ist can be dismissed from the
+switch on (the seat follows the CURRENT government's law).
+
+**Elections** (pure logic in `ElectionMath`): when a term expires
+(or the seat falls vacant in an election government), the daily
+cycle opens an election for that town (window default 1 day,
+`towns.election-window-days`). Candidates: town-assigned players
+plus up to 3 senior NPC citizens of the town (seniority table).
+Voters: the town's NPC citizens (1 vote each) and town-assigned
+players (1 vote each, cast with `/town vote` or the Towns panel
+during the window). Citizens vote by **simple scoring**: a
+candidate's citizen score is the town satisfaction under the
+incumbent (paid ratio from unpaid-days, housed ratio from bed
+assignment, fed ratio from health — the satisfaction inputs that
+already exist) for the incumbent, a flat challenger baseline
+(0.5) for challengers, plus a small incumbency bonus (0.05); the
+citizen bloc goes to the top scorer, split evenly (deterministic
+remainder) when scores tie at the top. Player votes add 1 each.
+**Tie-break, deterministic:** higher total → higher citizen score
+→ incumbent → name A→Z → candidate id A→Z. Winner serves a full
+term; **the leader cannot dismiss an elected mayor mid-term** —
+only dissolution removes one. Appointment governments: dismissal
+is instant; a vacant seat auto-fills with the town's senior
+citizen after `towns.vacancy-fill-days` (default 1) if the leader
+leaves it empty. Scoreboard towns re-run the merit table every
+term cycle and whenever the seat is vacant.
+
+**Mayor powers** (town scope only, gated in `TownMath` +
+runtime): manage the town's chest designations and build plot,
+run the town Director under a mayoral mandate — the mayor sets
+the town Director's mandate up to a **cap set by the faction
+leader** (default cap STEWARD, `towns.mayor-mandate-cap-default`;
+the leader may raise/lower it per town), approve town projects
+from the town plan (the town Director pass runs the existing
+TownPlanner/BuildEngine machinery against the TOWN store: town
+projects are stamped with the town store key and draw materials
+from the TOWN material chest; the build tick steps them like any
+project), assign/reassign the town's citizens, and dispatch
+exploration parties (§36.3). Mayors **cannot**: exceed the town
+budget cap (the town Director's own budget caps, clamped by the
+mayor gate in `TownMath.mayorActionAllowed`), declare wars,
+change faith/ideology/government, claim land, found or dissolve
+towns, or touch another town (cross-town actions refuse). Every
+mayor action still respects the Director NEVER list
+(DECLARE_WAR / NATIONALIZE / CHANGE_GOVERNMENT / DISMISS_NPC).
+
+### 36.3 Exploration — founding far land needs guards (Tyler's explicit rule)
+
+Founding at a site **contiguous** with the faction's claimed
+territory (another own claim within `towns.exploration.
+contiguous-blocks`, default 32 blocks of the center, the center
+claim itself excluded) is immediate: a settler party of citizens
+from the origin town simply relocates at the daily cycle (or at
+once when the founder is present). Founding anywhere farther
+**requires an exploration party** dispatched from an existing
+town:
+
+- Composition: a party leader (the origin town's NPC mayor, else
+  its senior citizen), up to `towns.exploration.settlers`
+  (default 5) citizen settlers from the origin town, and a
+  **REQUIRED escort of Guard-role NPCs** — minimum
+  `towns.exploration.min-guards` (default **2**). The dispatch
+  surface REFUSES when the origin town has fewer guards assigned:
+  "an exploration party needs at least N guards" — no guards, no
+  expedition, no exceptions for NPC factions either.
+- The party eats: `towns.exploration.food-per-member` (default 3)
+  food units per member, drawn from the origin town's food chest
+  at dispatch; insufficient food refuses the dispatch.
+- The charter is withdrawn at dispatch (expeditions are
+  committed; a turned-back party does not refund it).
+- Resolution is simulated at the daily cycle (caravan/transport
+  precedent): travel time = distance / `towns.exploration.
+  blocks-per-day` (default 100, min 1 day). On arrival a danger
+  roll resolves (`ExplorationMath`): risk = base 0.10 + 0.05 per
+  1000 blocks − 0.03 per escort guard (clamped 0.02..0.60);
+  roll < 40% of risk → **TURNED BACK** (half the non-guard party
+  lost, survivors return home, no town); roll < risk →
+  **BLOODIED** (a third of the non-guard party lost, founding
+  proceeds); otherwise **INTACT**. On founding, party members
+  become the new town's first citizens and the guards stay as its
+  garrison. Every dispatch, arrival and outcome is written to the
+  Director log, the town log lines and the Annals/gazette event
+  feed (`TOWN_*` events).
+
+### 36.4 NPC participation
+
+- NPC citizens live in towns fully: work, food, wages, strikes
+  and beds all follow the record's town assignment (their stores
+  resolve through their town's chests where the existing code is
+  owner-scoped — v1 note: wage/food rails remain faction rails;
+  town assignment governs tier, planner scope, elections and
+  migration). **Migration scores towns:** a migrating citizen
+  joins the destination faction's town with space and the best
+  gravity score (`TownMath.pickMigrationTown`: prefer the fuller
+  town that still has room; capital wins ties) — inter-faction
+  and intra-faction moves both land in a town, never in limbo.
+- **NPC factions found towns themselves:** in the daily town
+  pass, an NPC faction whose capital is CITY tier with a citizen
+  surplus above `towns.npc-founding.surplus-citizens` (default 5
+  over the City threshold) and a treasury that covers the charter
+  plus a reserve (`towns.npc-founding.reserve-after-charter`,
+  default 200) founds a town at the farthest valid own claim that
+  satisfies the founding gates — through the SAME exploration
+  rules: a settler party moves from the capital, and a
+  non-contiguous site needs its guard escort or the founding
+  waits. NPC-faction mayors are senior citizens (their
+  governments' modes apply for seat-filling flavour; no player
+  votes exist there — election governments in NPC factions seat
+  their senior citizen and the log says the citizens acclaimed
+  them, keeping one code path).
+
+### 36.5 Surfaces
+
+- **`/town`** command family (text parity for everything):
+  `list`, `info <town>`, `found <name> [confirm]`, `dissolve
+  <town> [confirm]`, `join <town>`, `assign <town> <citizen>`,
+  `mayor <town>`, `appoint <town> <player|citizen>`, `dismiss
+  <town>`, `candidates <town>`, `vote <town> <candidate>`,
+  `mandate <town> <level>`, `mandatecap <town> <level>`,
+  `dispatch <fromTown> <newName>` (site = where you stand),
+  `help`. NPC-faction towns are listed read-only from `list`
+  when naming their faction's towns in the detail view of the
+  NPC-factions panel data (town counts ride the existing
+  surfaces).
+- **NPC-hub Towns panel** (`gui/TownHub`, title "Argutus
+  Towns"): town list (name, capital star, tier, citizens, mayor,
+  mode) → town detail (chests + plot designation by look-target,
+  exactly the Stores pattern but writing the TOWN store; mayor
+  management: appoint from eligible players/citizens, dismiss,
+  election status + candidate vote buttons during a window;
+  mandate stepping within the leader's cap; found-here and
+  dispatch-here buttons with the charter/guard facts in the lore
+  BEFORE the click commits — informed confirm by lore, the house
+  pattern).
+- The hub gains a **Towns** button (slot 43).
+
+### 36.6 Config, migration, safety
+
+- Master switch `towns.enabled` (default true). Off = the whole
+  system idles: no founding, no elections, no parties; every
+  faction behaves exactly as pre-1.5.0 (single capital town,
+  records' town fields ignored). All numbers live under `towns.*`
+  in config.yml.
+- Migration is load-path only and additive: capital synthesis
+  from existing faction keys (directors book, NPC-faction book,
+  faction-owned records), blank citizen towns read as capital,
+  MemberEntry gains `town` (absent = capital). A round-trip test
+  pins the Town/TownStore/MemberEntry serialization, and a
+  load-path test pins that a pre-1.5.0-shaped town.yml (no
+  `towns` key) loads with zero towns and synthesises capitals
+  without touching stores/projects/roads.
+- Pure logic: `logic/TownMath` (selection mapping for all 11
+  governments, founding gates, town caps, mayor gates, seniority,
+  migration-town choice), `logic/ElectionMath` (candidacy gates,
+  citizen scoring, tally + deterministic tie-break),
+  `logic/ExplorationMath` (contiguity, guard gate, travel, risk,
+  outcome bands, losses) — 30 new tests; the 426-test 1.4.3 suite
+  stays green (456/variant total).
+- **Staging:** jars in `staged-towns/` + ThinkPad server roots as
+  `.new` files; stage-only, nothing deployed, no server
+  restarted.

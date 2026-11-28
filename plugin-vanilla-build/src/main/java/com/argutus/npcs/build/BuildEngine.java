@@ -77,6 +77,36 @@ public final class BuildEngine {
         return town.storeFor("FACTION:" + factionId);
     }
 
+    /**
+     * §36: the store a PROJECT draws from. Projects started for a
+     * town carry a "store-key" (the town's store key); everything
+     * else falls back to the faction (capital) store — pre-1.5.0
+     * behaviour, byte for byte.
+     */
+    public Map<String, String> storeForProject(Map<String, Object> p, UUID factionId) {
+        Object key = p.get("store-key");
+        if (key != null && !String.valueOf(key).isBlank()) return town.storeFor(String.valueOf(key));
+        return storeForFaction(factionId);
+    }
+
+    /** §36: the active project stamped for one town, if any. */
+    public Map<String, Object> activeProjectForTown(String townId) {
+        for (Map<String, Object> p : town.projects) {
+            if (townId.equals(String.valueOf(p.get("town-id"))) && "ACTIVE".equals(p.get("state"))) return p;
+        }
+        return null;
+    }
+
+    /** §36: completed-template count within one town's own build history. */
+    public int completedCountForTown(String townId, String template) {
+        int n = 0;
+        for (Map<String, Object> p : town.projects) {
+            if (townId.equals(String.valueOf(p.get("town-id")))
+                    && template.equals(p.get("template")) && "COMPLETE".equals(p.get("state"))) n++;
+        }
+        return n;
+    }
+
     public static Inventory chestInventoryAt(String ref) {
         Location l = parseLoc(ref);
         if (l == null) return null;
@@ -177,14 +207,61 @@ public final class BuildEngine {
         startProject(f, next.template(), origin, store.getOrDefault("cancelMode", "stay"));
     }
 
+    /**
+     * §36: the town-scoped twin of {@link #checkAutoStart} — same
+     * planner queue, but the plot/materials/completion history come
+     * from the TOWN store (storeKey) and the TOWN's own projects
+     * (townId). The anarchist self-build branch stays capital-only
+     * (anarchist towns are Director-only bookkeeping, §36.2 NONE).
+     */
+    public void checkAutoStartScoped(FactionsHook.FactionInfo f, PopulationTiers.Tier tier, Set<String> industries,
+                                     String storeKey, String townId) {
+        if (f == null || tier == null || tier == PopulationTiers.Tier.NONE || storeKey == null || townId == null) return;
+        if (activeProjectForTown(townId) != null) return;
+        if ("anarchist".equalsIgnoreCase(f.governmentId())) return;
+        Map<String, String> store = town.storeFor(storeKey);
+        String plotRef = store.getOrDefault("plot", "");
+        if (!LocRef.valid(plotRef)) return;
+        Inventory inv = chestInventoryAt(store.getOrDefault("material", ""));
+        List<TownPlanner.Project> queue = TownPlanner.buildQueue(tier, f.governmentId(), f.doctrineId(), industries, chestTotals(inv));
+        List<TownPlanner.Project> remaining = new ArrayList<>();
+        Map<String, Integer> doneCounts = new HashMap<>();
+        for (TownPlanner.Project p : queue) {
+            int done = doneCounts.computeIfAbsent(p.template(), t -> completedCountForTown(townId, t));
+            if (done > 0) { doneCounts.put(p.template(), done - 1); continue; }
+            remaining.add(p);
+        }
+        if (remaining.isEmpty()) return;
+        TownPlanner.Project next = remaining.get(0);
+        Location plot = parseLoc(plotRef);
+        if (plot == null) return;
+        int idx = 0;
+        for (Map<String, Object> p : town.projects) if (townId.equals(String.valueOf(p.get("town-id")))) idx++;
+        int ox = plot.getBlockX() + (idx % 4) * 11;
+        int oz = plot.getBlockZ() + (idx / 4) * 11;
+        Location origin = new Location(plot.getWorld(), ox, plot.getWorld().getHighestBlockYAt(ox, oz), oz);
+        startProject(f, next.template(), origin, store.getOrDefault("cancelMode", "stay"), storeKey, townId);
+    }
+
     public Map<String, Object> startProject(FactionsHook.FactionInfo f, String template, Location origin, String cancelMode) {
+        return startProject(f, template, origin, cancelMode, null, null);
+    }
+
+    /**
+     * §36: town-scoped project start — the project is stamped with
+     * the town's store key + town id, so stepping draws materials
+     * from the TOWN material chest and the town's own build history
+     * counts it. Null storeKey/townId = the capital behaviour above.
+     */
+    public Map<String, Object> startProject(FactionsHook.FactionInfo f, String template, Location origin, String cancelMode,
+                                            String storeKey, String townId) {
         List<String> layout = Templates.layout(template, f.governmentId());
         // §35 site prep: fell trees in the footprint + level slightly
         // toward the natural grade; when prep runs, the project origin
         // is re-anchored to that grade (the passed origin's Y can be a
         // tree-trunk heightmap). When prep is inactive, nothing changes.
         Location effectiveOrigin = origin;
-        int grade = sitePrep.prepareBuilding(f, template, origin);
+        int grade = sitePrep.prepareBuilding(f, template, origin, storeKey);
         if (grade != Integer.MIN_VALUE && origin != null && origin.getWorld() != null) {
             effectiveOrigin = new Location(origin.getWorld(), origin.getBlockX(), grade, origin.getBlockZ());
         }
@@ -202,6 +279,8 @@ public final class BuildEngine {
         p.put("cancelMode", cancelMode == null ? "stay" : cancelMode);
         p.put("contractPostedFor", "");
         p.put("createdAt", System.currentTimeMillis());
+        if (storeKey != null) p.put("store-key", storeKey);
+        if (townId != null) p.put("town-id", townId);
         town.projects.add(p);
         NpcEvents.projectStarted(plugin, f.name(), f.name() + " began building " + template.replace('_', ' ')
                 + " (" + layout.size() + " blocks, " + f.governmentId() + " style)");
@@ -285,7 +364,7 @@ public final class BuildEngine {
                 Material want = Material.matchMaterial(entry.substring(2));
                 if (want == null) { placed++; continue; }
                 UUID fid2 = UUID.fromString(String.valueOf(p.get("faction-id")));
-                Inventory chest2 = chestInventoryAt(storeForFaction(fid2).getOrDefault("material", ""));
+                Inventory chest2 = chestInventoryAt(storeForProject(p, fid2).getOrDefault("material", ""));
                 if (!consume(chest2, want, 1)) {
                     maybePostShortfallContract(p, want);
                     p.put("placed", placed);
@@ -317,7 +396,7 @@ public final class BuildEngine {
                     p.put("spoil", spoil);
                     if (spoil % 4 == 0) { // spoil is hauled to the material chest (TransportMath.tunnelSpoil ratio)
                         UUID fid3 = UUID.fromString(String.valueOf(p.get("faction-id")));
-                        Inventory chest3 = chestInventoryAt(storeForFaction(fid3).getOrDefault("material", ""));
+                        Inventory chest3 = chestInventoryAt(storeForProject(p, fid3).getOrDefault("material", ""));
                         if (chest3 != null) chest3.addItem(new ItemStack(Material.COBBLESTONE, 1));
                     }
                 }
@@ -337,7 +416,7 @@ public final class BuildEngine {
             Block block = target.getBlock();
             if (!REPLACEABLE.contains(block.getType())) { placed++; continue; }
             UUID factionId = UUID.fromString(String.valueOf(p.get("faction-id")));
-            Inventory chest = chestInventoryAt(storeForFaction(factionId).getOrDefault("material", ""));
+            Inventory chest = chestInventoryAt(storeForProject(p, factionId).getOrDefault("material", ""));
             if (!consume(chest, mat, 1)) {
                 maybePostShortfallContract(p, mat);
                 p.put("placed", placed);

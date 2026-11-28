@@ -1,5 +1,6 @@
 package com.argutus.npcs.store;
 
+import com.argutus.npcs.model.Town;
 import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
@@ -51,6 +52,27 @@ public final class TownStore {
     public final Map<String, Map<String, Object>> lines = new LinkedHashMap<>();      // lineId -> the LINE (bloodline record: founder, house, generation, prestige, grievances)
     public final Map<String, Map<String, Object>> npcFlags = new LinkedHashMap<>();    // factionKey -> {faction, enabled, lastToggleDay, windDownUntil, departed} (per-faction NPC toggle)
     public long dayIndex = 0;                                                          // increments once per daily processing
+    // §36 (1.5.0): multiple towns per faction + exploration parties in flight.
+    public final List<Town> towns = new ArrayList<>();                                 // every faction's towns (capital id == faction id)
+    public final List<Map<String, Object>> parties = new ArrayList<>();              // exploration parties: {id, faction, from-town, site, name, members, guards, depart-day, arrive-day, founder}
+
+    /** Non-dissolved towns of a faction, capital first (insertion order is founding order). */
+    public List<Town> townsOf(String factionId) {
+        List<Town> out = new ArrayList<>();
+        for (Town t : towns) if (t.factionId.equals(factionId) && !t.dissolved) out.add(t);
+        out.sort((a, b) -> Boolean.compare(b.capital, a.capital));
+        return out;
+    }
+    public Town townById(String townId) {
+        if (townId == null) return null;
+        for (Town t : towns) if (t.id.equals(townId)) return t;
+        return null;
+    }
+    /** The faction's capital town record, or null when not yet synthesised (migration creates it). */
+    public Town capitalOf(String factionId) {
+        for (Town t : towns) if (t.factionId.equals(factionId) && t.capital && !t.dissolved) return t;
+        return null;
+    }
 
     public TownStore(File dataFolder) { this.file = new File(dataFolder, "town.yml"); }
 
@@ -122,6 +144,13 @@ public final class TownStore {
                 companyStorage.put(companyId, items);
             }
         }
+        // §36: towns + parties. Absent keys (pre-1.5.0 saves) load as empty —
+        // capitals are synthesised by the load-path migration, never here.
+        for (Map<?, ?> m : y.getMapList("towns")) {
+            Town t = Town.fromMap(cast(m));
+            if (!t.id.isBlank() && !t.factionId.isBlank()) towns.add(t);
+        }
+        for (Map<?, ?> m : y.getMapList("parties")) parties.add(cast(m));
     }
 
     private static Map<String, Object> cast(Map<?, ?> m) {
@@ -170,6 +199,10 @@ public final class TownStore {
                 y.set("company-storage." + e.getKey() + "." + item.getKey(), item.getValue());
             }
         }
+        List<Map<String, Object>> ts = new ArrayList<>();
+        for (Town t : towns) ts.add(t.toMap());
+        y.set("towns", ts);
+        y.set("parties", parties);
         y.save(file);
     }
 
