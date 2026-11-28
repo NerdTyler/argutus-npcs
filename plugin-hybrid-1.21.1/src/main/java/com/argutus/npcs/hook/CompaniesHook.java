@@ -45,16 +45,35 @@ public final class CompaniesHook {
 
     public CompaniesHook(Logger logger) { this.logger = logger; }
 
+    private boolean absentWarned;
+    private boolean notReadyWarned;
+
     private boolean resolve() {
         if (resolved) return ok;
-        resolved = true;
         try {
             Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusCompanies");
             if (plugin == null) {
-                logger.info("ArgutusCompanies not present - NPC companies and flavor contracts are OFF.");
+                // Transient (plugin load order) until proven absent: do NOT
+                // cache this outcome - a later call must retry. Log once only.
+                if (!absentWarned) {
+                    absentWarned = true;
+                    logger.info("ArgutusCompanies not present (yet) - NPC companies and flavor contracts are OFF.");
+                }
                 return false;
             }
-            manager = plugin.getClass().getMethod("manager").invoke(plugin);
+            // Load-order race: Companies may be loaded but not yet enabled, so
+            // its manager (created in onEnable) is still null. TRANSIENT, not a
+            // failure - return false WITHOUT setting resolved so the next call
+            // retries. (1.3.3 fix, same pattern as FactionsHook.)
+            Object mgrObj = plugin.isEnabled() ? plugin.getClass().getMethod("manager").invoke(plugin) : null;
+            if (mgrObj == null) {
+                if (!notReadyWarned) {
+                    notReadyWarned = true;
+                    logger.info("ArgutusCompanies present but not enabled yet - companies hook will retry.");
+                }
+                return false;
+            }
+            manager = mgrObj;
             Class<?> mgr = manager.getClass();
             createOffline = mgr.getMethod("createCompanyOffline", UUID.class, String.class);
             companyOfM = mgr.getMethod("companyOf", UUID.class);
@@ -86,11 +105,15 @@ public final class CompaniesHook {
             ctSetDelivered = contractClass.getMethod("setDelivered", int.class);
             ctSetAcceptorCompany = contractClass.getMethod("setAcceptorCompany", UUID.class);
             ctSetAcceptedAt = contractClass.getMethod("setAcceptedAt", long.class);
+            resolved = true;
             ok = true;
             logger.info("ArgutusCompanies hooked - NPC companies and contracts live.");
             return true;
         } catch (ReflectiveOperationException | RuntimeException e) {
+            // Genuine failure with a non-null manager in hand (real signature
+            // problem) - this outcome IS cached.
             logger.warning("ArgutusCompanies hook failed (" + e.getMessage() + ") - NPC companies OFF.");
+            resolved = true;
             ok = false;
             return false;
         }
