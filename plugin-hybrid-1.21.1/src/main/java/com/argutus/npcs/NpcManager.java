@@ -1,6 +1,7 @@
 package com.argutus.npcs;
 
 import com.argutus.npcs.build.BuildEngine;
+import com.argutus.npcs.build.SpawnLocator;
 import com.argutus.npcs.hook.CompaniesHook;
 import com.argutus.npcs.hook.FactionsHook;
 import com.argutus.npcs.hook.FaithHook;
@@ -19,6 +20,7 @@ import org.bukkit.block.data.Ageable;
 import org.bukkit.entity.*;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.entity.EntityDeathEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.inventory.Inventory;
@@ -80,6 +82,8 @@ public final class NpcManager implements Listener {
 
     final Map<UUID, NpcRecord> records = new LinkedHashMap<>();
     private final Map<UUID, UUID> entityToRecord = new ConcurrentHashMap<>();
+    // §36.7 (1.5.1) spawn grace: record id -> spawn time (millis). In-memory only, never persisted.
+    private final Map<UUID, Long> spawnGrace = new ConcurrentHashMap<>();
     private final Map<UUID, Long> nextActionAt = new HashMap<>();
     private final Map<UUID, PopulationTiers.Tier> factionTiers = new HashMap<>();
     private final Random random = new Random();
@@ -720,6 +724,10 @@ public final class NpcManager implements Listener {
         Location loc = BuildEngine.parseLoc(r.anchorRef());
         if (loc == null || loc.getWorld() == null) return;
         if (entityOf(r) != null) return;
+        // §36.7 (1.5.1): EVERY NPC materialises through here (hire, chunk-load respawn,
+        // migration/exploration arrival, births, seeding, recall, capture/release, band
+        // musters, town relocation) — resolve a safe standing cell first, never a wall.
+        loc = SpawnLocator.resolveSafe(loc, spawnSafetyRadius());
         Villager v = (Villager) loc.getWorld().spawnEntity(loc, EntityType.VILLAGER);
         v.setPersistent(true);
         v.setRemoveWhenFarAway(false);
@@ -735,12 +743,60 @@ public final class NpcManager implements Listener {
         if (tool != null) v.getEquipment().setItemInMainHand(tool);
         entityToRecord.put(v.getUniqueId(), r.id());
         r.setEntityRef(v.getUniqueId().toString());
+        if (spawnGraceSeconds() > 0) spawnGrace.put(r.id(), System.currentTimeMillis());
     }
 
     public void despawn(NpcRecord r) {
+        spawnGrace.remove(r.id());
         Entity e = entityOf(r);
         if (e != null) { entityToRecord.remove(e.getUniqueId()); e.remove(); }
         r.setEntityRef("");
+    }
+
+    // ------------------------------------------------------------ spawn safety (§36.7, 1.5.1)
+
+    private int spawnSafetyRadius() {
+        return Math.max(0, plugin.getConfig().getInt("spawn.safety-radius", 5));
+    }
+
+    private int spawnGraceSeconds() {
+        return Math.max(0, plugin.getConfig().getInt("spawn.grace-seconds", 10));
+    }
+
+    /** A return-home target made safe: the resolved standing cell (the target itself when already safe). */
+    private Location safeReturn(Location target) {
+        return target == null ? null : SpawnLocator.resolveSafe(target, spawnSafetyRadius());
+    }
+
+    /**
+     * Post-spawn grace sweep, piggybacked on the 1-second tick (no new scheduler): terrain can
+     * shift after a clean resolve, so an NPC still embedded in solid blocks during its grace
+     * window is nudged to the nearest safe cell instead of suffocating in place.
+     */
+    private void graceSweep(long now) {
+        if (spawnGrace.isEmpty()) return;
+        int graceSeconds = spawnGraceSeconds();
+        for (var e : new ArrayList<>(spawnGrace.entrySet())) {
+            if (!SpawnSafety.inGrace(e.getValue(), now, graceSeconds)) { spawnGrace.remove(e.getKey()); continue; }
+            NpcRecord r = records.get(e.getKey());
+            Entity ent = r == null ? null : entityOf(r);
+            if (ent == null) { spawnGrace.remove(e.getKey()); continue; }
+            if (SpawnLocator.embedded(ent.getLocation())) {
+                ent.teleport(SpawnLocator.resolveSafe(ent.getLocation(), spawnSafetyRadius()));
+            }
+        }
+    }
+
+    /** During the grace window a managed NPC cannot suffocate — the exact death §36.7 exists to prevent. */
+    @EventHandler
+    public void onSpawnSuffocation(EntityDamageEvent e) {
+        if (e.getCause() != EntityDamageEvent.DamageCause.SUFFOCATION) return;
+        UUID rid = entityToRecord.get(e.getEntity().getUniqueId());
+        if (rid == null) return;
+        Long spawnedAt = spawnGrace.get(rid);
+        if (spawnedAt != null && SpawnSafety.inGrace(spawnedAt, System.currentTimeMillis(), spawnGraceSeconds())) {
+            e.setCancelled(true);
+        }
     }
 
     static String prettyRole(NpcRecord r) {
@@ -1030,6 +1086,7 @@ public final class NpcManager implements Listener {
 
     private void tick() {
         long now = System.currentTimeMillis();
+        graceSweep(now); // §36.7 (1.5.1): post-spawn suffocation backstop, on this existing 1s task
         for (NpcRecord r : new ArrayList<>(records.values())) {
             if (r.state() == NpcState.DEAD || r.state() == NpcState.QUIT || r.state() == NpcState.DISABLED) continue;
             Entity ent = entityOf(r);
@@ -1040,13 +1097,13 @@ public final class NpcManager implements Listener {
             boolean playerNear = ent.getWorld().getPlayers().stream()
                     .anyMatch(p -> p.getLocation().distanceSquared(ent.getLocation()) < 48.0 * 48.0);
             // Leash home if dragged/wandered too far.
-            if (ent.getLocation().distanceSquared(anchor) > 40.0 * 40.0) ent.teleport(anchor);
+            if (ent.getLocation().distanceSquared(anchor) > 40.0 * 40.0) ent.teleport(safeReturn(anchor));
             if (!playerNear) continue;
             boolean night = ent.getWorld().getTime() >= 13000 && ent.getWorld().getTime() <= 23000;
             if (night) {
                 Location bed = BuildEngine.parseLoc(r.bedRef());
                 Location home = bed != null ? bed : anchor;
-                if (ent.getLocation().distanceSquared(home) > 9) ent.teleport(home);
+                if (ent.getLocation().distanceSquared(home) > 9) ent.teleport(safeReturn(home));
                 continue;
             }
             if (!StrikeMath.willWork(r.state())) continue;
@@ -1085,7 +1142,7 @@ public final class NpcManager implements Listener {
         Map<String, Object> p = build.activeProject(UUID.fromString(r.ownerId()));
         if (p == null) return;
         Location origin = BuildEngine.parseLoc(String.valueOf(p.get("origin")));
-        if (origin != null && ent.getLocation().distanceSquared(origin) > 100) ent.teleport(origin.clone().add(1, 1, 1));
+        if (origin != null && ent.getLocation().distanceSquared(origin) > 100) ent.teleport(safeReturn(origin.clone().add(1, 1, 1)));
         build.stepProject(p, true, modifiersFor(r).rateFraction() / plugin.getConfig().getDouble("workers.rate-fraction-of-player", 0.28));
     }
 

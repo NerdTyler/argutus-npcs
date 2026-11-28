@@ -13,6 +13,10 @@ hooks:                            # §34 (1.4.2) active retry driver for the laz
   retry-interval-ticks: 300       # attempt each unconnected hook every ~15s
   retry-max-attempts: 40          # per-hook budget (~10 min); a hook that never connects is left off, never spun on forever
 
+spawn:                             # §36.7 (1.5.1) spawn safety — an NPC never materialises inside a wall
+  safety-radius: 5                 # blocks searched around a spawn/return target for a safe standing spot
+  grace-seconds: 10                # post-spawn window: suffocation damage cancelled, embedded NPCs nudged out
+
 caps:
   workers-per-player: 3
   workers-per-company: 10

@@ -1,5 +1,5 @@
 name: ArgutusNpcs
-version: 1.5.0
+version: 1.5.1
 main: com.argutus.npcs.ArgutusNpcs
 api-version: '1.21'
 author: Gord (for Argutus Gaming)

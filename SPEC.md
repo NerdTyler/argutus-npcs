@@ -5489,3 +5489,57 @@ town:
 - **Staging:** jars in `staged-towns/` + ThinkPad server roots as
   `.new` files; stage-only, nothing deployed, no server
   restarted.
+
+### 36.7 Spawn safety — the in-wall suffocation fix (NPCs 1.5.1 / 1.5.1-hybrid1, 2026-11-28, STAGED not deployed)
+
+- **Incident (2026-11-28 18:33–18:34 EST, vanilla):** Tyler ran
+  `/npc hire builder`; the NPC (Rowan, TREANT builder) spawned at
+  exactly Tyler's position (-21, 75, -68) and suffocated in a
+  wall 15 seconds later. Tyler's order: "fix the bug."
+- **Root cause:** every NPC spawn path in the plugin funnels
+  through `NpcManager.spawn()` — the sole `spawnEntity` call —
+  which materialised the Villager at the record's raw anchor with
+  no safety check. A fresh hire's anchor is the hiring player's
+  exact location (`hire()` copies `player.getLocation()`), so a
+  player standing against or inside a wall face handed the NPC a
+  spawn cell inside solid blocks. The same raw-anchor exposure
+  covered chunk-load respawns, migration and exploration-party
+  arrivals, births, Phase 9 seeding spawns, Director faction
+  hires, hub recall, war capture/release respawns, mercenary band
+  musters, town relocations, and the tick loop's return-home
+  teleports.
+- **Fix shape, three layers:**
+  1. **Safe-spawn resolver** — pure logic `logic/SpawnSafety`
+     (survey abstraction, unit-tested without Bukkit) + thin
+     adapter `build/SpawnLocator`. A cell is safe only with solid
+     ground below, passable body and head cells, and no liquid in
+     the body. Candidates are tried in a deterministic order:
+     expanding horizontal rings (Chebyshev 0..`spawn.safety-radius`,
+     default 5); within a ring, levels 0, +1, -1, +2, -2; within a
+     ring+level, dx then dz ascending. First safe cell wins; if
+     none is safe the fallback is the world surface at the target
+     column — open sky, never a wall. `NpcManager.spawn()` resolves
+     before materialising, which covers every spawn entry point at
+     the single funnel; the tick loop's three return-home teleports
+     (leash, night-bed, work-origin) resolve through the same path.
+  2. **Post-spawn grace backstop** — terrain can shift after a
+     clean resolve, so each spawn opens an in-memory grace window
+     (`spawn.grace-seconds`, default 10; record id + spawn time,
+     never persisted). The existing 1-second tick task sweeps the
+     window (no new scheduler): an NPC whose body or head cell is
+     inside solid blocks is teleported to the resolver's nearest
+     safe cell.
+  3. **Suffocation immunity during grace** — an `EntityDamageEvent`
+     listener cancels SUFFOCATION-cause damage for managed NPCs
+     inside their grace window, so even a missed nudge cannot
+     reproduce Rowan's death.
+- **Tests:** `SpawnSafetyTest`, 9 new (open ground returns the
+  target; in-wall target returns the nearest open candidate;
+  buried target pops up a level before searching sideways; liquid
+  and groundless cells rejected; fully solid volume returns the
+  null fallback signal; candidate order deterministic and pinned;
+  grace-window boundaries; embedded = body or head in solid,
+  liquid excluded). Suite: 456 → **465 per variant**, both green.
+- **Staging:** jars in `staged-spawnsafety/` + ThinkPad server
+  roots as `.new` files beside the staged 1.5.0 jars; stage-only,
+  nothing deployed, no server restarted.
