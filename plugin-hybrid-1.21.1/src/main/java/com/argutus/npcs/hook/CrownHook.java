@@ -17,9 +17,10 @@ import java.util.logging.Logger;
  * interplay). Absent Crown = available() false and callers proceed
  * without those inputs — never faked.
  */
-public final class CrownHook {
+public final class CrownHook implements RetryableHook {
     private final Logger logger;
     private boolean resolved, ok;
+    private boolean absentWarned, notReadyWarned;
     private Object crownPlugin;
     private Method mLegitimacy, mExhaustion, mPrestige;
     private Object crownData;
@@ -29,13 +30,19 @@ public final class CrownHook {
 
     private boolean resolve() {
         if (resolved) return ok;
+        // §34 (1.4.2): unified semantics — transient outcomes (absent /
+        // not yet enabled) never cached; genuine failure cached.
+        Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusCrown");
+        if (plugin == null) {
+            if (!absentWarned) { absentWarned = true; logger.info("ArgutusCrown not present (yet) - legitimacy/pretender pressure inputs are OFF (politics runs without them)."); }
+            return false;
+        }
+        if (!plugin.isEnabled()) {
+            if (!notReadyWarned) { notReadyWarned = true; logger.info("ArgutusCrown present but not enabled yet - crown hook will retry."); }
+            return false;
+        }
         resolved = true;
         try {
-            Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusCrown");
-            if (plugin == null) {
-                logger.info("ArgutusCrown not present - legitimacy/pretender pressure inputs are OFF (politics runs without them).");
-                return false;
-            }
             crownPlugin = plugin;
             mLegitimacy = plugin.getClass().getMethod("legitimacyOf", UUID.class);
             mExhaustion = plugin.getClass().getMethod("exhaustionOf", UUID.class);
@@ -58,6 +65,11 @@ public final class CrownHook {
     }
 
     public boolean available() { return resolve(); }
+
+    @Override public String hookName() { return "ArgutusCrown"; }
+    @Override public boolean attemptConnect() { return available(); }
+    @Override public boolean isConnected() { return resolved && ok; }
+    @Override public boolean isHardFailed() { return resolved && !ok; }
 
     private double num(Method m, UUID factionId, double fallback) {
         if (!resolve()) return fallback;

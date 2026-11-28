@@ -16,10 +16,12 @@ import java.util.logging.Logger;
  * lookup degrades to the record's own field / empty — citizen faith
  * effects simply have no state faith to compare against.
  */
-public final class FaithHook {
+public final class FaithHook implements RetryableHook {
     private final Logger logger;
     private boolean resolved;
     private boolean ok;
+    private boolean absentWarned;
+    private boolean notReadyWarned;
     private Object faithPlugin;
     private Method mMarriageDoctrinePlural, mStateFaithOf, mFaithOfNpc, mMajorityFaithOf, mSynergyFlags,
             mCensurePressure, mRecordPersecution, mPendingReleases, mSwitchShockUntil;
@@ -28,13 +30,28 @@ public final class FaithHook {
 
     private boolean resolve() {
         if (resolved) return ok;
+        // §34 (1.4.2): unified hook semantics — TRANSIENT outcomes
+        // (plugin absent, or present but not yet enabled) are never
+        // cached, so the retry driver can connect this hook late.
+        // Pre-1.4.2 this method cached its first outcome permanently,
+        // including the not-yet-enabled race.
+        Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusFaith");
+        if (plugin == null) {
+            if (!absentWarned) {
+                absentWarned = true;
+                logger.info("ArgutusFaith not present (yet) - citizen faith runs on record fields only (no state faiths).");
+            }
+            return false;
+        }
+        if (!plugin.isEnabled()) {
+            if (!notReadyWarned) {
+                notReadyWarned = true;
+                logger.info("ArgutusFaith present but not enabled yet - faith hook will retry.");
+            }
+            return false;
+        }
         resolved = true;
         try {
-            Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusFaith");
-            if (plugin == null) {
-                logger.info("ArgutusFaith not present - citizen faith runs on record fields only (no state faiths).");
-                return false;
-            }
             faithPlugin = plugin;
             Class<?> c = plugin.getClass();
             mStateFaithOf = c.getMethod("stateFaithOf", UUID.class);
@@ -56,6 +73,11 @@ public final class FaithHook {
     }
 
     public boolean available() { return resolve(); }
+
+    @Override public String hookName() { return "ArgutusFaith"; }
+    @Override public boolean attemptConnect() { return available(); }
+    @Override public boolean isConnected() { return resolved && ok; }
+    @Override public boolean isHardFailed() { return resolved && !ok; }
 
     private Object call(Method m, Object... args) {
         if (!resolve() || m == null) return null;

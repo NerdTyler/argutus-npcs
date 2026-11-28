@@ -71,6 +71,7 @@ public final class NpcManager implements Listener {
     private final java.util.Set<String> traditionFed = new java.util.HashSet<>(); // "faction|deed" already fed this enable
     private MercenaryManager mercenary;
     private CitizenInvestor citizenInvestor;
+    private com.argutus.npcs.hook.HookRetryDriver hookDriver;
     private final BuildEngine build;
     private Economy economy;
     private NamespacedKey pdcKey;
@@ -98,6 +99,9 @@ public final class NpcManager implements Listener {
         this.projectStore = new com.argutus.npcs.store.ProjectStore(plugin.getDataFolder());
         this.artifacts = new com.argutus.npcs.hook.ArtifactsHook(plugin.getLogger());
         this.tradition = new com.argutus.npcs.hook.TraditionHook(plugin.getLogger());
+        // §34 (1.4.2): constructed eagerly (was lazy at the first daily
+        // pass) so its MarketHook exists for the hook retry driver.
+        this.citizenInvestor = new CitizenInvestor(this);
         this.store = new NpcStore(plugin.getDataFolder());
         this.town = new TownStore(plugin.getDataFolder());
         this.phase9 = new NpcFactionStore(plugin.getDataFolder());
@@ -159,12 +163,53 @@ public final class NpcManager implements Listener {
         Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 20L, 20L);
         Bukkit.getScheduler().runTaskTimer(plugin, this::minuteTick, 1200L, 1200L);
         Bukkit.getScheduler().runTaskLater(plugin, this::seedNpcFactionsIfNeeded, 200L);
+        // §34 (1.4.2): the ACTIVE hook retry driver — guarantees the
+        // later available() call the lazy hook resolution depends on,
+        // so a hook that loses the enable race by seconds still
+        // connects on a quiet server (the 1.4.0/1.4.1 hybrid bug).
+        hookDriver = new com.argutus.npcs.hook.HookRetryDriver(plugin, retryableHooks(),
+                plugin.getConfig().getLong("hooks.retry-interval-ticks", 300L),
+                plugin.getConfig().getInt("hooks.retry-max-attempts", 40),
+                this::onHookLateConnected);
+        hookDriver.start(100L);
         plugin.getLogger().info("ArgutusNpcs runtime live: " + records.size() + " NPC records loaded, "
                 + town.npcCompanies.size() + " NPC companies, " + town.projects.size() + " build projects, "
                 + town.roads.size() + " roads.");
     }
 
-    public void disable() { save(); }
+    public void disable() {
+        if (hookDriver != null) hookDriver.stop();
+        save();
+    }
+
+    /** §34 (1.4.2): every hook in the package, in driver order. */
+    public java.util.List<com.argutus.npcs.hook.RetryableHook> retryableHooks() {
+        return java.util.List.of(factions, companies, faith, crown, justice, artifacts,
+                military, tradition, citizenInvestor.market());
+    }
+
+    /**
+     * §34 (1.4.2): a hook that was down at enable just connected.
+     * Subsystems that read available() dynamically (Director daily
+     * pass, BuildEngine, hub, mercenaries, citizen investing) need
+     * nothing — their next call simply succeeds. What WAS deferred at
+     * enable is re-run here for the Factions hook: the Phase 9 seed
+     * check, plus the same per-faction refresh a fresh citizen hire
+     * triggers (tier recalculation, NPC-company founding check, town
+     * build auto-start), so town building and NPC companies become
+     * active immediately instead of at the next daily pass.
+     */
+    public void onHookLateConnected(String hookName) {
+        if (!"ArgutusFactions".equals(hookName)) return;
+        plugin.getLogger().info("ArgutusFactions late connect: re-running deferred Phase 9 seed check "
+                + "and per-faction refresh (tiers / NPC companies / town building).");
+        seedNpcFactionsIfNeeded();
+        for (var f : factions.allFactions()) {
+            recalcTier(f);
+            checkNpcCompanies(f);
+            build.checkAutoStart(f, tierOf(f.id()), industriesOfFaction(f.id()));
+        }
+    }
 
     public void save() {
         try {

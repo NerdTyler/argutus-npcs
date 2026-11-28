@@ -19,9 +19,10 @@ import java.util.logging.Logger;
  * (there is no crime without a law). Absent Justice = available()
  * false; callers proceed with expulsion + their own ledger and say so.
  */
-public final class JusticeHook {
+public final class JusticeHook implements RetryableHook {
     private final Logger logger;
     private boolean resolved, ok;
+    private boolean absentWarned, notReadyWarned;
     private Object justicePlugin;
     private Method mRecordOffense;
 
@@ -29,13 +30,19 @@ public final class JusticeHook {
 
     private boolean resolve() {
         if (resolved) return ok;
+        // §34 (1.4.2): unified semantics — transient outcomes (absent /
+        // not yet enabled) never cached; genuine failure cached.
+        Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusJustice");
+        if (plugin == null) {
+            if (!absentWarned) { absentWarned = true; logger.info("ArgutusJustice not present (yet) - exposed-spy Justice records are OFF (expulsion + NPCs ledger only)."); }
+            return false;
+        }
+        if (!plugin.isEnabled()) {
+            if (!notReadyWarned) { notReadyWarned = true; logger.info("ArgutusJustice present but not enabled yet - justice hook will retry."); }
+            return false;
+        }
         resolved = true;
         try {
-            Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusJustice");
-            if (plugin == null) {
-                logger.info("ArgutusJustice not present - exposed-spy Justice records are OFF (expulsion + NPCs ledger only).");
-                return false;
-            }
             justicePlugin = plugin;
             mRecordOffense = plugin.getClass().getMethod("recordOffense",
                     String.class, String.class, String.class, String.class);
@@ -50,6 +57,11 @@ public final class JusticeHook {
     }
 
     public boolean available() { return resolve(); }
+
+    @Override public String hookName() { return "ArgutusJustice"; }
+    @Override public boolean attemptConnect() { return available(); }
+    @Override public boolean isConnected() { return resolved && ok; }
+    @Override public boolean isHardFailed() { return resolved && !ok; }
 
     /**
      * Write an offense record under the target faction's law code.

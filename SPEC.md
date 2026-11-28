@@ -48,6 +48,12 @@ for it. A server running ArgutusFactions can add NPCs or not; Factions
 behaves identically either way. Integration is through the other
 plugins' public APIs via the house reflective-hook pattern
 (softdepend), exactly like ArgutusCompanies hooks Factions/Core.
+Since 1.4.2 (§34) every hook shares one resolution rule set —
+transient outcomes (absent / not-yet-enabled target) are never
+cached, genuine failures are cached terminally — and an active
+retry driver guarantees the re-attempt the lazy resolution always
+depended on, after the two-second enable race on hybrid left
+factionsHook false indefinitely on the 1.4.0/1.4.1 boots.
 
 Graceful absence (verified behavior of the 1.0.0 build):
 - **No ArgutusFactions** → the addon loads, logs a clear warning, and
@@ -5041,3 +5047,86 @@ Implements the §25.7 amendment extension (Tyler ruling 2026-11-28
   untouched). The Bukkit-side chest survey is new runtime code
   covered by the pure-logic tests; it has no live-server
   verification yet, by design of this stage-only task.
+
+## 34. Hook retry driver — implementation record (NPCs 1.4.2 / 1.4.2-hybrid1, 2026-11-28, STAGED not deployed)
+
+Implements Tyler's order 2026-11-28 16:15 EST ("Build the 1.4.2
+retry driver").
+
+- **Root cause (verified live, not re-litigated):** the 1.3.3 hook
+  fix made `FactionsHook.resolve()` LAZY — a transient outcome
+  (target loaded but not yet enabled) is never cached, so the next
+  `available()` call retries. But nothing guaranteed a next call.
+  On the 1.4.1 hybrid boot, ArgutusFactions finished enabling at
+  20:33:03 UTC, TWO SECONDS after NPCs' enable-time attempt failed
+  at 20:33:01 — and factionsHook then stayed false indefinitely:
+  the +10s Phase 9 seed check short-circuits when
+  `phase9.seeded` is already true, the Director pass runs only on
+  the 04:00 daily cycle, and hub calls need a player. Vanilla
+  connected in ~20s because Paper's faster enable let the seed
+  check's call land the retry. Two consecutive hybrid boots
+  (1.4.0, 1.4.1) shipped degraded NPCs (workers only; claims /
+  treasury / town building / NPC companies off).
+- **Audit finding (worse than lazy):** FactionsHook and
+  CompaniesHook were the only hooks with uncached transients. The
+  other seven — Faith, Artifacts, Crown, Justice, Military,
+  Tradition, Market — set `resolved = true` BEFORE resolving, so
+  they cached their first outcome permanently, including the
+  not-yet-enabled race (Military and Market invoke a getter on the
+  target plugin that returns null pre-enable: a permanently dead
+  seam from one unlucky first call).
+- **Unified hook semantics (all 9 hooks, both variants):** every
+  hook now implements `RetryableHook` with one rule set — a
+  TRANSIENT outcome (target plugin absent, or present but
+  `!isEnabled()`, or a null manager/market seam from the race) is
+  NEVER cached and logs once; a GENUINE failure (reflective
+  signature problem against an ENABLED target, or an enabled
+  target whose seam returns null) IS cached with its warning and
+  is terminal; success is cached and terminal. FactionsHook /
+  CompaniesHook resolve() logic is unchanged (they already had
+  exactly these semantics); the other seven were restructured to
+  match, including log-once guards against retry spam.
+- **The driver:** `HookRetryDriver` (runtime) + `HookRetryMath`
+  (pure logic, tested). Started from `NpcManager.enable()` with a
+  ~5s initial delay, it attempts each PENDING hook every
+  `hooks.retry-interval-ticks` (default 300 = ~15s) up to
+  `hooks.retry-max-attempts` (default 40 = ~10 min). Per-hook
+  terminal states: CONNECTED, FAILED (cached genuine failure —
+  never retried, the driver cannot spin on it), EXHAUSTED (budget
+  spent — target absent/never enabled, hook stays off). Hooks
+  already settled at enable are pre-classified and never
+  re-attempted. When every hook is terminal the task logs the
+  settle map and cancels itself. A late CONNECTED transition logs
+  the attempt count and elapsed seconds since enable.
+  CitizenInvestor is now constructed eagerly in the NpcManager
+  constructor so its MarketHook is driver-visible (it was lazy at
+  the first daily pass).
+- **Late-connect restoration, per subsystem:** the enable-line
+  flags (`npcCompanies` / `townBuilding`) are a log line only —
+  no field caches them. Director daily pass, BuildEngine,
+  hub/GUI, mercenary seams, citizen investing, espionage /
+  politics consumers: all read `available()` at call time, so a
+  late connect restores them with no re-initialization — their
+  next call simply succeeds. Faction tiers are likewise
+  recomputed from live hook reads (daily pass + on-touch
+  `recalcTier`), never cached at enable. The one enable-time
+  action that WAS lost — the Phase 9 seed check deferred at
+  +10s — is re-run by the driver's late-connect callback
+  (`NpcManager.onHookLateConnected`, Factions hook only), which
+  additionally performs the per-faction refresh a fresh citizen
+  hire triggers (recalcTier + NPC-company founding check + town
+  build auto-start for every faction), so town building and NPC
+  companies activate immediately on late connect rather than at
+  the next daily pass.
+- **Tests:** 406/406 per variant (was 397): `HookRetryMathTest`
+  (9) covers connected-wins, hard-failure stop with budget left,
+  transient PENDING until the budget is spent, the
+  budget-at-least-one floor, first-attempt-due-immediately,
+  interval gating, terminal states never due, all-done
+  aggregation, and the literal two-second-race scenario
+  (attempt 1 transient, attempt 2 connects).
+- **Staging:** jars in `staged-retrydriver/` (ThinkPad server
+  roots untouched; stage-only per Tyler's order). The driver is
+  new runtime scheduling code covered by the pure-logic tests;
+  it has no live-server verification yet, by design of this
+  stage-only task.

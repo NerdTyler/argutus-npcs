@@ -26,11 +26,12 @@ import java.util.logging.Logger;
  * If Companies is absent: citizen investing is OFF and the rest of
  * ArgutusNpcs is unaffected.
  */
-public final class MarketHook {
+public final class MarketHook implements RetryableHook {
 
     private final Logger logger;
     private boolean resolved;
     private boolean ok;
+    private boolean absentWarned, notReadyWarned;
     private Object market;
     private Method listedM, priceM, sharesM, buyM;
 
@@ -42,14 +43,26 @@ public final class MarketHook {
         if (resolved) {
             return ok;
         }
+        // §34 (1.4.2): unified semantics — transient outcomes (absent /
+        // not yet enabled, or a null market() from the enable race)
+        // never cached; genuine failure against enabled Companies cached.
+        Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusCompanies");
+        if (plugin == null) {
+            if (!absentWarned) { absentWarned = true; logger.info("ArgutusCompanies not present (yet) - citizen investing is OFF."); }
+            return false;
+        }
+        if (!plugin.isEnabled()) {
+            if (!notReadyWarned) { notReadyWarned = true; logger.info("ArgutusCompanies present but not enabled yet - market hook will retry."); }
+            return false;
+        }
         resolved = true;
         try {
-            Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusCompanies");
-            if (plugin == null) {
-                logger.info("ArgutusCompanies not present - citizen investing is OFF.");
+            market = plugin.getClass().getMethod("market").invoke(plugin);
+            if (market == null) {
+                logger.warning("ArgutusCompanies market seam returned null - citizen investing OFF.");
+                ok = false;
                 return false;
             }
-            market = plugin.getClass().getMethod("market").invoke(plugin);
             Class<?> mc = market.getClass();
             listedM = mc.getMethod("listedCompanyIds");
             priceM = mc.getMethod("marketPrice", UUID.class);
@@ -69,6 +82,11 @@ public final class MarketHook {
     public boolean available() {
         return resolve();
     }
+
+    @Override public String hookName() { return "ArgutusCompanies-Market"; }
+    @Override public boolean attemptConnect() { return available(); }
+    @Override public boolean isConnected() { return resolved && ok; }
+    @Override public boolean isHardFailed() { return resolved && !ok; }
 
     @SuppressWarnings("unchecked")
     public List<UUID> listedCompanyIds() {

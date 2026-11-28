@@ -39,6 +39,9 @@ public final class CitizenInvestor {
         this.market = new MarketHook(mgr.plugin().getLogger());
     }
 
+    /** §34 (1.4.2): the market hook, exposed for the retry driver. */
+    public MarketHook market() { return market; }
+
     private boolean enabled() {
         return mgr.plugin().getConfig().getBoolean("citizen-investing.enabled", true);
     }

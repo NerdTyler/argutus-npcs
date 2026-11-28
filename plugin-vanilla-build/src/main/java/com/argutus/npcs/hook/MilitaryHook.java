@@ -21,9 +21,10 @@ import java.util.logging.Logger;
  * then stay band-local (flagged in the band record's ranks map) and
  * every consumer degrades to the local ladder in MercenaryMath.
  */
-public final class MilitaryHook {
+public final class MilitaryHook implements RetryableHook {
     private final Logger logger;
     private boolean resolved, ok;
+    private boolean absentWarned, notReadyWarned;
     private Object hook;
     private Method mLadder, mRankName, mPromoScore, mCitizenAuto, mDailyPay, mActiveSoldiers,
             mExpectedDefenders, mActiveParties, mFileAar, mPlayerRank;
@@ -32,12 +33,27 @@ public final class MilitaryHook {
 
     private boolean resolve() {
         if (resolved) return ok;
+        // §34 (1.4.2): unified semantics — transient outcomes (absent /
+        // not yet enabled) never cached. Pre-1.4.2 this hook cached a
+        // null militaryHook() from the enable race PERMANENTLY.
+        Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusFactions");
+        if (plugin == null) {
+            if (!absentWarned) { absentWarned = true; logger.info("ArgutusFactions not present (yet) - military ladder reads are band-local."); }
+            return false;
+        }
+        if (!plugin.isEnabled()) {
+            if (!notReadyWarned) { notReadyWarned = true; logger.info("ArgutusFactions present but not enabled yet - military hook will retry."); }
+            return false;
+        }
         resolved = true;
         try {
-            Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusFactions");
-            if (plugin == null) { logger.info("ArgutusFactions not present - military ladder reads are band-local."); return false; }
             hook = plugin.getClass().getMethod("militaryHook").invoke(plugin);
-            if (hook == null) return false;
+            if (hook == null) {
+                // Enabled Factions without the seam: genuine absence of
+                // the API, cached like a signature failure.
+                logger.warning("ArgutusFactions militaryHook seam returned null - band ranks stay band-local.");
+                ok = false; return false;
+            }
             Class<?> h = hook.getClass();
             mLadder = h.getMethod("rankLadder");
             mRankName = h.getMethod("rankName", String.class, String.class);
@@ -60,6 +76,11 @@ public final class MilitaryHook {
     }
 
     public boolean available() { return resolve(); }
+
+    @Override public String hookName() { return "ArgutusFactions-Military"; }
+    @Override public boolean attemptConnect() { return available(); }
+    @Override public boolean isConnected() { return resolved && ok; }
+    @Override public boolean isHardFailed() { return resolved && !ok; }
 
     @SuppressWarnings("unchecked")
     public List<String> rankLadder() {

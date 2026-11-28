@@ -30,7 +30,7 @@ import java.util.logging.Logger;
  *            homeWorld(), homeX(), homeY(), homeZ()
  *   TreasuryLedger: balance(), deposit(double), withdraw(double)
  */
-public final class FactionsHook {
+public final class FactionsHook implements RetryableHook {
 
     public record FactionInfo(UUID id, String name, String governmentId, String doctrineId,
                               UUID leader, double treasuryBalance, int claimCount,
@@ -127,6 +127,13 @@ public final class FactionsHook {
     }
 
     public boolean available() { return resolve(); }
+
+    // §34 (1.4.2): RetryableHook — the retry driver guarantees the
+    // later call the lazy resolve() always depended on.
+    @Override public String hookName() { return "ArgutusFactions"; }
+    @Override public boolean attemptConnect() { return available(); }
+    @Override public boolean isConnected() { return resolved && ok; }
+    @Override public boolean isHardFailed() { return resolved && !ok; }
 
     private boolean resolveTreasury(Object faction) {
         if (tBalance != null) return true;

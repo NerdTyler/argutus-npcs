@@ -24,7 +24,7 @@ import java.util.logging.Logger;
  * If Companies is absent: no NPC companies, no flavor contracts; the
  * rest of ArgutusNpcs is unaffected.
  */
-public final class CompaniesHook {
+public final class CompaniesHook implements RetryableHook {
 
     public record CompanyInfo(UUID id, String name, UUID ceo, String industry, double treasury, int memberCount) {}
 
@@ -120,6 +120,12 @@ public final class CompaniesHook {
     }
 
     public boolean available() { return resolve(); }
+
+    // §34 (1.4.2): RetryableHook — same lazy semantics as FactionsHook.
+    @Override public String hookName() { return "ArgutusCompanies"; }
+    @Override public boolean attemptConnect() { return available(); }
+    @Override public boolean isConnected() { return resolved && ok; }
+    @Override public boolean isHardFailed() { return resolved && !ok; }
 
     private CompanyInfo info(Object co) {
         if (co == null) return null;
