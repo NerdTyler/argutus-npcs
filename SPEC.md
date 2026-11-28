@@ -1034,7 +1034,11 @@ row and shrinks every bill's flavor — smaller, plainer, fewer shops.
   `/npc` GUI; the planner refuses any plot overlapping **player-placed
   blocks** (the Core placed-block tracker is law: NPC construction
   never replaces, covers, or demolishes a player build) and routes
-  around existing structures.
+  around existing structures. **Amendment (§25.7, Tyler ruling
+  2026-11-28, NPCs 1.4.0):** a VICEROY player-faction Director with
+  the leader's autoplot opt-in may designate the plot itself, inside
+  ALREADY-OWNED claims only and passing these same checks unchanged —
+  it never claims new land and never touches player blocks.
 - **Terrain limits:** flattening is capped
   (`building.max-terrain-delta-blocks: 3`), digging capped
   (`building.max-cut-depth-blocks: 2`), never under a player structure.
@@ -1736,6 +1740,64 @@ default OFF):
 - **VICEROY** — steward + proactive management: hires citizens
   toward a leader-set population target, queues buildings from the
   leader-approved plan list, manages state companies (§25.8).
+
+**AMENDMENT — AUTO-PLOT + AUTO-PLAN (Tyler ruling, 2026-11-28 13:05
+EST, explicit; shipped in NPCs 1.4.0 / 1.4.0-hybrid1):** Tyler
+deliberately overruled his earlier locked rule that leadership must
+designate every build plot and approve every plan for player
+factions — but ONLY as a leader opt-in, scoped exactly as follows.
+At **VICEROY** mandate, a player-faction Director may now:
+- **AUTO-PLOT** (toggle `/npc director autoplot on|off`, hub parity;
+  default OFF): when a queued/needed project has no designated plot
+  that fits, select a plot inside the faction's **ALREADY-OWNED
+  claims** (survey outward from HQ/home), passing the EXISTING
+  planner checks unchanged (§19.3): no player-placed blocks (Core
+  placed-block tracker is law; the runtime applies the build
+  engine's conservative occupancy rule, §19.4 named gap), terrain
+  delta within `building.max-terrain-delta-blocks`, cut depth within
+  `building.max-cut-depth-blocks`, inside owned claims only, no
+  overlap with existing structures/plots. Nearest valid plot to HQ
+  wins. **This does NOT change the claims rule: the Director NEVER
+  claims new land — claims stay queue-only at every mandate.**
+- **AUTO-PLAN** (toggle `/npc director autoplan on|off`, hub parity;
+  default OFF): auto-approve and queue projects from the **STANDARD
+  government template set only** — the TownPlanner queue (houses →
+  industry → doctrine overlay → market stall → warehouse →
+  signature → town hall, in the faction's government style).
+  **Custom/player-captured Core blueprints still require explicit
+  leader/officer approval as before.**
+Both toggles are meaningless below VICEROY (lower mandates ignore
+them). Every auto-plot/auto-plan action is written to the Director
+activity log and the faction ledger like all Director actions;
+auto-plot is undoable (restores the prior plot designation), and
+turning a toggle off stops future auto actions while in-progress
+builds finish (existing revocation semantics). **Hard limits
+unchanged:** never overspend the leader-set budget caps, never spawn
+materials (shortfalls still post buy contracts), never declare war /
+change government / claim land / dismiss NPCs. No locked economy
+numbers changed.
+
+**AMENDMENT EXTENSION — AUTO-CHEST (Tyler ruling, 2026-11-28 15:13
+EST, explicit: "Build auto-chest into the Director"; shipped in
+NPCs 1.4.1 / 1.4.1-hybrid1):** an extension of the 13:05
+auto-plot/auto-plan ruling, in the same scoped shape. At **VICEROY**
+mandate, a player-faction Director may now also:
+- **AUTO-CHEST** (toggle `/npc director autochest on|off`, hub
+  parity; default OFF): when the faction's food store and/or
+  material store is **not designated**, survey **EXISTING** chests
+  inside the faction's **ALREADY-OWNED claims** near HQ
+  (`director.autochest-search-radius-blocks`, default 66) and
+  designate the nearest eligible chest for the missing slot(s) —
+  one chest may fill both slots (the NPC-faction seed precedent,
+  §25/§32). **It NEVER overrides an existing designation, and it
+  NEVER places a chest block** — designating existing chests only;
+  placing blocks in a player base is outside the ruling. The toggle
+  is meaningless below VICEROY. Every auto-chest action is written
+  to the Director activity log like all Director actions and is
+  undoable (undo kind `CHEST` restores both prior store
+  designations); turning the toggle off stops future
+  auto-designations while designations already made stay. All hard
+  limits from the 13:05 amendment stand unchanged.
 
 **Hard limits at every mandate (never config-relaxed):** the
 Director NEVER declares war, never files nationalization, never
@@ -4899,3 +4961,83 @@ Companies SPEC §19.15; the NPCs-side record:
   registry key after death or departure; estate/exit handling for
   shareholdings (the purse waterfall covers cash) is future work
   on this side, flagged in the forks-pass report.
+
+## 32. Director auto-plot + auto-plan — implementation record (NPCs 1.4.0 / 1.4.0-hybrid1, 2026-11-28, STAGED not deployed)
+
+Implements the §25.7 amendment (Tyler ruling 2026-11-28 13:05 EST).
+- **Pure logic:** `AutoPlotMath` — candidate rejection (outside owned
+  claims / player blocks or structure / overlap / terrain delta over
+  `building.max-terrain-delta-blocks` / cut depth over
+  `building.max-cut-depth-blocks`), nearest-valid-to-HQ selection
+  with deterministic tie-break, and `nextStockTemplate` (TownPlanner
+  queue consumed in order as a multiset against completed counts,
+  skipping active templates). Gates live in `FactionDirectorMath`:
+  `autoPlotAllowed` / `autoPlanAllowed` = VICEROY ∧ opt-in ∧ budget
+  (`withinBudget`, per-action + daily caps). New `Action.AUTO_PLOT` /
+  `Action.AUTO_PLAN` entries; the NEVER list is unchanged.
+- **Store:** `DirectorEntry.autoPlot` / `autoPlan` (persisted
+  `auto-plot` / `auto-plan`, default OFF).
+- **Runtime:** `NpcManager.ensureDirectorPlot` surveys an 11-block
+  grid outward from HQ (`director.autoplot-search-radius-blocks`,
+  default 66) over ALREADY-OWNED claims only, applying the checks
+  above (occupancy = the build engine's conservative worked-block
+  rule, §19.4 gap), stores the winner as the faction plot, and logs
+  `AUTO_PLOT` with the previous designation as undo ref
+  (`undoDirectorAction` kind `PLOT` restores it). `directorInstitutions`
+  runs the approved-plan path first; with no approved plan and
+  auto-plan allowed, it starts the next stock template at the plot
+  and logs `AUTO_PLAN` (undo kind `PROJECT`). Custom Core blueprints
+  are never auto-approved.
+- **Surfaces:** `/npc director autoplot on|off`, `/npc director
+  autoplan on|off` (leader-only, tab-completed, in the usage/help
+  strings), hub Director panel toggle buttons (slots 51/52) + a
+  status line in `directorPanelLines`.
+- **Tests:** 388/388 per variant (was 377): `AutoPlotMathTest` (10)
+  covers every rejection reason, nearest-valid selection, tie-break,
+  empty selection, queue order against the real TownPlanner, and
+  active-template skipping; `FactionDirectorMathTest` gained the
+  gate matrix (toggles off, below-Viceroy, budget caps, NEVER list).
+
+## 33. Director auto-chest — implementation record (NPCs 1.4.1 / 1.4.1-hybrid1, 2026-11-28, STAGED not deployed)
+
+Implements the §25.7 amendment extension (Tyler ruling 2026-11-28
+15:13 EST, extending the 13:05 auto-plot/auto-plan ruling).
+- **Pure logic:** `AutoChestMath` — candidate eligibility (not a
+  chest / outside owned claims), nearest-eligible-to-HQ selection
+  with deterministic tie-break, `missingSlots` (only undesignated
+  slots are ever filled — an existing designation is never
+  overridden), and `planFills` (one chest may fill BOTH slots, the
+  NPC-faction seed precedent; no eligible chest = empty plan =
+  no state change). Gate in `FactionDirectorMath`:
+  `autoChestAllowed` = VICEROY ∧ opt-in ∧ budget, same shape as
+  auto-plot/auto-plan. New `Action.AUTO_CHEST`; the NEVER list is
+  unchanged.
+- **Store:** `DirectorEntry.autoChest` (persisted `auto-chest`,
+  default OFF).
+- **Runtime:** `NpcManager.ensureDirectorChests`, invoked from
+  `directorInstitutions` on the player-faction Director daily pass
+  (the same place `ensureDirectorPlot` is invoked, before project
+  work needs the stores). It surveys tile-entity chests in LOADED
+  chunks within `director.autochest-search-radius-blocks`
+  (default 66) of HQ, keeps only chests inside ALREADY-OWNED
+  claims, designates the nearest for the missing slot(s), and logs
+  `AUTO_CHEST` with both previous designations as the undo ref
+  (`undoDirectorAction` kind `CHEST` restores them). It NEVER
+  places a chest block and NEVER overrides a designation; with no
+  eligible chest it logs a PAUSED note and changes nothing.
+- **Surfaces:** `/npc director autochest on|off` (leader-only, tab-
+  completed, in the usage/help strings), hub Director panel toggle
+  button (slot 53), and an Auto-chest status entry in
+  `directorPanelLines`.
+- **Tests:** 397/397 per variant (was 388): `AutoChestMathTest` (8)
+  covers every rejection reason, nearest-eligible selection
+  skipping closer invalid candidates, tie-break determinism,
+  missing-slot detection, one chest filling both slots,
+  no-override of existing designations, and no-chest = no-op;
+  `FactionDirectorMathTest` gained the auto-chest gate matrix
+  (toggle off, below-Viceroy incl. the mandate matrix, budget
+  caps, NEVER list).
+- **Staging:** jars in `staged-autochest/` (ThinkPad server roots
+  untouched). The Bukkit-side chest survey is new runtime code
+  covered by the pure-logic tests; it has no live-server
+  verification yet, by design of this stage-only task.

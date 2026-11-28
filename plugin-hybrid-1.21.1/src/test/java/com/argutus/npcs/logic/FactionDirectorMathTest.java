@@ -44,6 +44,46 @@ class FactionDirectorMathTest {
         assertEquals(Mandate.VICEROY, mandateCap("monarchy"));
     }
 
+    @Test void autoPlotPlanGates() {
+        // §25.7 amendment: VICEROY + opt-in + budget — every leg is required.
+        assertTrue(autoPlotAllowed(Mandate.VICEROY, true, 0, 0, 250, 500));
+        assertTrue(autoPlanAllowed(Mandate.VICEROY, true, 0, 0, 250, 500));
+        // Toggles OFF = no auto actions, even at VICEROY.
+        assertFalse(autoPlotAllowed(Mandate.VICEROY, false, 0, 0, 250, 500));
+        assertFalse(autoPlanAllowed(Mandate.VICEROY, false, 0, 0, 250, 500));
+        // Below VICEROY the toggles are ignored entirely.
+        for (Mandate m : new Mandate[]{Mandate.OFF, Mandate.ADVISOR, Mandate.STEWARD}) {
+            assertFalse(autoPlotAllowed(m, true, 0, 0, 250, 500));
+            assertFalse(autoPlanAllowed(m, true, 0, 0, 250, 500));
+        }
+        // Budget caps still bind auto actions: per-action cap and daily cap.
+        assertFalse(autoPlanAllowed(Mandate.VICEROY, true, 300, 0, 250, 500));
+        assertFalse(autoPlotAllowed(Mandate.VICEROY, true, 50, 480, 250, 500));
+        assertTrue(autoPlanAllowed(Mandate.VICEROY, true, 50, 450, 250, 500));
+        // The NEVER list is untouched by the amendment.
+        for (Mandate m : Mandate.values()) assertFalse(mandateAllows(m, Action.DECLARE_WAR));
+    }
+
+    @Test void autoChestGate() {
+        // §25.7 amendment extension: same shape as auto-plot/auto-plan — VICEROY + opt-in + budget.
+        assertTrue(autoChestAllowed(Mandate.VICEROY, true, 0, 0, 250, 500));
+        // Toggle OFF = no auto-designation, even at VICEROY.
+        assertFalse(autoChestAllowed(Mandate.VICEROY, false, 0, 0, 250, 500));
+        // Below VICEROY the toggle is ignored entirely (STEWARD and below: never).
+        for (Mandate m : new Mandate[]{Mandate.OFF, Mandate.ADVISOR, Mandate.STEWARD}) {
+            assertFalse(autoChestAllowed(m, true, 0, 0, 250, 500));
+            assertFalse(mandateAllows(m, Action.AUTO_CHEST));
+        }
+        assertTrue(mandateAllows(Mandate.VICEROY, Action.AUTO_CHEST));
+        // Budget caps bind: per-action cap and daily cap.
+        assertFalse(autoChestAllowed(Mandate.VICEROY, true, 300, 0, 250, 500));
+        assertFalse(autoChestAllowed(Mandate.VICEROY, true, 50, 480, 250, 500));
+        assertTrue(autoChestAllowed(Mandate.VICEROY, true, 50, 450, 250, 500));
+        // AUTO_CHEST is not a NEVER action, and the NEVER list is untouched by the extension.
+        assertFalse(neverAllowed(Action.AUTO_CHEST));
+        for (Mandate m : Mandate.values()) assertFalse(mandateAllows(m, Action.DISMISS_NPC));
+    }
+
     @Test void budgetCaps() {
         assertTrue(withinBudget(50, 100, 100, 500));
         assertFalse(withinBudget(150, 100, 100, 500));  // action cap

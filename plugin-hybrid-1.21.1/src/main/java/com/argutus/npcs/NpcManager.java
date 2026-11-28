@@ -3185,24 +3185,223 @@ public final class NpcManager implements Listener {
         return true;
     }
 
-    /** (6) Institutions: leader-approved plan first (player VICEROY), else the TownPlanner auto-start. */
+    /**
+     * §25.7 amendment (Tyler ruling 2026-11-28): AUTO-PLOT survey. When a
+     * VICEROY player faction with the leader's autoplot opt-in has no
+     * designated plot, survey candidate origins in an 11-block grid
+     * outward from HQ inside ALREADY-OWNED claims and let AutoPlotMath
+     * pick the nearest one passing the planner's existing checks
+     * unchanged. NEVER claims new land; NEVER touches player blocks
+     * (the Core tracker exposes no API — the named §19.4 gap — so the
+     * survey uses the same conservative occupancy rule the build engine
+     * enforces: any worked/built top block in the footprint rejects it).
+     * On success the designation is stored like a hand-marked plot and
+     * logged with the previous designation as the undo ref.
+     */
+    private Location ensureDirectorPlot(FactionsHook.FactionInfo f, NpcFactionStore.DirectorEntry entry,
+                                          FactionDirectorMath.Mandate effectiveMandate) {
+        Map<String, String> store = town.storeFor(factionKey(f.id()));
+        Location existing = BuildEngine.parseLoc(store.getOrDefault("plot", ""));
+        if (existing != null) return existing;
+        if (!FactionDirectorMath.autoPlotAllowed(effectiveMandate, entry.autoPlot, 0,
+                entry.spentToday, entry.actionCap, entry.dailyBudgetCap)) return null;
+        if (!f.hasHome()) return null;
+        World world = Bukkit.getWorld(f.homeWorld());
+        if (world == null) return null;
+        int hqX = (int) f.homeX(), hqZ = (int) f.homeZ();
+        int maxDelta = plugin.getConfig().getInt("building.max-terrain-delta-blocks", 3);
+        int maxCut = plugin.getConfig().getInt("building.max-cut-depth-blocks", 2);
+        int radius = Math.max(11, plugin.getConfig().getInt("director.autoplot-search-radius-blocks", 66));
+        Set<String> naturalTop = Set.of("GRASS_BLOCK", "DIRT", "COARSE_DIRT", "ROOTED_DIRT", "PODZOL", "MYCELIUM",
+                "STONE", "ANDESITE", "DIORITE", "GRANITE", "GRAVEL", "SAND", "RED_SAND", "SANDSTONE", "RED_SANDSTONE",
+                "SNOW", "SNOW_BLOCK", "ICE", "PACKED_ICE", "CLAY", "TERRACOTTA", "BEDROCK", "MOSS_BLOCK", "MUD",
+                "SHORT_GRASS", "TALL_GRASS", "FERN", "LARGE_FERN", "DEAD_BUSH", "DANDELION", "POPPY");
+        List<com.argutus.npcs.logic.AutoPlotMath.Candidate> candidates = new ArrayList<>();
+        Map<String, Location> byKey = new HashMap<>();
+        for (int dx = -radius; dx <= radius; dx += 11) {
+            for (int dz = -radius; dz <= radius; dz += 11) {
+                int ox = hqX + dx, oz = hqZ + dz;
+                // Footprint = the engine's 11x11 project cell; sample corners + center + edge midpoints.
+                int[][] pts = {{ox, oz}, {ox + 10, oz}, {ox, oz + 10}, {ox + 10, oz + 10}, {ox + 5, oz + 5},
+                        {ox + 5, oz}, {ox + 5, oz + 10}, {ox, oz + 5}, {ox + 10, oz + 5}};
+                boolean inClaim = true, occupied = false;
+                int minY = Integer.MAX_VALUE, maxY = Integer.MIN_VALUE, originY = 0;
+                for (int[] pt : pts) {
+                    var owner = factions.claimOwnerAt(new Location(world, pt[0], 0, pt[1]));
+                    if (owner == null || !owner.id().equals(f.id())) { inClaim = false; break; }
+                }
+                if (inClaim) {
+                    for (int x = ox; x <= ox + 10 && !occupied; x += 2) {
+                        for (int z = oz; z <= oz + 10; z += 2) {
+                            int y = world.getHighestBlockYAt(x, z);
+                            String top = world.getBlockAt(x, y, z).getType().name();
+                            if (!naturalTop.contains(top) && !top.endsWith("_LEAVES") && !top.endsWith("_LOG")
+                                    && !top.endsWith("_WOOD") && !top.equals("SNOW")) occupied = true;
+                        }
+                    }
+                    for (int[] pt : pts) {
+                        int y = world.getHighestBlockYAt(pt[0], pt[1]);
+                        minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+                        if (pt[0] == ox && pt[1] == oz) originY = y;
+                    }
+                }
+                boolean overlaps = false;
+                for (Map<String, Object> proj : town.projects) {
+                    if (!f.id().toString().equals(String.valueOf(proj.get("faction-id")))) continue;
+                    if ("CANCELLED".equals(proj.get("state")) || "COMPLETE".equals(proj.get("state"))) continue;
+                    Location o = BuildEngine.parseLoc(String.valueOf(proj.get("origin")));
+                    if (o != null && Math.abs(o.getBlockX() - ox) < 11 && Math.abs(o.getBlockZ() - oz) < 11) { overlaps = true; break; }
+                }
+                var c = new com.argutus.npcs.logic.AutoPlotMath.Candidate(ox, oz, inClaim, occupied,
+                        inClaim ? maxY - minY : 0, inClaim ? Math.max(0, maxY - originY) : 0, overlaps);
+                candidates.add(c);
+                byKey.put(ox + "," + oz, new Location(world, ox, originY, oz));
+            }
+        }
+        var chosen = com.argutus.npcs.logic.AutoPlotMath.selectNearest(candidates, hqX, hqZ, maxDelta, maxCut);
+        if (chosen == null) {
+            NpcFactionStore.logActivity(entry, town.dayIndex, "PAUSED", 0,
+                    "Auto-plot: no plot inside owned claims passed the planner checks (claims/terrain/occupancy) — nothing claimed, nothing forced", "-", "-");
+            return null;
+        }
+        Location plot = byKey.get(chosen.x() + "," + chosen.z());
+        String prev = store.getOrDefault("plot", "");
+        store.put("plot", BuildEngine.locRef(plot));
+        NpcFactionStore.logActivity(entry, town.dayIndex, "AUTO_PLOT", 0,
+                "Auto-selected build plot at " + chosen.x() + "," + chosen.z() + " inside owned claims (planner checks passed; no new land claimed)",
+                "PLOT", prev == null || prev.isBlank() ? "-" : prev);
+        return plot;
+    }
+
+    /**
+     * §25.7 amendment extension (Tyler ruling 2026-11-28 15:13 EST):
+     * AUTO-CHEST. When a VICEROY player faction with the leader's
+     * autochest opt-in has an undesignated food and/or material store,
+     * survey EXISTING chests inside the faction's ALREADY-OWNED claims
+     * near HQ and let AutoChestMath pick the nearest eligible one for
+     * the missing slot(s) — one chest may fill both slots (the
+     * NPC-faction seed precedent). NEVER overrides an existing
+     * designation; NEVER places a chest block (designating existing
+     * chests only — placing blocks in a player base is outside the
+     * ruling); NEVER reaches outside owned claims. Only loaded chunks
+     * are surveyed (the Youer region accessor throws on unloaded
+     * regions, the Phase 9 seed caution), and a bad chunk never kills
+     * the survey. On success the designation is stored like a
+     * hand-marked store and logged with the previous designations as
+     * the undo ref.
+     */
+    private void ensureDirectorChests(FactionsHook.FactionInfo f, NpcFactionStore.DirectorEntry entry,
+                                      FactionDirectorMath.Mandate effectiveMandate) {
+        Map<String, String> store = town.storeFor(factionKey(f.id()));
+        String prevFood = store.getOrDefault("food", "");
+        String prevMaterial = store.getOrDefault("material", "");
+        if (com.argutus.npcs.logic.AutoChestMath.missingSlots(prevFood, prevMaterial).isEmpty()) return;
+        if (!FactionDirectorMath.autoChestAllowed(effectiveMandate, entry.autoChest, 0,
+                entry.spentToday, entry.actionCap, entry.dailyBudgetCap)) return;
+        if (!f.hasHome()) return;
+        World world = Bukkit.getWorld(f.homeWorld());
+        if (world == null) return;
+        int hqX = (int) f.homeX(), hqZ = (int) f.homeZ();
+        int radius = Math.max(16, plugin.getConfig().getInt("director.autochest-search-radius-blocks", 66));
+        List<com.argutus.npcs.logic.AutoChestMath.Candidate> candidates = new ArrayList<>();
+        Map<String, Location> byKey = new HashMap<>();
+        int minCx = (hqX - radius) >> 4, maxCx = (hqX + radius) >> 4;
+        int minCz = (hqZ - radius) >> 4, maxCz = (hqZ + radius) >> 4;
+        long radiusSq = (long) radius * radius;
+        for (int cx = minCx; cx <= maxCx; cx++) {
+            for (int cz = minCz; cz <= maxCz; cz++) {
+                try {
+                    if (!world.isChunkLoaded(cx, cz)) continue;
+                    for (var state : world.getChunkAt(cx, cz).getTileEntities()) {
+                        if (!(state instanceof Chest)) continue;
+                        Location loc = state.getLocation();
+                        long dx = (long) loc.getBlockX() - hqX, dz = (long) loc.getBlockZ() - hqZ;
+                        if (dx * dx + dz * dz > radiusSq) continue;
+                        var owner = factions.claimOwnerAt(loc);
+                        boolean inClaim = owner != null && owner.id().equals(f.id());
+                        candidates.add(new com.argutus.npcs.logic.AutoChestMath.Candidate(
+                                loc.getBlockX(), loc.getBlockY(), loc.getBlockZ(), inClaim, true));
+                        byKey.put(loc.getBlockX() + "," + loc.getBlockY() + "," + loc.getBlockZ(), loc);
+                    }
+                } catch (RuntimeException ignored) { /* one bad chunk never kills the survey */ }
+            }
+        }
+        var chosen = com.argutus.npcs.logic.AutoChestMath.selectNearest(candidates, hqX, hqZ);
+        var fills = com.argutus.npcs.logic.AutoChestMath.planFills(prevFood, prevMaterial, chosen);
+        if (fills.isEmpty()) {
+            NpcFactionStore.logActivity(entry, town.dayIndex, "PAUSED", 0,
+                    "Auto-chest: no existing chest inside owned claims within " + radius + " blocks of HQ — nothing placed, nothing forced", "-", "-");
+            return;
+        }
+        Location chest = byKey.get(chosen.x() + "," + chosen.y() + "," + chosen.z());
+        String ref = BuildEngine.locRef(chest);
+        for (String slot : fills) store.put(slot, ref);
+        String undoRef = (prevFood == null || prevFood.isBlank() ? "-" : prevFood) + ","
+                + (prevMaterial == null || prevMaterial.isBlank() ? "-" : prevMaterial);
+        NpcFactionStore.logActivity(entry, town.dayIndex, "AUTO_CHEST", 0,
+                "Auto-designated existing chest at " + chosen.x() + "," + chosen.y() + "," + chosen.z()
+                        + " as " + String.join(" + ", fills) + " store (existing chests only; nothing placed, no designation overridden)",
+                "CHEST", undoRef);
+    }
+
+    /** (6) Institutions: leader-approved plan first (player VICEROY), else auto-plan (amendment), else the TownPlanner auto-start. */
     private void directorInstitutions(FactionsHook.FactionInfo f, NpcFactionStore.DirectorEntry entry,
                                       NpcFactionStore.FactionEntry npcEntry, boolean npc) {
-        if (entry != null && !entry.approvedPlan.isEmpty() && build.activeProject(f.id()) == null) {
+        // Effective mandate with the government cap applied (Anarchist clamps at STEWARD → auto actions impossible there).
+        FactionDirectorMath.Mandate effective = null;
+        if (entry != null) {
+            effective = entry.mandate.ordinal() > FactionDirectorMath.mandateCap(f.governmentId()).ordinal()
+                    ? FactionDirectorMath.mandateCap(f.governmentId()) : entry.mandate;
+            // AUTO-CHEST (§25.7 amendment extension): designate existing store chests before project work needs them.
+            ensureDirectorChests(f, entry, effective);
+        }
+        if (entry != null && build.activeProject(f.id()) == null) {
             Map<String, String> store = town.storeFor(factionKey(f.id()));
-            Location plot = BuildEngine.parseLoc(store.getOrDefault("plot", ""));
-            if (plot == null) {
-                NpcFactionStore.logActivity(entry, town.dayIndex, "PAUSED", 0,
-                        "Approved plan waits: no build plot designated (any officer may mark one — a management act, not construction)", "-", "-");
+            if (!entry.approvedPlan.isEmpty()) {
+                Location plot = BuildEngine.parseLoc(store.getOrDefault("plot", ""));
+                if (plot == null) plot = ensureDirectorPlot(f, entry, effective);
+                if (plot == null) {
+                    if (!entry.autoPlot) NpcFactionStore.logActivity(entry, town.dayIndex, "PAUSED", 0,
+                            "Approved plan waits: no build plot designated (any officer may mark one — a management act, not construction)", "-", "-");
+                    return;
+                }
+                for (String template : entry.approvedPlan) {
+                    if (build.completedCount(f.id(), template) > 0) continue;
+                    var proj = build.startProject(f, template, plot, store.getOrDefault("cancelMode", "stay"));
+                    if (proj != null) {
+                        NpcFactionStore.logActivity(entry, town.dayIndex, "QUEUE_BUILDING", 0,
+                                "Queued approved-plan building: " + template, "PROJECT", String.valueOf(proj.get("id")));
+                        return;
+                    }
+                }
                 return;
             }
-            for (String template : entry.approvedPlan) {
-                if (build.completedCount(f.id(), template) > 0) continue;
-                var proj = build.startProject(f, template, plot, store.getOrDefault("cancelMode", "stay"));
-                if (proj != null) {
-                    NpcFactionStore.logActivity(entry, town.dayIndex, "QUEUE_BUILDING", 0,
-                            "Queued approved-plan building: " + template, "PROJECT", String.valueOf(proj.get("id")));
-                    return;
+            // AUTO-PLAN (§25.7 amendment): VICEROY + leader opt-in; STOCK government templates only —
+            // custom/player-captured Core blueprints still require explicit leader/officer approval.
+            if (FactionDirectorMath.autoPlanAllowed(effective, entry.autoPlan, 0,
+                    entry.spentToday, entry.actionCap, entry.dailyBudgetCap)) {
+                Location plot = BuildEngine.parseLoc(store.getOrDefault("plot", ""));
+                if (plot == null) plot = ensureDirectorPlot(f, entry, effective);
+                if (plot != null) {
+                    Inventory inv = BuildEngine.chestInventoryAt(store.getOrDefault("material", ""));
+                    var queue = TownPlanner.buildQueue(tierOf(f.id()), f.governmentId(), f.doctrineId(),
+                            industriesOfFaction(f.id()), BuildEngine.chestTotals(inv));
+                    Map<String, Integer> completed = new HashMap<>();
+                    List<String> order = new ArrayList<>();
+                    for (var proj : queue) {
+                        order.add(proj.template());
+                        completed.putIfAbsent(proj.template(), build.completedCount(f.id(), proj.template()));
+                    }
+                    String next = com.argutus.npcs.logic.AutoPlotMath.nextStockTemplate(order, completed, Set.of());
+                    if (next != null) {
+                        var proj = build.startProject(f, next, plot, store.getOrDefault("cancelMode", "stay"));
+                        if (proj != null) {
+                            NpcFactionStore.logActivity(entry, town.dayIndex, "AUTO_PLAN", 0,
+                                    "Auto-approved stock template: " + next + " (government queue order; custom blueprints still need leader approval)",
+                                    "PROJECT", String.valueOf(proj.get("id")));
+                            return;
+                        }
+                    }
                 }
             }
         }
@@ -5079,6 +5278,9 @@ public final class NpcManager implements Listener {
         out.add("Mandate: " + e.mandate + " · Posture: " + e.posture + " · Target: " + (e.populationTarget <= 0 ? "(none)" : e.populationTarget));
         out.add("Budgets: daily " + (long) e.dailyBudgetCap + " · per-action " + (long) e.actionCap
                 + " · spent today " + (long) e.spentToday + " · request auto-approve ≤ " + (long) e.requestAutoApproveCap);
+        out.add("Auto-plot: " + (e.autoPlot ? "ON" : "OFF") + " · Auto-plan: " + (e.autoPlan ? "ON" : "OFF")
+                + " · Auto-chest: " + (e.autoChest ? "ON" : "OFF")
+                + " — leader opt-ins, VICEROY only (§25.7 amendment); /npc director autoplot|autoplan|autochest on|off");
         out.add("Dashboard: food " + dash.foodDays() + "d · free beds " + dash.freeBeds() + " · unemployed " + dash.unemployed()
                 + " · treasury " + (long) dash.treasury() + " (floor " + (long) dash.reserveFloor() + ")");
         if (!e.lastPauseReason.isBlank()) out.add("Paused: " + e.lastPauseReason);
@@ -5179,6 +5381,29 @@ public final class NpcManager implements Listener {
                     }
                 }
                 return "That project is no longer active — it cannot be undone.";
+            }
+            if (kind.equals("PLOT")) {
+                // §25.7 amendment: undoing an AUTO_PLOT restores the plot designation it replaced ("" = none).
+                Map<String, String> store = town.storeFor(factionKey(f.id()));
+                if (ref == null || ref.isBlank() || "-".equals(ref)) store.remove("plot");
+                else store.put("plot", ref);
+                e.activityLog.set(i, parts[0] + "|UNDONE|0|Restored previous build-plot designation (auto-plot undone)|-|-");
+                save();
+                return null;
+            }
+            if (kind.equals("CHEST")) {
+                // §25.7 amendment extension: undoing an AUTO_CHEST restores BOTH store designations it
+                // found (ref = "prevFood,prevMaterial", "-" = undesignated). Slots the auto action did
+                // not fill keep their previous value, which is exactly what the ref recorded.
+                Map<String, String> store = town.storeFor(factionKey(f.id()));
+                String[] prev = (ref == null ? "" : ref).split(",", 2);
+                String prevFood = prev.length > 0 ? prev[0] : "-";
+                String prevMaterial = prev.length > 1 ? prev[1] : "-";
+                if (prevFood.isBlank() || "-".equals(prevFood)) store.remove("food"); else store.put("food", prevFood);
+                if (prevMaterial.isBlank() || "-".equals(prevMaterial)) store.remove("material"); else store.put("material", prevMaterial);
+                e.activityLog.set(i, parts[0] + "|UNDONE|0|Restored previous food/material store designations (auto-chest undone)|-|-");
+                save();
+                return null;
             }
         }
         return "Nothing reversible to undo.";

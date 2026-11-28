@@ -22,6 +22,9 @@ public final class FactionDirectorMath {
         APPROVE_REQUEST,      // citizen/transit requests under a value cap
         HIRE_CITIZENS,        // toward a leader-set population target
         QUEUE_BUILDING,       // from the leader-approved plan list
+        AUTO_PLOT,            // §25.7 amendment (2026-11-28): VICEROY + leader opt-in ONLY — pick a plot inside ALREADY-OWNED claims
+        AUTO_PLAN,            // §25.7 amendment (2026-11-28): VICEROY + leader opt-in ONLY — auto-approve STOCK templates only
+        AUTO_CHEST,           // §25.7 amendment extension (2026-11-28): VICEROY + leader opt-in ONLY — designate EXISTING store chests, never place one
         FOUND_COMPANY,        // state companies (government-gated, §25 C)
         DECLARE_WAR,          // NEVER for a director, at any mandate
         NATIONALIZE,          // NEVER
@@ -73,6 +76,31 @@ public final class FactionDirectorMath {
     public static Mandate mandateCap(String governmentId) {
         if (governmentId != null && governmentId.equalsIgnoreCase("anarchist")) return Mandate.STEWARD;
         return Mandate.VICEROY;
+    }
+
+    /**
+     * AUTO-PLOT gate (§25.7 amendment): VICEROY mandate AND the
+     * leader's autoplot opt-in AND the budget caps. Any one missing =
+     * no auto action. Lower mandates ignore the toggle entirely.
+     */
+    public static boolean autoPlotAllowed(Mandate m, boolean optIn, double actionCost,
+                                          double spentToday, double actionCap, double dailyCap) {
+        return m == Mandate.VICEROY && optIn && mandateAllows(m, Action.AUTO_PLOT)
+                && withinBudget(actionCost, spentToday, actionCap, dailyCap);
+    }
+
+    /** AUTO-PLAN gate (§25.7 amendment): same shape as auto-plot — VICEROY + opt-in + budget. */
+    public static boolean autoPlanAllowed(Mandate m, boolean optIn, double actionCost,
+                                          double spentToday, double actionCap, double dailyCap) {
+        return m == Mandate.VICEROY && optIn && mandateAllows(m, Action.AUTO_PLAN)
+                && withinBudget(actionCost, spentToday, actionCap, dailyCap);
+    }
+
+    /** AUTO-CHEST gate (§25.7 amendment extension): same shape as auto-plot — VICEROY + opt-in + budget. */
+    public static boolean autoChestAllowed(Mandate m, boolean optIn, double actionCost,
+                                           double spentToday, double actionCap, double dailyCap) {
+        return m == Mandate.VICEROY && optIn && mandateAllows(m, Action.AUTO_CHEST)
+                && withinBudget(actionCost, spentToday, actionCap, dailyCap);
     }
 
     /** Budget enforcement: a single action and a whole day both respect their caps. */

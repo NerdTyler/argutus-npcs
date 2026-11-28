@@ -591,6 +591,21 @@ public final class NpcHub implements Listener {
                 if (!leader) { p.sendMessage("§cOnly the leader can undo Director actions."); return; }
                 String err = manager.undoDirectorAction(p);
                 p.sendMessage(err == null ? "§aUndone." : "§c" + err);
+            } else if (name.contains("Auto-plot:")) {
+                if (!leader) { p.sendMessage("§cOnly the faction leader sets the auto-plot opt-in."); return; }
+                de.autoPlot = !de.autoPlot;
+                manager.save();
+                p.sendMessage("§aDirector auto-plot: " + (de.autoPlot ? "ON" : "OFF") + " (VICEROY only; off stops future auto-plots, in-progress builds finish)");
+            } else if (name.contains("Auto-plan:")) {
+                if (!leader) { p.sendMessage("§cOnly the faction leader sets the auto-plan opt-in."); return; }
+                de.autoPlan = !de.autoPlan;
+                manager.save();
+                p.sendMessage("§aDirector auto-plan: " + (de.autoPlan ? "ON" : "OFF") + " (VICEROY only; off stops future auto-approvals, in-progress builds finish)");
+            } else if (name.contains("Auto-chest:")) {
+                if (!leader) { p.sendMessage("§cOnly the faction leader sets the auto-chest opt-in."); return; }
+                de.autoChest = !de.autoChest;
+                manager.save();
+                p.sendMessage("§aDirector auto-chest: " + (de.autoChest ? "ON" : "OFF") + " (VICEROY only; off stops future auto-designations, designations already made stay)");
             } else if (name.contains("Approve state company")) {
                 if (!leader) { p.sendMessage("§cOnly the leader approves state companies."); return; }
                 String done = manager.foundStateCompany(f, de.stateCompanyMax, de.stateCompanyBudgetCap, de.industryWhitelist, null);
@@ -936,6 +951,9 @@ public final class NpcHub implements Listener {
             i.setItem(47, item(Material.MAP, "§eApprove claim (" + e.claimQueue.size() + " queued)", "§7Leader only — the ONLY way a queued claim is bought"));
             i.setItem(48, item(Material.BARRIER, "§eUndo last Director action", "§7Leader only — cancels an open contract (escrow refunded), a queued claim, or an active queued project"));
             i.setItem(50, item(Material.EMERALD, "§eApprove state company", "§7Leader one-click approval of the advisor proposal (SS25.8)"));
+            i.setItem(51, item(Material.GRASS_BLOCK, "§eAuto-plot: " + (e.autoPlot ? "ON" : "OFF"), "§7Leader opt-in (§25.7 amendment) — VICEROY only: the Director picks a plot inside ALREADY-OWNED claims passing the planner checks. NEVER claims land, NEVER touches player blocks. Click to toggle"));
+            i.setItem(52, item(Material.WRITABLE_BOOK, "§eAuto-plan: " + (e.autoPlan ? "ON" : "OFF"), "§7Leader opt-in (§25.7 amendment) — VICEROY only: auto-approves STOCK government templates in queue order. Custom blueprints still need leader approval. Click to toggle"));
+            i.setItem(53, item(Material.CHEST, "§eAuto-chest: " + (e.autoChest ? "ON" : "OFF"), "§7Leader opt-in (§25.7 amendment extension) — VICEROY only: designates an EXISTING chest inside ALREADY-OWNED claims as a missing food/material store. NEVER places a chest, NEVER overrides a designation. Click to toggle"));
         }
         i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);

@@ -401,6 +401,8 @@ director:
   food-unit-price: 2               # reference price per food unit on Director buy contracts
   material-contract-cap: 200       # per-contract cap for Director material buy contracts
   online-pause-threshold: 100      # leader online+active: steward/viceroy pauses single actions above this cost
+  autoplot-search-radius-blocks: 66  # §25.7 amendment: VICEROY + leader opt-in auto-plot survey radius around HQ (owned claims only; never claims land)
+  autochest-search-radius-blocks: 66  # §25.7 amendment extension: VICEROY + leader opt-in auto-chest survey radius around HQ (existing chests in owned claims only; never places a chest, never overrides a designation)
   default-daily-budget-cap: 500    # leader-settable in the Director panel; the Director NEVER overspends it
   default-action-cap: 250
   state-company-budget-cap: 1000   # per-founding budget cap for state companies (SS25.8)
