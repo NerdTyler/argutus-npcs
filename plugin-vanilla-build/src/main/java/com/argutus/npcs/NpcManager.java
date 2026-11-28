@@ -68,6 +68,7 @@ public final class NpcManager implements Listener {
     final com.argutus.npcs.store.ProjectStore projectStore;
     private final com.argutus.npcs.hook.ArtifactsHook artifacts;
     private final com.argutus.npcs.hook.TraditionHook tradition;
+    private final com.argutus.npcs.hook.CoreHook core;
     private final java.util.Set<String> traditionFed = new java.util.HashSet<>(); // "faction|deed" already fed this enable
     private MercenaryManager mercenary;
     private CitizenInvestor citizenInvestor;
@@ -99,13 +100,20 @@ public final class NpcManager implements Listener {
         this.projectStore = new com.argutus.npcs.store.ProjectStore(plugin.getDataFolder());
         this.artifacts = new com.argutus.npcs.hook.ArtifactsHook(plugin.getLogger());
         this.tradition = new com.argutus.npcs.hook.TraditionHook(plugin.getLogger());
+        // §35 (1.4.3): the placed-block registry hook — site prep's
+        // protection layer (a). In the retry driver like every hook.
+        this.core = new com.argutus.npcs.hook.CoreHook(plugin.getLogger());
         // §34 (1.4.2): constructed eagerly (was lazy at the first daily
         // pass) so its MarketHook exists for the hook retry driver.
         this.citizenInvestor = new CitizenInvestor(this);
         this.store = new NpcStore(plugin.getDataFolder());
         this.town = new TownStore(plugin.getDataFolder());
         this.phase9 = new NpcFactionStore(plugin.getDataFolder());
-        this.build = new BuildEngine(plugin, town, factions, companies);
+        this.build = new BuildEngine(plugin, town, factions, companies, core,
+                fid -> {
+                    var e = phase9.directorIfPresent(fid.toString());
+                    return e == null || e.terraform; // §35: no Director entry (NPC factions) = terraform ON, per the ruling's default
+                });
     }
 
     // ------------------------------------------------------------ v1.1 life stages
@@ -130,6 +138,7 @@ public final class NpcManager implements Listener {
     public com.argutus.npcs.store.ProjectStore projects() { return projectStore; }
     public com.argutus.npcs.hook.ArtifactsHook artifacts() { return artifacts; }
     public com.argutus.npcs.hook.MilitaryHook military() { return military; }
+    public com.argutus.npcs.hook.CoreHook core() { return core; }
     public MercenaryManager mercenary() { return mercenary; }
     public Economy economy() { return economy; }
     public Random rng() { return random; }
@@ -185,7 +194,7 @@ public final class NpcManager implements Listener {
     /** §34 (1.4.2): every hook in the package, in driver order. */
     public java.util.List<com.argutus.npcs.hook.RetryableHook> retryableHooks() {
         return java.util.List.of(factions, companies, faith, crown, justice, artifacts,
-                military, tradition, citizenInvestor.market());
+                military, tradition, core, citizenInvestor.market());
     }
 
     /**
@@ -5326,6 +5335,8 @@ public final class NpcManager implements Listener {
         out.add("Auto-plot: " + (e.autoPlot ? "ON" : "OFF") + " · Auto-plan: " + (e.autoPlan ? "ON" : "OFF")
                 + " · Auto-chest: " + (e.autoChest ? "ON" : "OFF")
                 + " — leader opt-ins, VICEROY only (§25.7 amendment); /npc director autoplot|autoplan|autochest on|off");
+        out.add("Terraform: " + (e.terraform ? "ON" : "OFF")
+                + " — site prep fells trees + levels slightly in own claims, player builds untouchable (§35); /npc director terraform on|off");
         out.add("Dashboard: food " + dash.foodDays() + "d · free beds " + dash.freeBeds() + " · unemployed " + dash.unemployed()
                 + " · treasury " + (long) dash.treasury() + " (floor " + (long) dash.reserveFloor() + ")");
         if (!e.lastPauseReason.isBlank()) out.add("Paused: " + e.lastPauseReason);

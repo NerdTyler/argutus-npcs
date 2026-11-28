@@ -606,6 +606,11 @@ public final class NpcHub implements Listener {
                 de.autoChest = !de.autoChest;
                 manager.save();
                 p.sendMessage("§aDirector auto-chest: " + (de.autoChest ? "ON" : "OFF") + " (VICEROY only; off stops future auto-designations, designations already made stay)");
+            } else if (name.contains("Terraform:")) {
+                if (!leader) { p.sendMessage("§cOnly the faction leader sets the terraform switch."); return; }
+                de.terraform = !de.terraform;
+                manager.save();
+                p.sendMessage("§aDirector terraform: " + (de.terraform ? "ON" : "OFF") + " (§35 site prep at project starts; off stops future site prep, projects already started finish as planned)");
             } else if (name.contains("Approve state company")) {
                 if (!leader) { p.sendMessage("§cOnly the leader approves state companies."); return; }
                 String done = manager.foundStateCompany(f, de.stateCompanyMax, de.stateCompanyBudgetCap, de.industryWhitelist, null);
@@ -954,6 +959,7 @@ public final class NpcHub implements Listener {
             i.setItem(51, item(Material.GRASS_BLOCK, "§eAuto-plot: " + (e.autoPlot ? "ON" : "OFF"), "§7Leader opt-in (§25.7 amendment) — VICEROY only: the Director picks a plot inside ALREADY-OWNED claims passing the planner checks. NEVER claims land, NEVER touches player blocks. Click to toggle"));
             i.setItem(52, item(Material.WRITABLE_BOOK, "§eAuto-plan: " + (e.autoPlan ? "ON" : "OFF"), "§7Leader opt-in (§25.7 amendment) — VICEROY only: auto-approves STOCK government templates in queue order. Custom blueprints still need leader approval. Click to toggle"));
             i.setItem(53, item(Material.CHEST, "§eAuto-chest: " + (e.autoChest ? "ON" : "OFF"), "§7Leader opt-in (§25.7 amendment extension) — VICEROY only: designates an EXISTING chest inside ALREADY-OWNED claims as a missing food/material store. NEVER places a chest, NEVER overrides a designation. Click to toggle"));
+            i.setItem(44, item(Material.IRON_SHOVEL, "§eTerraform: " + (e.terraform ? "ON" : "OFF"), "§7Leader switch (§35) — default ON: at project starts, builders fell trees and level terrain SLIGHTLY (config cap) inside ALREADY-OWNED claims only. Player builds are protected three ways (placed-block registry + seed-diff + tree rule) and are NEVER touched. Click to toggle"));
         }
         i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);

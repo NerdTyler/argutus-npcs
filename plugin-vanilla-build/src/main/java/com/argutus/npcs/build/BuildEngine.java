@@ -1,6 +1,7 @@
 package com.argutus.npcs.build;
 
 import com.argutus.npcs.hook.CompaniesHook;
+import com.argutus.npcs.hook.CoreHook;
 import com.argutus.npcs.hook.FactionsHook;
 import com.argutus.npcs.hook.NpcEvents;
 import com.argutus.npcs.logic.BuildMaterials;
@@ -30,9 +31,14 @@ import java.util.*;
  * pure TownPlanner queue; this engine executes them block by block from
  * REAL materials in the faction material chest. Placement is
  * conservative: only into air or vegetation, never replacing any
- * existing block — so player builds are untouchable even without
- * access to ArgutusCore's placed-block tracker (which exposes no
- * public API; named gap, SPEC §19.4).
+ * existing block — so player builds are untouchable.
+ *
+ * §35 (1.4.3) closes the old §19.4 named gap: ArgutusCore's
+ * placed-block tracker IS reachable now (hook/CoreHook), and project
+ * starts run SitePrep — trees in the plot may be felled and terrain
+ * levelled SLIGHTLY toward the plot grade, inside the faction's own
+ * claims only, under TerraformMath's three-layer protection
+ * (registry + seed-diff + tree rule). Placement itself is unchanged.
  */
 public final class BuildEngine {
     private static final Set<Material> REPLACEABLE = Set.of(Material.AIR, Material.CAVE_AIR, Material.SHORT_GRASS,
@@ -43,13 +49,16 @@ public final class BuildEngine {
     private final TownStore town;
     private final FactionsHook factions;
     private final CompaniesHook companies;
+    private final SitePrep sitePrep;
     private final Map<String, Long> nextPlaceAt = new HashMap<>();
 
-    public BuildEngine(JavaPlugin plugin, TownStore town, FactionsHook factions, CompaniesHook companies) {
+    public BuildEngine(JavaPlugin plugin, TownStore town, FactionsHook factions, CompaniesHook companies,
+                       CoreHook core, java.util.function.Function<UUID, Boolean> terraformToggle) {
         this.plugin = plugin;
         this.town = town;
         this.factions = factions;
         this.companies = companies;
+        this.sitePrep = new SitePrep(plugin, town, factions, core, terraformToggle);
     }
 
     public static Location parseLoc(String ref) {
@@ -170,6 +179,15 @@ public final class BuildEngine {
 
     public Map<String, Object> startProject(FactionsHook.FactionInfo f, String template, Location origin, String cancelMode) {
         List<String> layout = Templates.layout(template, f.governmentId());
+        // §35 site prep: fell trees in the footprint + level slightly
+        // toward the natural grade; when prep runs, the project origin
+        // is re-anchored to that grade (the passed origin's Y can be a
+        // tree-trunk heightmap). When prep is inactive, nothing changes.
+        Location effectiveOrigin = origin;
+        int grade = sitePrep.prepareBuilding(f, template, origin);
+        if (grade != Integer.MIN_VALUE && origin != null && origin.getWorld() != null) {
+            effectiveOrigin = new Location(origin.getWorld(), origin.getBlockX(), grade, origin.getBlockZ());
+        }
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("id", UUID.randomUUID().toString());
         p.put("kind", "BUILDING");
@@ -177,7 +195,7 @@ public final class BuildEngine {
         p.put("faction-name", f.name());
         p.put("template", template);
         p.put("gov", f.governmentId());
-        p.put("origin", locRef(origin));
+        p.put("origin", locRef(effectiveOrigin));
         p.put("blocks", String.join(" ", layout));
         p.put("placed", 0);
         p.put("state", "ACTIVE");
@@ -187,7 +205,7 @@ public final class BuildEngine {
         town.projects.add(p);
         NpcEvents.projectStarted(plugin, f.name(), f.name() + " began building " + template.replace('_', ' ')
                 + " (" + layout.size() + " blocks, " + f.governmentId() + " style)");
-        plugin.getLogger().info("Build project started: " + template + " for " + f.name() + " at " + locRef(origin));
+        plugin.getLogger().info("Build project started: " + template + " for " + f.name() + " at " + locRef(effectiveOrigin));
         return p;
     }
 
@@ -195,21 +213,32 @@ public final class BuildEngine {
     public Map<String, Object> startRoad(FactionsHook.FactionInfo f, Location a, Location b) {
         if (a == null || b == null || !a.getWorld().equals(b.getWorld())) return null;
         BuildMaterials.Style style = BuildMaterials.styleFor(f.governmentId());
-        List<String> blocks = new ArrayList<>();
         World w = a.getWorld();
-        int x = a.getBlockX(), z = a.getBlockZ();
         int width = Math.max(1, style.roadWidth());
+        // Pass 1: the corridor columns in emission order (deduplicated,
+        // same walk + safety cap as the original single-pass planner).
+        List<int[]> columns = new ArrayList<>();
         Set<String> seen = new HashSet<>();
+        int x = a.getBlockX(), z = a.getBlockZ();
         while (x != b.getBlockX() || z != b.getBlockZ()) {
             for (int o = 0; o < width; o++) {
                 int px = x, pz = z + o;
-                int y = w.getHighestBlockYAt(px, pz);
-                String key = px + "," + pz;
-                if (seen.add(key)) blocks.add(px + "," + y + "," + pz + "," + style.roadMaterial());
+                if (seen.add(px + "," + pz)) columns.add(new int[]{px, pz});
             }
             if (x != b.getBlockX()) x += Integer.signum(b.getBlockX() - x);
             else z += Integer.signum(b.getBlockZ() - z);
-            if (blocks.size() > 4000) break; // safety cap
+            if (columns.size() > 4000) break; // safety cap
+        }
+        // §35 site prep: fell trees in the corridor + level slightly
+        // along a clamped grade line. Null = prep inactive, and the
+        // entries below are then exactly the pre-§35 surface-following
+        // ones.
+        int[] grades = sitePrep.prepareRoad(f, w, columns);
+        List<String> blocks = new ArrayList<>();
+        for (int i = 0; i < columns.size(); i++) {
+            int px = columns.get(i)[0], pz = columns.get(i)[1];
+            int y = grades != null ? grades[i] : w.getHighestBlockYAt(px, pz);
+            blocks.add(px + "," + y + "," + pz + "," + style.roadMaterial());
         }
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("id", UUID.randomUUID().toString());

@@ -70,6 +70,7 @@ public final class ArgutusNpcs extends JavaPlugin {
         getServer().getScheduler().runTaskLater(this, () -> manager.mercenary().seedBandsIfNeeded(), 240L);
         getLogger().info("ArgutusNpcs enabled - citizens=" + citizens + ", workers=" + workers
                 + ", factionsHook=" + fOk + ", companiesHook=" + cOk + ", faithHook=" + faithOk
+                + ", coreHook=" + manager.core().available()
                 + ", npcCompanies=" + (cOk && fOk) + ", townBuilding=" + fOk
                 + ". NPC_EVENT theater lines active for the MC Bridge.");
         if (!fOk) {

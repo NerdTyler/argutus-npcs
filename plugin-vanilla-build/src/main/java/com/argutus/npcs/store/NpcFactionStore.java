@@ -241,6 +241,7 @@ public final class NpcFactionStore {
         public boolean autoPlot = false;   // §25.7 amendment (2026-11-28): leader opt-in, VICEROY only, default OFF
         public boolean autoPlan = false;   // §25.7 amendment (2026-11-28): leader opt-in, VICEROY only, default OFF
         public boolean autoChest = false;  // §25.7 amendment extension (2026-11-28): leader opt-in, VICEROY only, default OFF
+        public boolean terraform = true;   // §35 (2026-11-28): site prep — Tyler's ruling is "allow", so default ON (unlike the opt-ins above); leader may switch it off
         public List<String> briefing = new ArrayList<>();       // latest daily briefing lines
         public List<String> activityLog = new ArrayList<>();    // "day|action|cost|detail|undoKind|undoRef" capped
         public List<String> claimQueue = new ArrayList<>();     // "world,x,z,day" — leader one-click approval ONLY
@@ -255,6 +256,7 @@ public final class NpcFactionStore {
             m.put("state-max", stateCompanyMax); m.put("state-budget-cap", stateCompanyBudgetCap);
             m.put("industries", new ArrayList<>(industryWhitelist)); m.put("plan", new ArrayList<>(approvedPlan));
             m.put("auto-plot", autoPlot); m.put("auto-plan", autoPlan); m.put("auto-chest", autoChest);
+            m.put("terraform", terraform);
             m.put("briefing", new ArrayList<>(briefing)); m.put("log", new ArrayList<>(activityLog));
             m.put("claims", new ArrayList<>(claimQueue)); m.put("spent-today", spentToday); m.put("spent-day", spentDay);
             m.put("pause", lastPauseReason);
@@ -276,6 +278,7 @@ public final class NpcFactionStore {
             e.autoPlot = Boolean.TRUE.equals(m.get("auto-plot"));
             e.autoPlan = Boolean.TRUE.equals(m.get("auto-plan"));
             e.autoChest = Boolean.TRUE.equals(m.get("auto-chest"));
+            e.terraform = !Boolean.FALSE.equals(m.get("terraform")); // §35: absent (pre-1.4.3 saves) = ON, the ruling's default
             if (m.get("briefing") instanceof List<?> l) for (Object o : l) e.briefing.add(String.valueOf(o));
             if (m.get("log") instanceof List<?> l) for (Object o : l) e.activityLog.add(String.valueOf(o));
             if (m.get("claims") instanceof List<?> l) for (Object o : l) e.claimQueue.add(String.valueOf(o));

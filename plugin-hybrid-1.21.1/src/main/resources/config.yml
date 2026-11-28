@@ -407,6 +407,73 @@ director:
   online-pause-threshold: 100      # leader online+active: steward/viceroy pauses single actions above this cost
   autoplot-search-radius-blocks: 66  # §25.7 amendment: VICEROY + leader opt-in auto-plot survey radius around HQ (owned claims only; never claims land)
   autochest-search-radius-blocks: 66  # §25.7 amendment extension: VICEROY + leader opt-in auto-chest survey radius around HQ (existing chests in owned claims only; never places a chest, never overrides a designation)
+  terraform:                       # §35 (1.4.3): NPC site prep — fell trees + flatten terrain SLIGHTLY at project starts, own claims only, player builds untouchable
+    enabled: true                  # global master switch (the per-faction leader switch is /npc director terraform, default ON)
+    max-height-delta: 3            # "slightly": max vertical adjustment per column (± blocks); a column needing more is left exactly as-is
+    registry-check: true           # protection layer (a): ArgutusCore placed-block registry — a recorded player-placed block is NEVER touched
+    seed-check: true               # protection layer (b): seed-diff regeneration oracle — a block that differs from natural generation is protected; may be off for performance (registry then carries protection alone)
+    seed-cache-chunks: 64          # regenerated chunk snapshots cached per world (LRU)
+    clear-leaves: true             # felled trees lose their leaves too (no drops); false leaves them to decay
+    fill-material: DIRT            # fill material — DIRT or STONE only
+    max-blocks-per-prep: 2048      # hard safety bound on blocks changed in one plot prep; the rest is left as-is
+    road-max-columns: 512          # road corridors: at most this many columns surveyed/prepped per road (the grade line still covers the whole road)
+    whitelist:                     # the ONLY materials site prep may remove (natural terrain; crafted blocks, containers, ores, bedrock and liquids are never touched regardless)
+      - DIRT
+      - GRASS_BLOCK
+      - COARSE_DIRT
+      - PODZOL
+      - ROOTED_DIRT
+      - MUD
+      - SAND
+      - RED_SAND
+      - GRAVEL
+      - CLAY
+      - STONE
+      - ANDESITE
+      - DIORITE
+      - GRANITE
+      - DEEPSLATE
+      - COBBLE_DEEPSLATE
+      - SNOW
+      - SNOW_BLOCK
+      - ICE
+      - TERRACOTTA
+      - WHITE_TERRACOTTA
+      - ORANGE_TERRACOTTA
+      - MAGENTA_TERRACOTTA
+      - LIGHT_BLUE_TERRACOTTA
+      - YELLOW_TERRACOTTA
+      - LIME_TERRACOTTA
+      - PINK_TERRACOTTA
+      - GRAY_TERRACOTTA
+      - LIGHT_GRAY_TERRACOTTA
+      - CYAN_TERRACOTTA
+      - PURPLE_TERRACOTTA
+      - BLUE_TERRACOTTA
+      - BROWN_TERRACOTTA
+      - GREEN_TERRACOTTA
+      - RED_TERRACOTTA
+      - BLACK_TERRACOTTA
+      - OAK_LOG
+      - SPRUCE_LOG
+      - BIRCH_LOG
+      - JUNGLE_LOG
+      - ACACIA_LOG
+      - DARK_OAK_LOG
+      - MANGROVE_LOG
+      - CHERRY_LOG
+      - PALE_OAK_LOG
+      - OAK_LEAVES
+      - SPRUCE_LEAVES
+      - BIRCH_LEAVES
+      - JUNGLE_LEAVES
+      - ACACIA_LEAVES
+      - DARK_OAK_LEAVES
+      - MANGROVE_LEAVES
+      - CHERRY_LEAVES
+      - PALE_OAK_LEAVES
+      - AZALEA_LEAVES
+      - FLOWERING_AZALEA_LEAVES
   default-daily-budget-cap: 500    # leader-settable in the Director panel; the Director NEVER overspends it
   default-action-cap: 250
   state-company-budget-cap: 1000   # per-founding budget cap for state companies (SS25.8)

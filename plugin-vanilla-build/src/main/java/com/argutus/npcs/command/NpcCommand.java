@@ -446,6 +446,13 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                 manager.save();
                 sender.sendMessage("Director auto-chest " + (entry.autoChest ? "ON" : "OFF") + " (takes effect at VICEROY; turning it off stops future auto-designations, designations already made stay until changed or undone).");
             }
+            case "terraform" -> {
+                if (!leader) { sender.sendMessage("Only the faction leader sets the terraform switch."); return; }
+                if (args.length < 3) { sender.sendMessage("Usage: /npc director terraform on|off — site prep at project starts: builders fell trees and level terrain SLIGHTLY (config cap) inside ALREADY-OWNED claims only; player builds are protected by the Core placed-block registry + seed-diff + tree rule (§35). Default ON. Now: " + (entry.terraform ? "ON" : "OFF")); return; }
+                entry.terraform = args[2].equalsIgnoreCase("on");
+                manager.save();
+                sender.sendMessage("Director terraform " + (entry.terraform ? "ON" : "OFF") + " (applies at the next project start; turning it off stops future site prep, projects already started finish as planned).");
+            }
             case "plan" -> {
                 if (!leader) { sender.sendMessage("Only the faction leader approves the building plan."); return; }
                 if (args.length >= 4 && args[2].equalsIgnoreCase("add")) {
@@ -458,7 +465,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                     sender.sendMessage("Approved plan cleared.");
                 } else sender.sendMessage("Approved plan: " + entry.approvedPlan + " — /npc director plan add <TEMPLATE> | clear");
             }
-            default -> sender.sendMessage("Usage: /npc director [mandate|posture|target|budget|briefing|log|approveclaim|undo|statecompany|plan|autoplot|autoplan|autochest|status]");
+            default -> sender.sendMessage("Usage: /npc director [mandate|posture|target|budget|briefing|log|approveclaim|undo|statecompany|plan|autoplot|autoplan|autochest|terraform|status]");
         }
     }
 
@@ -585,7 +592,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
         s.sendMessage("/npc foster <child> <faction> · /npc foster approve <child> — fosterage; /npc heraldry [shield] — your line's arms");
         s.sendMessage("/npc road a|b — mark a road between two points (faction)");
         s.sendMessage("/npc info — counts; /npc daily — admin: run the 04:00 processing now");
-        s.sendMessage("/npc director — the Faction Director panel as text: mandate|posture|target|budget|briefing|log|approveclaim|undo|statecompany|plan|autoplot|autoplan|autochest|status");
+        s.sendMessage("/npc director — the Faction Director panel as text: mandate|posture|target|budget|briefing|log|approveclaim|undo|statecompany|plan|autoplot|autoplan|autochest|terraform|status");
         s.sendMessage("/npc factions — NPC-faction overview (seeded factions, stage, population); /npc factions seed — admin seeding check");
         s.sendMessage("/npc standing — YOUR full contribution math in your NPC faction (points, tenure, next rank — nothing hidden)");
         s.sendMessage("/npc vote [cast <ballot-id> <option>] — open ballots in your NPC faction (§25.10; one ballot, changeable, abstention is the default)");
@@ -609,8 +616,8 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
         if (args.length == 4 && args[0].equalsIgnoreCase("politics") && args[1].equalsIgnoreCase("record")) return List.of("contracts", "materials", "caravans", "defense");
         if (args.length == 2 && args[0].equalsIgnoreCase("ideology")) return List.of("view", "campaign", "stop", "defense");
         if (args.length == 3 && args[0].equalsIgnoreCase("ideology") && args[1].equalsIgnoreCase("defense")) return List.of("counter", "borders", "censorship", "purge");
-        if (args.length == 2 && args[0].equalsIgnoreCase("director")) return List.of("mandate", "posture", "target", "budget", "briefing", "log", "approveclaim", "undo", "statecompany", "plan", "autoplot", "autoplan", "autochest", "status");
-        if (args.length == 3 && args[0].equalsIgnoreCase("director") && (args[1].equalsIgnoreCase("autoplot") || args[1].equalsIgnoreCase("autoplan") || args[1].equalsIgnoreCase("autochest"))) return List.of("on", "off");
+        if (args.length == 2 && args[0].equalsIgnoreCase("director")) return List.of("mandate", "posture", "target", "budget", "briefing", "log", "approveclaim", "undo", "statecompany", "plan", "autoplot", "autoplan", "autochest", "terraform", "status");
+        if (args.length == 3 && args[0].equalsIgnoreCase("director") && (args[1].equalsIgnoreCase("autoplot") || args[1].equalsIgnoreCase("autoplan") || args[1].equalsIgnoreCase("autochest") || args[1].equalsIgnoreCase("terraform"))) return List.of("on", "off");
         if (args.length == 3 && args[0].equalsIgnoreCase("director") && args[1].equalsIgnoreCase("mandate")) return List.of("off", "advisor", "steward", "viceroy");
         if (args.length == 3 && args[0].equalsIgnoreCase("director") && args[1].equalsIgnoreCase("posture")) return List.of("maintain", "grow", "consolidate");
         if (args.length == 3 && args[0].equalsIgnoreCase("director") && args[1].equalsIgnoreCase("plan")) return List.of("add", "clear");
