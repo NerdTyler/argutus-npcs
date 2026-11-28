@@ -352,6 +352,42 @@ public final class BuildEngine {
         if (placed >= blocks.length) { completeProject(p); return false; }
         Location origin = parseLoc(String.valueOf(p.get("origin")));
         if (origin == null) { p.put("state", "CANCELLED"); return false; }
+        return placeOne(p, blocks, origin, intervalMs, now);
+    }
+
+    /**
+     * §37 (1.5.2): the remote build step — the daily away-work pass
+     * advancing an ACTIVE project whose builders nobody watched.
+     * Same placement core as the live step (real stock drawn from
+     * the project's own store via storeForProject, stock-out
+     * pauses, obstructed entries skipped permanently, SitePrep
+     * untouched — prep runs at project start, never per step), but
+     * WITHOUT the presence and rate gates: the budget is the gate.
+     * Places at most maxBlocks blocks and returns how many were
+     * placed. An unparseable origin (world gone) skips silently —
+     * the project simply waits for the next cycle.
+     */
+    public int remoteStepProject(Map<String, Object> p, int maxBlocks) {
+        if (maxBlocks <= 0 || !"ACTIVE".equals(p.get("state"))) return 0;
+        String[] blocks = String.valueOf(p.get("blocks")).split(" ");
+        int placed = ((Number) p.get("placed")).intValue();
+        if (placed >= blocks.length) { completeProject(p); return 0; }
+        Location origin = parseLoc(String.valueOf(p.get("origin")));
+        if (origin == null) return 0;
+        int perHour = plugin.getConfig().getInt("building.blocks-per-hour", 120);
+        long intervalMs = Math.max(500L, (long) (3_600_000.0 / Math.max(1, perHour)));
+        int done = 0;
+        while (done < maxBlocks && "ACTIVE".equals(p.get("state"))) {
+            if (!placeOne(p, blocks, origin, intervalMs, System.currentTimeMillis())) break;
+            done++;
+        }
+        return done;
+    }
+
+    /** Place/consume the next unit of work on a project (shared by the live step and the §37 remote step). */
+    private boolean placeOne(Map<String, Object> p, String[] blocks, Location origin, long intervalMs, long now) {
+        String id = String.valueOf(p.get("id"));
+        int placed = ((Number) p.get("placed")).intValue();
         boolean road = "ROAD".equals(p.get("kind")) || "BRIDGE".equals(p.get("kind"));
         boolean tunnel = "TUNNEL".equals(p.get("kind")) || "SUBWAY".equals(p.get("kind"));
         boolean shipbuild = "SHIPBUILD".equals(p.get("kind"));

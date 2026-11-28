@@ -615,6 +615,11 @@ public final class NpcHub implements Listener {
                 de.terraform = !de.terraform;
                 manager.save();
                 p.sendMessage("§aDirector terraform: " + (de.terraform ? "ON" : "OFF") + " (§35 site prep at project starts; off stops future site prep, projects already started finish as planned)");
+            } else if (name.contains("Away-work:")) {
+                if (!leader) { p.sendMessage("§cOnly the faction leader sets the away-work switch."); return; }
+                de.awayWork = !de.awayWork;
+                manager.save();
+                p.sendMessage("§aDirector away-work: " + (de.awayWork ? "ON" : "OFF") + " (§37 self-running NPCs; off stops future daily simulation, live work is unaffected)");
             } else if (name.contains("Approve state company")) {
                 if (!leader) { p.sendMessage("§cOnly the leader approves state companies."); return; }
                 String done = manager.foundStateCompany(f, de.stateCompanyMax, de.stateCompanyBudgetCap, de.industryWhitelist, null);
@@ -964,6 +969,7 @@ public final class NpcHub implements Listener {
             i.setItem(52, item(Material.WRITABLE_BOOK, "§eAuto-plan: " + (e.autoPlan ? "ON" : "OFF"), "§7Leader opt-in (§25.7 amendment) — VICEROY only: auto-approves STOCK government templates in queue order. Custom blueprints still need leader approval. Click to toggle"));
             i.setItem(53, item(Material.CHEST, "§eAuto-chest: " + (e.autoChest ? "ON" : "OFF"), "§7Leader opt-in (§25.7 amendment extension) — VICEROY only: designates an EXISTING chest inside ALREADY-OWNED claims as a missing food/material store. NEVER places a chest, NEVER overrides a designation. Click to toggle"));
             i.setItem(44, item(Material.IRON_SHOVEL, "§eTerraform: " + (e.terraform ? "ON" : "OFF"), "§7Leader switch (§35) — default ON: at project starts, builders fell trees and level terrain SLIGHTLY (config cap) inside ALREADY-OWNED claims only. Player builds are protected three ways (placed-block registry + seed-diff + tree rule) and are NEVER touched. Click to toggle"));
+            i.setItem(43, item(Material.CLOCK, "§eAway-work: " + (e.awayWork ? "ON" : "OFF"), "§7Leader switch (§37) — default ON: at the daily cycle, NPCs nobody watched work today are SIMULATED — production roles yield into their output chest, builders advance faction projects under a daily block budget. Live work always wins: nobody works twice. Click to toggle"));
         }
         i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);

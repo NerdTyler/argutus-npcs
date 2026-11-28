@@ -5543,3 +5543,175 @@ town:
 - **Staging:** jars in `staged-spawnsafety/` + ThinkPad server
   roots as `.new` files beside the staged 1.5.0 jars; stage-only,
   nothing deployed, no server restarted.
+
+## 37. Self-running NPCs — simulated labor while no player is around (NPCs 1.5.2 / 1.5.2-hybrid1, 2026-11-28, STAGED not deployed)
+
+Implements Tyler's order 2026-11-28 18:39 EST ("make him do it
+even when i am away, self running"), given after hiring a farmer
+and a builder on vanilla and finding both idle whenever he
+stepped away.
+
+### 37.1 The constraint, and why simulation is the honest implementation
+
+Minecraft entities do not tick in unloaded chunks. An NPC nobody
+is near cannot harvest, chop, or place blocks in real time — the
+only way to fake that is force-loading chunks around every NPC,
+a standing performance tax on the whole server that this design
+refuses to sneak in. So away-work follows the pattern the
+codebase already trusts for caravans and exploration parties:
+**off-screen progress is simulated at the daily cycle** (04:00
+America/Detroit, inside `runDaily`, after the wage pass and
+after `towns.dailyTowns()`). Before §37 the asymmetry was stark:
+wages are charged daily regardless, so an unwatched NPC was pure
+cost. Now an unwatched NPC is a reduced-rate producer.
+
+Live behaviour is unchanged: the tick still gates live work on a
+player within 48 blocks (workers idle beyond it), and nothing in
+this section force-loads a chunk for an entity.
+
+### 37.2 The no-double-dipping rule
+
+`NpcRecord.live-worked` (persisted) is set by the live work path:
+`doWork` (any live work action) and the builder build step (a
+block actually placed). The tick's project loop likewise records
+live-stepped project ids (in-memory). The daily pass simulates
+ONLY records whose flag is clear and projects that were never
+live-stepped, then clears every flag. **Live work always wins;
+simulation is the floor, never a second harvest.** A server
+restart mid-day keeps the record half of the rule (persisted);
+the project half resets, so a restarted day may grant one remote
+pass to a project that also stepped live — accepted, bounded by
+the daily budget.
+
+### 37.3 Eligibility (pure logic: `logic/AwayWorkMath.exclusion`)
+
+Checked in order: master switch on → the record kind's module on
+→ the owning faction's Director away-work switch on (absent
+Director book = ON, the §35 terraform precedent; a factionless
+household has no Director to say no) → not DEAD/QUIT/DISABLED →
+not PRISONER → not band-owned (mercenaries) → not in transit
+(exploration-party members and guards, by party roster;
+migration transit rides state DISABLED and is caught above) →
+not a child → not a planted agent on cover (their production is
+their cover story) → state is a will-work state (ACTIVE or
+UNPAID_WARNING — strikers produce nothing, watched or not; the
+wage pass runs first, so today's strikers are already marked) →
+not live-worked → role is a production role or BUILDER.
+Service/social roles (resident, banker, broker, shopkeeper,
+healer, priest, teacher, ambassador) produce no simulated goods;
+their stipend economy is untouched. Guards do no simulated
+combat. Haulers move goods between chests that simulation never
+fills differently, and are excluded in v1. (No thrall state
+exists in this plugin — ArgutusRaces thralls hold no NPCs
+records — so the thrall exclusion is structural, not a check.)
+
+### 37.4 Production roles — simulated daily yield
+
+Roles: FARMER, WOODCUTTER, FISHER, MINER, DIGGER. Each yields a
+daily item table — the live drop tables distilled to one honest
+day. Defaults (config `workers.away-work.yield-<role>`, format
+`"ITEM:QTY,..."`; a blank or unparseable config value falls back
+to the built-in table; malformed entries are skipped, never
+fatal):
+
+| Role | Base daily table |
+|---|---|
+| FARMER | WHEAT 8, CARROT 4, POTATO 4 |
+| WOODCUTTER | OAK_LOG 10 |
+| FISHER | COD 3, SALMON 2 |
+| MINER | COBBLESTONE 12, COAL 3, RAW_IRON 1 |
+| DIGGER | DIRT 12, GRAVEL 3, SAND 3 |
+
+Each line scales as `round-half-up(base × efficiency × level
+mult × trait rate mult)`: efficiency is config
+`workers.away-work.efficiency` (default **0.5**, clamped [0,1]);
+the level multiplier mirrors the live work path exactly
+(+`workers.level-max-rate-bonus-percent`, default 25%, at the
+`workers.level-perk-cap`, prestige adds nothing); the trait
+multiplier is the trait's live rateMult — the one trait effect
+the live path applies to work rate, applied here at no extra
+cost. Rounding is pinned by tests (a base-1 line at 0.5
+efficiency yields 1: the miner's daily iron is real).
+
+Yield lands through the EXISTING output-chest routing
+(personal chest → owner store material → owner store food) via
+`simulateDeposit`, a deliberate mirror of `deposit()`: same
+routing, same company-storage merge for company-owned workers,
+same +1 XP per deposit (the sim path never calls `deposit()`,
+so there is no double grant). Two honest differences: overflow
+past a full chest is **lost** (a simulated NPC has no feet to
+drop at — it may not even be spawned), and when **no chest
+resolves the yield is lost** and the Director log says so
+("LOST (no output chest)") — simulation never conjures a chest.
+
+### 37.5 Builder remote build pass
+
+For each ACTIVE project (any kind — buildings, roads, tunnels,
+shipbuilds) whose faction has at least one eligible builder
+(faction-owned, will-work state, not a child) and **all** of
+that faction's builders were unattended (none live-worked, and
+the project itself was never live-stepped today), the daily
+pass runs `BuildEngine.remoteStepProject`: the SAME placement
+core as the live step (`placeOne`, extracted unchanged) —
+materials drawn from the project's own store (town material
+chest for town projects, via `storeForProject`), stock-out
+pauses exactly as live, obstructed entries skipped permanently,
+NO conjuring beyond the already-ruled §35 terraform fill
+exception, SitePrep untouched (prep runs at project start,
+never per step). The only gates removed are presence and the
+per-hour rate gate; in their place is a strict per-project
+per-day block budget, config
+`workers.away-work.builder-blocks-per-day` (default **200**),
+scaled by the NPC-faction build cadence handicap (×0.7) for
+NPC factions (`AwayWorkMath.builderBudget`). Player-owned
+builders never build faction projects live (`stepBuildFor` is
+faction-only) and do not remotely either — §37 simulates what
+live work would have done, nothing more. If the project site
+cannot be accessed (origin unparseable, world gone, any
+exception), the pass skips it silently until the next cycle.
+Player-faction Directors still control project STARTS through
+the existing mandate machinery; §37 only advances projects
+that are already ACTIVE.
+
+### 37.6 Surfaces and switches
+
+- Config master switch `workers.away-work.enabled` (default
+  true) plus `workers.away-work.efficiency` and
+  `workers.away-work.builder-blocks-per-day` and the five
+  `yield-*` tables, all under `workers.away-work`.
+- Per-faction Director switch `DirectorEntry.awayWork`
+  (persisted as `away-work`, default ON like terraform):
+  `/npc director awaywork on|off` (leader-gated, text parity),
+  a Director-panel line next to Terraform, and a hub toggle
+  button (slot 43, beside Terraform's 44).
+- The daily Director log gains ONE line per (faction, town)
+  that simulated anything, action `AWAY_WORK`, e.g.
+  "Away-work: 3 simulated (farmer +6 WHEAT → food chest;
+  builder placed 148/200 blocks on CITIZEN_HOUSE)". NPC
+  factions get the same line in their faction log; factionless
+  households log to the server log. Towns are §36 towns: a
+  record's line files under its own town; household workers
+  under their anchor claim's faction capital.
+
+### 37.7 Tests
+
+`AwayWorkMathTest`, 13 new: the eligibility matrix (eligible
+baseline incl. UNPAID_WARNING; live-worked excluded for both
+production and builder — the no-double-dipping rule; the three
+switches gating in order; DEAD/QUIT/DISABLED; PRISONER,
+MERCENARY, IN_TRANSIT, CHILD, AGENT; strikers and IDLE as
+NOT_WORKING; every service/social role ROLE_EXCLUDED), role
+classification, the level multiplier mirrored against the live
+formula (level 1 = 1.025 at the defaults, cap = 1.25, prestige
+flat), yield rounding pinned (half-up at .5, efficiency clamps,
+zero/negative bases), the table parser's forgiveness, the
+built-in tables, and the builder budget (full cap for player
+factions, ×0.7 → 140 for NPC factions, never scales a positive
+budget to zero, non-positive disables). Suite: 465 → **478 per
+variant**, both green.
+
+### 37.8 Staging
+
+Jars in `staged-awaywork/` + ThinkPad server roots as `.new`
+files beside the staged 1.5.1 jars; stage-only, nothing
+deployed, no server restarted.

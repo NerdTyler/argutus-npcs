@@ -85,6 +85,9 @@ public final class NpcManager implements Listener {
     // §36.7 (1.5.1) spawn grace: record id -> spawn time (millis). In-memory only, never persisted.
     private final Map<UUID, Long> spawnGrace = new ConcurrentHashMap<>();
     private final Map<UUID, Long> nextActionAt = new HashMap<>();
+    // §37 (1.5.2): project ids stepped LIVE since the last daily cycle (in-memory only;
+    // the per-record half of the no-double-dipping rule is NpcRecord.liveWorked, persisted).
+    private final Set<String> liveSteppedProjects = new HashSet<>();
     private final Map<UUID, PopulationTiers.Tier> factionTiers = new HashMap<>();
     private final Random random = new Random();
     // v1.1 state
@@ -1133,7 +1136,7 @@ public final class NpcManager implements Listener {
                             .anyMatch(pl -> pl.getLocation().distanceSquared(origin) < 48.0 * 48.0);
                 }
             }
-            if (builderPresent) build.stepProject(p, true, 1.0);
+            if (builderPresent && build.stepProject(p, true, 1.0)) liveSteppedProjects.add(String.valueOf(p.get("id"))); // §37: live-stepped projects are never remote-stepped the same cycle
         }
     }
 
@@ -1143,7 +1146,11 @@ public final class NpcManager implements Listener {
         if (p == null) return;
         Location origin = BuildEngine.parseLoc(String.valueOf(p.get("origin")));
         if (origin != null && ent.getLocation().distanceSquared(origin) > 100) ent.teleport(safeReturn(origin.clone().add(1, 1, 1)));
-        build.stepProject(p, true, modifiersFor(r).rateFraction() / plugin.getConfig().getDouble("workers.rate-fraction-of-player", 0.28));
+        if (build.stepProject(p, true, modifiersFor(r).rateFraction() / plugin.getConfig().getDouble("workers.rate-fraction-of-player", 0.28))) {
+            // §37: a placed block is live work — the record and the project both leave the away-work pool.
+            r.setLiveWorked(true);
+            liveSteppedProjects.add(String.valueOf(p.get("id")));
+        }
     }
 
     private Inventory outputChest(NpcRecord r) {
@@ -1175,6 +1182,7 @@ public final class NpcManager implements Listener {
     }
 
     private void doWork(NpcRecord r, Entity ent, Location anchor) {
+        r.setLiveWorked(true); // §37: any live work action takes this NPC out of today's away-work pool
         int radius = plugin.getConfig().getInt("workers.work-radius-blocks", 24);
         Location zone = BuildEngine.parseLoc(r.zoneRef());
         Location center = zone != null ? zone : anchor;
@@ -1557,12 +1565,211 @@ public final class NpcManager implements Listener {
         caravansDaily();
         directorDaily();
         towns.dailyTowns(); // §36: town seats, elections, exploration arrivals, town builds, NPC-faction founding
+        awayWorkDaily(); // §37: self-running NPCs — simulated labor for everyone nobody watched work today
         espionageDaily();
         projectsDaily();
         traditionProducersDaily();
         mercenary.mercenaryDaily();
         citizenInvestingDaily();
         save();
+    }
+
+    // ------------------------------------------------------------ §37 away-work (self-running NPCs)
+
+    /** Per-(faction, town) accumulator for the daily away-work Director log line. */
+    private static final class AwayLog {
+        final UUID factionId; final String townName; int simulated = 0; final List<String> parts = new ArrayList<>();
+        AwayLog(UUID factionId, String townName) { this.factionId = factionId; this.townName = townName; }
+    }
+
+    /** §37: the owning faction's Director away-work switch (absent book = ON, the §35 terraform precedent). */
+    private boolean awayWorkAllowedForFaction(UUID factionId) {
+        var e = phase9.directorIfPresent(factionId.toString());
+        return e == null || e.awayWork;
+    }
+
+    /** §37: the Director switch governing one record — its own faction's book, or its anchor claim's faction. */
+    private boolean awayWorkAllowed(NpcRecord r) {
+        if (r.ownerType() == OwnerType.FACTION) {
+            try { return awayWorkAllowedForFaction(UUID.fromString(r.ownerId())); }
+            catch (IllegalArgumentException ex) { return true; }
+        }
+        var f = factionContext(r);
+        return f == null || awayWorkAllowedForFaction(f.id());
+    }
+
+    /** §37: yield table for a role — config override (workers.away-work.yield-<role>) or the built-in table. */
+    private Map<String, Integer> yieldTableFor(NpcRole role) {
+        String spec = plugin.getConfig().getString("workers.away-work.yield-" + role.name().toLowerCase(), "");
+        Map<String, Integer> parsed = AwayWorkMath.parseYieldTable(spec);
+        return parsed.isEmpty() ? AwayWorkMath.defaultYieldTable(role.name()) : parsed;
+    }
+
+    /** §37: the faction a record's away-work line is logged under (null = factionless household). */
+    private UUID awayLogFaction(NpcRecord r) {
+        if (r.ownerType() == OwnerType.FACTION) {
+            try { return UUID.fromString(r.ownerId()); } catch (IllegalArgumentException ex) { return null; }
+        }
+        var f = factionContext(r);
+        return f == null ? null : f.id();
+    }
+
+    /** §37: the town a record's away-work line is filed under (its own town, else its log faction's capital). */
+    private String awayLogTownName(NpcRecord r, UUID logFid) {
+        if (r.ownerType() == OwnerType.FACTION) {
+            var t = towns.townById(TownManager.effectiveTownId(r));
+            if (t != null) return t.name;
+        }
+        if (logFid != null) {
+            var cap = towns.townById(logFid.toString()); // the capital town's id IS the faction id
+            if (cap != null) return cap.name;
+            var f = factions.byId(logFid);
+            if (f != null) return f.name();
+        }
+        return "household";
+    }
+
+    /**
+     * §37: deposit() mirrored for simulated yield — same output-chest routing
+     * (personal → owner store material → owner store food), same company-storage
+     * merge, same +1 XP per deposit (no double grant: the sim path never calls
+     * deposit()). Two deliberate differences: overflow is LOST (a simulated NPC
+     * has no feet to drop at — it may not even be spawned), and the resolved
+     * slot is reported so the Director log can name the destination. Returns
+     * the slot name, or null when no chest resolves (yield lost; caller logs).
+     */
+    private String simulateDeposit(NpcRecord r, ItemStack item) {
+        if (item == null || item.getAmount() <= 0) return null;
+        Inventory inv = BuildEngine.chestInventoryAt(r.chestRef());
+        String slot = "personal";
+        if (inv == null) {
+            Map<String, String> store = town.storeFor(ownerKeyOf(r));
+            inv = BuildEngine.chestInventoryAt(store.getOrDefault("material", ""));
+            slot = "material";
+        }
+        if (inv == null) {
+            Map<String, String> store = town.storeFor(ownerKeyOf(r));
+            inv = BuildEngine.chestInventoryAt(store.getOrDefault("food", ""));
+            slot = "food";
+        }
+        if (inv == null) return null;
+        inv.addItem(item);
+        if (r.ownerType() == OwnerType.COMPANY) {
+            town.companyStorage.computeIfAbsent(r.ownerId(), k -> new LinkedHashMap<>())
+                    .merge(item.getType().name(), item.getAmount(), Integer::sum);
+        }
+        r.setXp(r.xp() + 1);
+        int lvl = LevelCurve.levelFromXp(r.xp());
+        if (lvl > r.level()) r.setLevel(lvl);
+        return slot;
+    }
+
+    /**
+     * §37 (1.5.2) SELF-RUNNING NPCs: simulated labor at the daily cycle for
+     * everyone nobody watched work today. Production roles yield into their
+     * output chest; faction builders advance ACTIVE projects remotely under
+     * a strict per-project budget. The no-double-dipping rule is absolute:
+     * live-worked records and live-stepped projects are skipped, and every
+     * flag clears when the pass ends. Runs after the wage pass (strikers
+     * decided) and after towns.dailyTowns() (today's projects exist).
+     */
+    private void awayWorkDaily() {
+        // In transit: exploration-party members + guards. (Migration transit
+        // rides state DISABLED and is excluded by the matrix itself.)
+        Set<String> inTransit = new HashSet<>();
+        for (Map<String, Object> party : town.parties) {
+            for (String key : List.of("members", "guards")) {
+                if (party.get(key) instanceof List<?> l) for (Object o : l) inTransit.add(String.valueOf(o));
+            }
+        }
+        boolean masterOn = plugin.getConfig().getBoolean("workers.away-work.enabled", true);
+        Map<String, AwayLog> logs = new LinkedHashMap<>();
+        if (masterOn) {
+            double efficiency = plugin.getConfig().getDouble("workers.away-work.efficiency", 0.5);
+            int perkCap = Math.max(1, plugin.getConfig().getInt("workers.level-perk-cap", 10));
+            double levelBonusPct = plugin.getConfig().getDouble("workers.level-max-rate-bonus-percent", 25);
+            // --- production roles: simulated daily yield into the output chest ---
+            for (NpcRecord r : new ArrayList<>(records.values())) {
+                if (AwayWorkMath.kindForRole(r.role().name()) != AwayWorkMath.SimKind.PRODUCTION) continue;
+                boolean moduleOn = r.kind() == NpcKind.WORKER
+                        ? plugin.getConfig().getBoolean("modules.workers.enabled", false)
+                        : plugin.getConfig().getBoolean("modules.citizens.enabled", false);
+                if (AwayWorkMath.exclusion(masterOn, moduleOn, awayWorkAllowed(r), r.state().name(), r.role().name(),
+                        r.ownerType().name(), r.liveWorked(), isChild(r),
+                        inTransit.contains(r.id().toString()), r.isAgent()) != AwayWorkMath.Exclusion.NONE) continue;
+                double lvlMult = AwayWorkMath.levelMult(r.level(), perkCap, levelBonusPct);
+                double traitMult = Traits.byName(r.trait()).rateMult;
+                List<String> parts = new ArrayList<>();
+                for (var e : yieldTableFor(r.role()).entrySet()) {
+                    int amt = AwayWorkMath.yieldAmount(e.getValue(), efficiency, lvlMult, traitMult);
+                    if (amt <= 0) continue;
+                    Material mat = Material.matchMaterial(e.getKey());
+                    if (mat == null) continue;
+                    String slot = simulateDeposit(r, new ItemStack(mat, amt));
+                    parts.add(slot == null ? "+" + amt + " " + e.getKey() + " LOST (no output chest)"
+                            : "+" + amt + " " + e.getKey() + " → " + slot + " chest");
+                }
+                if (!parts.isEmpty()) {
+                    UUID logFid = awayLogFaction(r);
+                    String logTown = awayLogTownName(r, logFid);
+                    AwayLog log = logs.computeIfAbsent((logFid == null ? "none" : logFid.toString()) + "|" + logTown,
+                            k -> new AwayLog(logFid, logTown));
+                    log.simulated++;
+                    log.parts.add(r.role().name().toLowerCase() + " " + String.join(", ", parts));
+                }
+            }
+            // --- builder remote build pass: ACTIVE projects whose builders were all unattended ---
+            if (factions.available()) {
+                int budgetCfg = plugin.getConfig().getInt("workers.away-work.builder-blocks-per-day", 200);
+                for (Map<String, Object> p : new ArrayList<>(town.projects)) {
+                    if (!"ACTIVE".equals(p.get("state"))) continue;
+                    if (liveSteppedProjects.contains(String.valueOf(p.get("id")))) continue;
+                    UUID parsedFid = null;
+                    try { parsedFid = UUID.fromString(String.valueOf(p.get("faction-id"))); } catch (IllegalArgumentException ignored) { }
+                    if (parsedFid == null) continue;
+                    final UUID fid = parsedFid;
+                    var f = factions.byId(fid);
+                    if (f == null || !awayWorkAllowedForFaction(fid)) continue;
+                    int eligibleBuilders = 0;
+                    boolean anyLive = false;
+                    for (NpcRecord r : records.values()) {
+                        if (r.role() != NpcRole.BUILDER || r.ownerType() != OwnerType.FACTION || !r.ownerId().equals(fid.toString())) continue;
+                        if (!StrikeMath.willWork(r.state()) || isChild(r)) continue;
+                        eligibleBuilders++;
+                        if (r.liveWorked()) anyLive = true;
+                    }
+                    if (eligibleBuilders == 0 || anyLive) continue;
+                    boolean npcFaction = phase9.isNpcFaction(fid.toString());
+                    int budget = AwayWorkMath.builderBudget(budgetCfg, npcFaction ? handicap().buildCadenceMult() : 1.0);
+                    int placed = 0;
+                    try { placed = build.remoteStepProject(p, budget); }
+                    catch (Exception ex) { placed = 0; } // site inaccessible today — skip silently, retry next cycle
+                    if (placed > 0) {
+                        String townId = String.valueOf(p.getOrDefault("town-id", fid.toString()));
+                        var t = towns.townById(townId);
+                        AwayLog log = logs.computeIfAbsent(fid + "|" + townId,
+                                k -> new AwayLog(fid, t != null ? t.name : f.name()));
+                        log.simulated += eligibleBuilders;
+                        log.parts.add("builder placed " + placed + "/" + budget + " blocks on " + String.valueOf(p.get("template")));
+                    }
+                }
+            }
+        }
+        // --- one Director log line per (faction, town) ---
+        for (AwayLog log : logs.values()) {
+            String line = "Away-work: " + log.simulated + " simulated (" + String.join("; ", log.parts) + ")";
+            if (log.factionId == null) {
+                plugin.getLogger().info(line + " [" + log.townName + "]");
+                continue;
+            }
+            var entry = phase9.directorFor(log.factionId.toString());
+            NpcFactionStore.logActivity(entry, town.dayIndex, "AWAY_WORK", 0, log.townName + " — " + line, "", "");
+            var npcEntry = phase9.npcFaction(log.factionId.toString());
+            if (npcEntry != null) NpcFactionStore.logFaction(npcEntry, town.dayIndex, log.townName + " — " + line);
+        }
+        // --- the flags reset: tomorrow's pool starts empty ---
+        for (NpcRecord r : records.values()) r.setLiveWorked(false);
+        liveSteppedProjects.clear();
     }
 
     private boolean drawFood(NpcRecord r, ModifierStack.Result mods) {
@@ -5411,6 +5618,8 @@ public final class NpcManager implements Listener {
                 + " — leader opt-ins, VICEROY only (§25.7 amendment); /npc director autoplot|autoplan|autochest on|off");
         out.add("Terraform: " + (e.terraform ? "ON" : "OFF")
                 + " — site prep fells trees + levels slightly in own claims, player builds untouchable (§35); /npc director terraform on|off");
+        out.add("Away-work: " + (e.awayWork ? "ON" : "OFF")
+                + " — self-running NPCs: anyone nobody watched work today is simulated at the daily cycle (production yields + remote building, §37); /npc director awaywork on|off");
         out.add("Dashboard: food " + dash.foodDays() + "d · free beds " + dash.freeBeds() + " · unemployed " + dash.unemployed()
                 + " · treasury " + (long) dash.treasury() + " (floor " + (long) dash.reserveFloor() + ")");
         if (!e.lastPauseReason.isBlank()) out.add("Paused: " + e.lastPauseReason);
