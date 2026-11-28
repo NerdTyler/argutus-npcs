@@ -4566,3 +4566,15 @@ NAMED REMAINDERS (wave 4, honest — missing seams, never faked):
   everywhere else the record lives in the employer/band ledgers
   and the surface says so. A Justice-side catalogue entry closes
   it fleet-wide.
+
+**DEPLOY FIX (2026-11-27, coordinator, same 1.2.0 release):** first
+hybrid deploy seeded only 1 of 2 NPC factions and 0 of 3 mercenary
+bands — placement searches called `World.getHighestBlockYAt` on
+UNLOADED wilderness candidates, which throws on the hybrid (Youer)
+`CraftRegionAccessor` (Paper loads the chunk instead). The faction
+search caught per-attempt (13 logged errors, one success); the band
+seed pass died on its first candidate. Fix: placement candidates in
+`NpcManager.findCapitalLocation` and `MercenaryManager` (seed +
+pool-formation muster points) now skip unloaded chunks and guard
+the Y lookup per candidate. Rebuilt both variants (325/325 tests
+green), re-staged, re-pushed, redeployed.

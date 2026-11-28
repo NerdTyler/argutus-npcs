@@ -195,7 +195,13 @@ public final class MercenaryManager {
                 double dist = minDist + mgr.rng().nextInt(600);
                 int x = (int) (world.getSpawnLocation().getX() + Math.cos(angle) * dist);
                 int z = (int) (world.getSpawnLocation().getZ() + Math.sin(angle) * dist);
-                Location cand = new Location(world, x, world.getHighestBlockYAt(x, z) + 1, z);
+                // Hybrid (Youer) region accessor throws on unloaded regions —
+                // skip those candidates instead of killing the whole seed pass
+                // (Phase 9 deploy fix, 2026-11-27).
+                if (!world.isChunkLoaded(x >> 4, z >> 4)) continue;
+                Location cand;
+                try { cand = new Location(world, x, world.getHighestBlockYAt(x, z) + 1, z); }
+                catch (RuntimeException e) { continue; }
                 boolean clear = true;
                 for (Location cap : capitals) if (cap.distance(cand) < minDist) { clear = false; break; }
                 if (clear && mgr.factions().available() && mgr.factions().claimOwnerAt(cand) != null) clear = false;
@@ -242,7 +248,8 @@ public final class MercenaryManager {
         Location spawn = world.getSpawnLocation();
         b.musterWorld = world.getName();
         b.musterX = spawn.getX() + 300 + mgr.rng().nextInt(300); b.musterZ = spawn.getZ() + 300 + mgr.rng().nextInt(300);
-        b.musterY = world.getHighestBlockYAt((int) b.musterX, (int) b.musterZ) + 1;
+        try { b.musterY = world.getHighestBlockYAt((int) b.musterX, (int) b.musterZ) + 1; }
+        catch (RuntimeException e) { b.musterY = spawn.getY() + 1; } // unloaded region on hybrid — approximate, corrected on first visit
         b.foundedDay = day();
         b.state = "AVAILABLE";
         store().bands.put(b.id, b);

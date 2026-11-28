@@ -2731,7 +2731,14 @@ public final class NpcManager implements Listener {
             double dist = minDist + random.nextDouble() * minDist;
             int x = spawn.getBlockX() + (int) (Math.cos(angle) * dist);
             int z = spawn.getBlockZ() + (int) (Math.sin(angle) * dist);
-            Location cand = new Location(world, x, world.getHighestBlockYAt(x, z) + 1, z);
+            // Hybrid (Youer) region accessor throws on unloaded regions — only
+            // evaluate candidates in loaded chunks, and never let one bad
+            // candidate kill the search (Phase 9 deploy fix, 2026-11-27).
+            if (!world.isChunkLoaded(x >> 4, z >> 4)) continue;
+            int topY;
+            try { topY = world.getHighestBlockYAt(x, z); }
+            catch (RuntimeException e) { continue; }
+            Location cand = new Location(world, x, topY + 1, z);
             if (factions.claimOwnerAt(cand) != null) continue;
             boolean tooClose = false;
             for (var f : all) {
