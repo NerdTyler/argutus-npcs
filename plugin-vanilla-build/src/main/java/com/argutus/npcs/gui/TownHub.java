@@ -113,6 +113,7 @@ public final class TownHub implements Listener {
                 "§7Mayor: §f" + towns.mayorLine(t, f),
                 "§7Government: §f" + (f != null ? f.governmentId() : "?") + " §7→ seats by §f" + mode.name().toLowerCase(),
                 "§7Director mandate: §f" + towns.directorFor(t).mandate + " §7(cap " + t.mandateCap + ")",
+                "§7Faction AI: §f" + (t.aiEnabled ? "ON" : "OFF") + " §7(§44 — this town's switch; OFF = the Director decides nothing here)",
                 "§7Center: §f" + (t.centerRef.isBlank() ? "unmarked" : t.centerRef)));
         // §41 (1.5.6): the faction's Roll of Honour rides the town detail (donors are faction-wide).
         if (f != null) {
@@ -124,6 +125,12 @@ public final class TownHub implements Listener {
             }
         }
         i.setItem(4, item(t.capital ? Material.BEACON : Material.OAK_DOOR, "§e" + t.name, headLore.toArray(new String[0])));
+        // §45 (1.5.10): the Town Needs rollup — own-faction members, and admins viewing any town.
+        if (mine || p.hasPermission("argutusnpcs.admin"))
+            i.setItem(24, item(Material.PAPER, "§eTown needs",
+                    "§7What " + t.name + " still needs — materials, food, money,",
+                    "§7read from the same stores the Director uses. Read-only.",
+                    "§aClick for the rollup"));
         if (manage) {
             i.setItem(10, item(Material.CHEST, "§eMaterial chest", "§7Look at a chest in this town and click"));
             i.setItem(12, item(Material.BREAD, "§eFood chest", "§7Look at a chest in this town and click"));
@@ -131,6 +138,12 @@ public final class TownHub implements Listener {
             i.setItem(28, item(Material.COMPASS, "§eTown Director mandate",
                     "§7Now: §f" + towns.directorFor(t).mandate + " §7· cap §f" + t.mandateCap,
                     "§7Click to raise one step (mayor up to the cap; leader sets the cap in /town)"));
+            i.setItem(26, item(Material.LEVER, "§eFaction AI: " + (t.aiEnabled ? "ON" : "OFF"),
+                    "§7This town's switch (§44) — OFF: the Director makes NO decisions for " + t.name,
+                    "§7(no job assignments, no project starts, no founding from here;",
+                    "§7for the capital: no growth hires, claims or companies either).",
+                    "§7Citizens' wages, food and lives continue — that is not the Director.",
+                    "§7Click to flip (leader or this town's mayor)"));
             i.setItem(30, item(Material.BRICKS, "§eApprove next project", "§7Start the next fully-stocked project from this town's plan"));
         }
         if (mine && !towns.playerTownId(f.id(), p.getUniqueId()).equals(t.id))
@@ -161,6 +174,98 @@ public final class TownHub implements Listener {
         i.setItem(32, item(Material.VILLAGER_SPAWN_EGG, "§eCitizens of " + t.name, "§7Roster — click a citizen to move them to YOUR town"));
         if (leader && !t.capital)
             i.setItem(34, item(Material.TNT, "§eDissolve town…", "§7Citizens return to the capital. The charter is not refunded."));
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    // ------------------------------------------------------------ §45 town needs (read-only rollup)
+
+    /**
+     * The Town Needs panel (SPEC §45): one screen per town — a row
+     * per build project with its per-item shortfalls in lore, the
+     * food reserve with the Director's open food contracts, and the
+     * treasury against every queued obligation. It only REPORTS:
+     * opening it changes nothing.
+     */
+    public void openNeeds(Player p, Town t) {
+        if (t == null) { openTowns(p); return; }
+        selectedTown.put(p.getUniqueId(), t.id);
+        var report = manager.townNeedsReport(t);
+        Inventory i = inv("Town Needs", 54);
+        List<String> head = new ArrayList<>(List.of("§7Faction: §f" + report.factionName()));
+        if (report.allMet()) {
+            head.add("§aAll needs met — stocked, fed, and the treasury");
+            head.add("§acovers every queued obligation.");
+        } else {
+            if (report.totalMissingUnits() > 0) head.add("§cMaterials missing: §f" + report.totalMissingUnits() + " unit(s)");
+            if (report.food().dailyConsumption() > 0 && report.food().daysOfReserve() < 1) head.add("§cFood reserve: under one day");
+            if (report.money().treasuryKnown() && report.money().headroom() < 0)
+                head.add("§cTreasury shortfall: §f" + (long) -report.money().headroom());
+        }
+        i.setItem(4, item(t.capital ? Material.BEACON : Material.OAK_DOOR, "§e" + t.name + " — needs", head.toArray(new String[0])));
+
+        // Materials: header + one row per project (active first, then the queued plan).
+        i.setItem(9, item(Material.BRICKS, "§eMaterials"));
+        int slot = 10;
+        if (report.allProjects().isEmpty()) {
+            i.setItem(slot++, item(Material.PAPER, "§7No projects queued or underway",
+                    "§7The town plan has nothing on for " + t.name + "."));
+        }
+        int shown = 0;
+        for (var proj : report.allProjects()) {
+            if (slot > 25) break;
+            shown++;
+            List<String> lore = new ArrayList<>();
+            if (proj.items().isEmpty()) lore.add("§7No materials required.");
+            for (var need : proj.items()) {
+                lore.add(need.met()
+                        ? "§7" + need.item() + ": have §f" + need.have() + " §7/ need §f" + need.need()
+                        : "§c" + need.item() + ": have §f" + need.have() + " §7/ need §f" + need.need() + " §c— missing " + need.missing());
+            }
+            if (proj.fullyStocked() && !proj.items().isEmpty()) lore.add("§aFully stocked");
+            i.setItem(slot++, item("ACTIVE".equals(proj.state()) ? Material.BRICKS : Material.PAPER,
+                    "§f" + proj.template().replace('_', ' ') + " §7(" + ("ACTIVE".equals(proj.state()) ? "underway" : "queued") + ")",
+                    lore.toArray(new String[0])));
+        }
+        if (shown < report.allProjects().size() && slot <= 25)
+            i.setItem(slot, item(Material.PAPER, "§7… and " + (report.allProjects().size() - shown) + " more",
+                    "§7/town needs " + t.name + " lists them all."));
+
+        // Food: one row carrying the whole section.
+        var food = report.food();
+        List<String> foodLore = new ArrayList<>();
+        foodLore.add("§7In the food chest: §f" + food.stockUnits() + " §7edible units");
+        if (food.dailyConsumption() <= 0) {
+            foodLore.add("§7No mouths here — no daily drain.");
+        } else {
+            foodLore.add("§7Eaten daily: §f" + (long) food.dailyConsumption() + " §7units");
+            foodLore.add(food.daysOfReserve() >= 1
+                    ? "§7Reserve: §f" + food.daysOfReserve() + " §7day(s) §7(Director's target: "
+                        + manager.plugin().getConfig().getInt("director.food-reserve-days", 5) + ")"
+                    : "§cReserve: under one day — the chest runs dry today");
+        }
+        if (food.contracts().isEmpty()) foodLore.add("§7No food contracts outstanding.");
+        for (var ct : food.contracts())
+            foodLore.add("§7Contract: §f" + ct.item() + " §7× §f" + ct.remaining() + " §7still to deliver — pays §f" + (long) ct.reward());
+        i.setItem(27, item(Material.BREAD, "§eFood", foodLore.toArray(new String[0])));
+
+        // Money: one row carrying the whole section.
+        var money = report.money();
+        List<String> moneyLore = new ArrayList<>();
+        moneyLore.add(money.treasuryKnown()
+                ? "§7Faction treasury: §f" + (long) money.balance()
+                : "§7Faction treasury: §funavailable (ArgutusFactions offline)");
+        if (money.obligations().isEmpty()) moneyLore.add("§7Nothing queued against the treasury.");
+        for (var ob : money.obligations())
+            moneyLore.add("§7" + ob.label() + ": §f" + (long) ob.amount());
+        if (!money.obligations().isEmpty())
+            moneyLore.add("§7Total obligations: §f" + (long) money.totalObligations());
+        if (money.treasuryKnown())
+            moneyLore.add(money.headroom() >= 0
+                    ? "§aHeadroom after obligations: §f" + (long) money.headroom()
+                    : "§cShortfall: §f" + (long) -money.headroom() + " §c— the treasury cannot cover everything queued");
+        i.setItem(29, item(Material.GOLD_INGOT, "§eMoney", moneyLore.toArray(new String[0])));
+
         i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
     }
@@ -288,9 +393,14 @@ public final class TownHub implements Listener {
             }
             return;
         }
+        if (title.endsWith("Town Needs")) {
+            if (name.equals("§7Back")) { openTown(p, selected); return; }
+            return; // the rollup is read-only — every other click is a no-op
+        }
         if (title.endsWith("Town")) {
             if (name.equals("§7Back")) { openTowns(p); return; }
             if (selected == null) return;
+            if (name.contains("Town needs") && selected != null) { openNeeds(p, selected); return; }
             var tf = manager.factions().available() ? manager.factions().byId(UUID.fromString(selected.factionId)) : null;
             if (name.contains("Material chest") || name.contains("Food chest")) {
                 Block target = p.getTargetBlockExact(6);
@@ -331,6 +441,12 @@ public final class TownHub implements Listener {
                 var next = levels[(cur.ordinal() + 1) % levels.length];
                 String err = towns.setTownMandate(selected, next.name());
                 p.sendMessage(err == null ? "§a" + selected.name + "'s Director mandate: " + next + "." : "§c" + err);
+                openTown(p, selected); return;
+            }
+            if (name.contains("Faction AI:") && tf != null) {
+                String err = towns.setTownAi(selected, !selected.aiEnabled, p.getName());
+                p.sendMessage(err == null ? "§aFaction AI for " + selected.name + ": " + (selected.aiEnabled ? "ON" : "OFF")
+                        + " — the Director " + (selected.aiEnabled ? "resumes deciding for this town under its mandate." : "makes no decisions for this town; citizens' lives continue.") : "§c" + err);
                 openTown(p, selected); return;
             }
             if (name.contains("Approve next project") && tf != null) {

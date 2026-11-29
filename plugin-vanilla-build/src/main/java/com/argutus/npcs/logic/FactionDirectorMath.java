@@ -58,6 +58,21 @@ public final class FactionDirectorMath {
         return !neverAllowed(a);
     }
 
+    /**
+     * §44 (1.5.9): the Faction AI gate — TOWN flag × mandate. Tyler's
+     * ruling is city-by-city, so the flag is the DECIDING TOWN's
+     * ai-enabled (model/Town), never a faction-wide one: a town whose
+     * flag is OFF gets no Director decisions at ANY mandate level
+     * (VICEROY included), while a sibling town with ON proceeds under
+     * the same mandate untouched. ON preserves the mandate's own
+     * behaviour exactly (an OFF mandate still decides nothing). NPC
+     * factions call this with VICEROY — their standing executive
+     * level — so the town flag alone decides.
+     */
+    public static boolean aiDecides(boolean townAiEnabled, Mandate mandate) {
+        return townAiEnabled && mandate != Mandate.OFF;
+    }
+
     /** State-company founding also requires VICEROY — or a one-click leader approval of an advisor proposal (runtime path). */
     public static boolean foundingAllowed(Mandate m, boolean leaderApprovedProposal) {
         return m == Mandate.VICEROY || leaderApprovedProposal;

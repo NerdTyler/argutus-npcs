@@ -507,6 +507,43 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                 manager.save();
                 sender.sendMessage("Director away-work " + (entry.awayWork ? "ON" : "OFF") + " (applies at the next daily cycle; turning it off stops future simulation, live work is unaffected).");
             }
+            case "ai" -> {
+                // §44 (1.5.9): the per-TOWN Faction AI switch — Tyler's ruling is city-by-city,
+                // so the switch names a TOWN: /npc director ai <town> on|off.
+                if (args.length < 3) {
+                    var myTowns = manager.towns().townsOf(f.id());
+                    if (myTowns.isEmpty()) { sender.sendMessage("Your faction has no towns yet — the AI switch lives on a town (§44)."); return; }
+                    sender.sendMessage("Faction AI by town (§44 — OFF silences the Director for that town only; mandates are preserved):");
+                    for (var t : myTowns) sender.sendMessage("· " + t.name + (t.capital ? " (capital)" : "") + ": " + (t.aiEnabled ? "ON" : "OFF"));
+                    sender.sendMessage("Flip one: /npc director ai <town> on|off (leader; admins may name another faction's town).");
+                    return;
+                }
+                String last = args[args.length - 1];
+                if (args.length < 4 || !(last.equalsIgnoreCase("on") || last.equalsIgnoreCase("off"))) {
+                    sender.sendMessage("Usage: /npc director ai <town> on|off — the per-town Faction AI switch (§44): OFF = the Director makes no decisions for that town (job assignments for its citizens, its project starts, founding from it; for the capital also growth hires, claim buying/queueing, state + NPC companies). Citizens' wages, food and lives are not Director decisions and continue, and neither is the §37 away-work simulation (its own switch). Default ON.");
+                    return;
+                }
+                boolean on = last.equalsIgnoreCase("on");
+                String townName = String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length - 1));
+                var town = manager.towns().townByName(f.id(), townName);
+                if (town != null) {
+                    if (!leader) { sender.sendMessage("Only the faction leader flips a town's AI switch."); return; }
+                    String err = manager.towns().setTownAi(town, on, p.getName());
+                    sender.sendMessage(err == null ? "Faction AI " + (on ? "ON" : "OFF") + " for " + town.name + "." : err);
+                    return;
+                }
+                // Not one of the sender's towns: the admin path (NPC factions' towns included).
+                if (!sender.hasPermission("argutusnpcs.admin")) { sender.sendMessage("No town named " + townName + " in your faction."); return; }
+                com.argutus.npcs.model.Town found = null;
+                String foundIn = null;
+                for (var other : manager.factions().allFactions()) {
+                    var t2 = manager.towns().townByName(other.id(), townName);
+                    if (t2 != null) { found = t2; foundIn = other.name(); break; }
+                }
+                if (found == null) { sender.sendMessage("No town named " + townName + " anywhere."); return; }
+                String err = manager.towns().setTownAi(found, on, sender.getName());
+                sender.sendMessage(err == null ? "Faction AI " + (on ? "ON" : "OFF") + " for " + found.name + " (" + foundIn + ")." : err);
+            }
             case "plan" -> {
                 if (!leader) { sender.sendMessage("Only the faction leader approves the building plan."); return; }
                 if (args.length >= 4 && args[2].equalsIgnoreCase("add")) {
@@ -519,7 +556,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                     sender.sendMessage("Approved plan cleared.");
                 } else sender.sendMessage("Approved plan: " + entry.approvedPlan + " — /npc director plan add <TEMPLATE> | clear");
             }
-            default -> sender.sendMessage("Usage: /npc director [mandate|posture|target|budget|briefing|log|approveclaim|undo|statecompany|plan|autoplot|autoplan|autochest|terraform|awaywork|status]");
+            default -> sender.sendMessage("Usage: /npc director [mandate|posture|target|budget|briefing|log|approveclaim|undo|statecompany|plan|autoplot|autoplan|autochest|terraform|awaywork|ai|status]");
         }
     }
 
@@ -648,7 +685,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
         s.sendMessage("/npc foster <child> <faction> · /npc foster approve <child> — fosterage; /npc heraldry [shield] — your line's arms");
         s.sendMessage("/npc road a|b — mark a road between two points (faction)");
         s.sendMessage("/npc info — counts; /npc daily — admin: run the 04:00 processing now");
-        s.sendMessage("/npc director — the Faction Director panel as text: mandate|posture|target|budget|briefing|log|approveclaim|undo|statecompany|plan|autoplot|autoplan|autochest|terraform|awaywork|status");
+        s.sendMessage("/npc director — the Faction Director panel as text: mandate|posture|target|budget|briefing|log|approveclaim|undo|statecompany|plan|autoplot|autoplan|autochest|terraform|awaywork|ai <town> on|off|status");
         s.sendMessage("/npc factions — NPC-faction overview (seeded factions, stage, population); /npc factions seed — admin seeding check");
         s.sendMessage("/npc standing — YOUR full contribution math in your NPC faction (points, tenure, next rank — nothing hidden)");
         s.sendMessage("/npc vote [cast <ballot-id> <option>] — open ballots in your NPC faction (§25.10; one ballot, changeable, abstention is the default)");
@@ -672,7 +709,14 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
         if (args.length == 4 && args[0].equalsIgnoreCase("politics") && args[1].equalsIgnoreCase("record")) return List.of("contracts", "materials", "caravans", "defense");
         if (args.length == 2 && args[0].equalsIgnoreCase("ideology")) return List.of("view", "campaign", "stop", "defense");
         if (args.length == 3 && args[0].equalsIgnoreCase("ideology") && args[1].equalsIgnoreCase("defense")) return List.of("counter", "borders", "censorship", "purge");
-        if (args.length == 2 && args[0].equalsIgnoreCase("director")) return List.of("mandate", "posture", "target", "budget", "briefing", "log", "approveclaim", "undo", "statecompany", "plan", "autoplot", "autoplan", "autochest", "terraform", "awaywork", "status");
+        if (args.length == 2 && args[0].equalsIgnoreCase("director")) return List.of("mandate", "posture", "target", "budget", "briefing", "log", "approveclaim", "undo", "statecompany", "plan", "autoplot", "autoplan", "autochest", "terraform", "awaywork", "ai", "status");
+        if (args.length == 3 && args[0].equalsIgnoreCase("director") && args[1].equalsIgnoreCase("ai") && sender instanceof Player tp) {
+            var tf = manager.factions().available() ? manager.factions().factionOf(tp.getUniqueId()) : null;
+            if (tf == null) return List.of();
+            List<String> names = new ArrayList<>();
+            for (var t : manager.towns().townsOf(tf.id())) names.add(t.name);
+            return names;
+        }
         if (args.length == 3 && args[0].equalsIgnoreCase("director") && (args[1].equalsIgnoreCase("autoplot") || args[1].equalsIgnoreCase("autoplan") || args[1].equalsIgnoreCase("autochest") || args[1].equalsIgnoreCase("terraform") || args[1].equalsIgnoreCase("awaywork"))) return List.of("on", "off");
         if (args.length == 3 && args[0].equalsIgnoreCase("director") && args[1].equalsIgnoreCase("mandate")) return List.of("off", "advisor", "steward", "viceroy");
         if (args.length == 3 && args[0].equalsIgnoreCase("director") && args[1].equalsIgnoreCase("posture")) return List.of("maintain", "grow", "consolidate");

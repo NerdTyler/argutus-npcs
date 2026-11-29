@@ -30,6 +30,8 @@ public final class Town {
     public long vacantSinceDay = -1;       // appointment vacancy clock for auto-fill
     /** Leader-set cap on the town Director's mandate (a Mandate name); the mayor may set the mandate up to this. */
     public String mandateCap = "STEWARD";
+    /** §44 (1.5.9): THIS town's Faction AI switch — Tyler's ruling is city-by-city, so the flag lives here, not on the faction. Default ON; OFF = the Director makes no decisions for this town. */
+    public boolean aiEnabled = true;
     // Open election state (ELECTION governments).
     public boolean electionOpen = false;
     public long electionCloseDay = -1;
@@ -44,6 +46,7 @@ public final class Town {
         m.put("mayor-kind", mayorKind); m.put("mayor-id", mayorId); m.put("mayor-name", mayorName);
         m.put("mayor-since", mayorSinceDay); m.put("term-end", termEndDay); m.put("vacant-since", vacantSinceDay);
         m.put("mandate-cap", mandateCap);
+        m.put("ai-enabled", aiEnabled);
         m.put("election-open", electionOpen); m.put("election-close", electionCloseDay);
         m.put("candidates", new ArrayList<>(candidates));
         m.put("votes", new LinkedHashMap<>(votes));
@@ -67,6 +70,7 @@ public final class Town {
         t.termEndDay = m.get("term-end") instanceof Number n ? n.longValue() : -1;
         t.vacantSinceDay = m.get("vacant-since") instanceof Number n ? n.longValue() : -1;
         t.mandateCap = String.valueOf(m.getOrDefault("mandate-cap", "STEWARD"));
+        t.aiEnabled = !Boolean.FALSE.equals(m.get("ai-enabled")); // §44: absent (pre-1.5.9 saves) = ON — every existing town behaves exactly as before
         t.electionOpen = Boolean.TRUE.equals(m.get("election-open"));
         t.electionCloseDay = m.get("election-close") instanceof Number n ? n.longValue() : -1;
         if (m.get("candidates") instanceof List<?> l) for (Object o : l) t.candidates.add(String.valueOf(o));
