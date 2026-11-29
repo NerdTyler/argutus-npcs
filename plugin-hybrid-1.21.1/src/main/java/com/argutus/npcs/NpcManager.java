@@ -1640,6 +1640,7 @@ public final class NpcManager implements Listener {
         ZoneId tz = ZoneId.of(plugin.getConfig().getString("timezone", "America/Detroit"));
         ZonedDateTime now = ZonedDateTime.now(tz);
         String today = LocalDate.now(tz).toString();
+        boolean ranDailyThisTick = false;
         if (now.getHour() >= 4 && !today.equals(town.lastDailyDate)) {
             // §39 (1.5.4, audit MED-7): stamp AFTER the body succeeds.
             // Pre-1.5.4 the watermark was set before runDaily with no
@@ -1650,9 +1651,27 @@ public final class NpcManager implements Listener {
             try {
                 runDaily(today);
                 town.lastDailyDate = today;
+                ranDailyThisTick = true;
             } catch (RuntimeException e) {
                 plugin.getLogger().log(java.util.logging.Level.SEVERE,
                         "ArgutusNpcs daily cycle failed for " + today
+                                + " - day NOT marked done; will retry next tick.", e);
+            }
+        }
+        // §46 (1.5.11): the SECOND daily decision pass — 16:00 Detroit,
+        // player factions only, DECISIONS ONLY (DecisionCadenceMath is
+        // the contract: no economy beat, no life-cycle beat is reachable
+        // from directorDecisionsPass). Same stamp-after-success discipline
+        // as the full cycle (§39): on failure the day stays unstamped and
+        // the next minute tick retries.
+        if (DecisionCadenceMath.secondPassDue(now.getHour(), today.equals(town.lastDailyDate),
+                today.equals(town.lastDecisionsDate), ranDailyThisTick)) {
+            try {
+                directorDecisionsPass();
+                town.lastDecisionsDate = today;
+            } catch (RuntimeException e) {
+                plugin.getLogger().log(java.util.logging.Level.SEVERE,
+                        "ArgutusNpcs decisions pass failed for " + today
                                 + " - day NOT marked done; will retry next tick.", e);
             }
         }
@@ -3776,6 +3795,48 @@ public final class NpcManager implements Listener {
         politicsDaily();
     }
 
+    /**
+     * §46 (1.5.11) SECOND DAILY DECISION PASS — 16:00 Detroit, PLAYER
+     * factions only. Tyler's ruling was "speed up the decision making
+     * process SLIGHTLY": this is a second look, not a second day.
+     *
+     * DECISIONS ONLY, structurally: the body below reaches exactly one
+     * piece of machinery — runPlayerDirector, the same entry the 04:00
+     * Director pass uses, with the same gates (mandate, §44 per-town AI
+     * switches, §28 faction toggle, budget caps). Nothing in runDaily's
+     * economy or life-cycle is called from here: no wages, no pensions,
+     * no food consumption, no taxes, no aging/births/deaths, no
+     * away-work, no politics wave, no seeding. DecisionCadenceMath's
+     * beat table is the tested contract for that boundary.
+     *
+     * SHARED DAILY BUDGETS: the spent-ledger reset below is the same
+     * line the 04:00 pass runs — and at 16:00 it is a NO-OP, because
+     * town.dayIndex has not moved since 04:00 (DecisionCadenceMath.
+     * shouldResetSpent). Pass 1's spentToday therefore stands, and the
+     * daily + per-action caps bind pass 2 exactly as they bound pass 1.
+     * Citizen targets, claim caps and every other daily limit likewise
+     * stay daily — §46 changes WHEN decisions may happen, never amounts.
+     *
+     * NPC EXCLUSION: the eligibility predicate is consulted per faction
+     * and NPC factions are skipped outright — no second decisions, and
+     * runNpcFactionDirector + the Phase 9 handicap block are untouched.
+     */
+    public void directorDecisionsPass() {
+        if (!factions.available()) return;
+        plugin.getLogger().info("ArgutusNpcs decisions pass (16:00, player factions, decisions only)");
+        for (var f : factions.allFactions()) {
+            if (!DecisionCadenceMath.secondPassEligible(phase9.isNpcFaction(f.id().toString()))) continue;
+            var entry = phase9.directorIfPresent(f.id().toString());
+            if (entry == null || entry.mandate == FactionDirectorMath.Mandate.OFF) continue;
+            if (!npcsEnabled(factionKey(f.id()))) continue; // §28 toggle — the 04:00 briefing already says so
+            if (DecisionCadenceMath.shouldResetSpent(entry.spentDay, town.dayIndex)) {
+                entry.spentDay = town.dayIndex; entry.spentToday = 0;
+            }
+            runPlayerDirector(entry, f);
+        }
+        save();
+    }
+
     private void runNpcFactionDirector(NpcFactionStore.FactionEntry entry, FactionsHook.FactionInfo f) {
         // Regency freezes expansion (politics wave owns transitions; storage honors them here).
         boolean regency = entry.control == ContributionMath.Control.REGENCY;
@@ -3914,6 +3975,12 @@ public final class NpcManager implements Listener {
                 default -> { }
             }
         }
+        // §46 (1.5.11) CHAIN COMPRESSION: the plan above was decided from a
+        // pre-pass snapshot — a citizen recruited by GROW_POPULATION lands
+        // unemployed, but ASSIGN_JOBS was never in that plan, so the chain
+        // used to stall a full day between links. Re-evaluate the chain on
+        // fresh facts, bounded, before the standing orders read the state.
+        advanceGrowthChain(entry, f, mandate, capitalAi, leaderOnline, pauseThreshold, reserveDays, claimCost);
         // STEWARD standing orders: wage-shortfall alert + request auto-approve under the value cap.
         if (capitalAi && (mandate == FactionDirectorMath.Mandate.STEWARD || mandate == FactionDirectorMath.Mandate.VICEROY)) {
             long unpaid = citizensOf(f.id()).stream().filter(r -> r.unpaidDays() > 0).count();
@@ -3934,6 +4001,69 @@ public final class NpcManager implements Listener {
                     && !"GOOD".equals(String.valueOf(r.getOrDefault("grade", "GOOD")))).count();
             if (worn > 0) NpcFactionStore.logActivity(entry, town.dayIndex, "MAINTAIN_ROADS", 0,
                     worn + " road segment(s) below grade — maintenance runs on the daily roads pass", "-", "-");
+        }
+    }
+
+    /**
+     * §46 (1.5.11) CHAIN COMPRESSION — bounded re-evaluation of the growth
+     * chain (housing → recruit → assign) within ONE decision pass. Each
+     * round re-decides from a FRESH dashboard through the same pure core
+     * (GrowthLoopMath.decide) and the same gates as the main pass —
+     * mandate, §44 capital AI switch, online-pause, directorCanSpend
+     * against the SHARED daily ledger — and executes only the chain
+     * steps (GROW_POPULATION, ASSIGN_JOBS).
+     *
+     * NO FABRICATION: decide() offers GROW_POPULATION only when real
+     * free beds exceed citizens (bedCapacityOf counts completed houses
+     * only — a house under construction contributes zero beds and is
+     * never consulted here), and ASSIGN_JOBS only for citizens who
+     * actually exist and are actually unemployed. Build progress is
+     * not touched: no project is started, stepped or completed by
+     * this loop beyond what the main pass's own steps already did.
+     *
+     * BOUND: DecisionCadenceMath.MAX_CHAIN_ROUNDS total chain
+     * evaluations per pass, counting the caller's plan as round 1,
+     * with the growth loop's own discipline as the exit — a round
+     * that lands no hire and assigns no job ends the chain.
+     */
+    private void advanceGrowthChain(NpcFactionStore.DirectorEntry entry, FactionsHook.FactionInfo f,
+                                    FactionDirectorMath.Mandate mandate, boolean capitalAi,
+                                    boolean leaderOnline, double pauseThreshold,
+                                    int reserveDays, double claimCost) {
+        int rounds = 1; // the caller's plan execution was round 1
+        boolean progressed = true; // the first re-evaluation IS the compression check
+        while (DecisionCadenceMath.chainMayContinue(rounds, progressed)) {
+            var dash = dashboardFor(f, false);
+            var plan = GrowthLoopMath.decide(dash, false, mandate, entry.posture,
+                    entry.populationTarget, reserveDays, true, claimCost);
+            boolean grow = plan.steps().contains(GrowthLoopMath.Step.GROW_POPULATION);
+            boolean assign = plan.steps().contains(GrowthLoopMath.Step.ASSIGN_JOBS);
+            if (!grow && !assign) return; // chain cannot advance — nothing is queued behind
+            progressed = false;
+            // Plan order: recruit first, then assign — a citizen recruited in
+            // this very round is unemployed by the time the assign step reads
+            // the roster, so both links can land in the same round.
+            if (grow && capitalAi) {
+                double fee = plugin.getConfig().getDouble("citizens.hire-fee", 50);
+                // Online-pause: no log here — GROW reaches a compression round
+                // only if round 1's plan already held it (mid-pass changes can
+                // shrink free beds / grow citizens, never flip the GROW gates
+                // on), so the pause was already logged by the main pass.
+                if (leaderOnline && fee > pauseThreshold) {
+                    // paused — same law as the main pass; progressed stays false
+                } else if (directorCanSpend(entry, fee) && hireCitizenForFaction(f)) {
+                    entry.spentToday += fee;
+                    NpcFactionStore.logActivity(entry, town.dayIndex, "HIRE_CITIZENS", fee,
+                            "Recruited toward target " + entry.populationTarget + " (same-pass chain)", "-", "-");
+                    progressed = true;
+                }
+            }
+            if (assign) {
+                int before = unemployedOf(citizensOf(f.id()));
+                directorAssignJobs(f, dash, false);
+                if (unemployedOf(citizensOf(f.id())) < before) progressed = true;
+            }
+            rounds++;
         }
     }
 

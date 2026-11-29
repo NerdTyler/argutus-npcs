@@ -6684,3 +6684,157 @@ first and this build's deploy dispatches after it. GitHub push
 prepared (unique manifest `/tmp/npcs1510-push-paths.nul`) but
 NOT executed — the NPCs pushes must land in order
 1.5.7 -> 1.5.8 -> 1.5.9 -> 1.5.10.
+
+## 46. Director decision cadence — the second daily pass + chain compression (NPCs 1.5.11 / 1.5.11-hybrid1, 2026-11-28, STAGED not deployed)
+
+Tyler's ruling (main chat, 2026-11-28 22:27 EST): "Can you speed
+up the decision making process slightly." His word is SLIGHTLY —
+a measured change, not a real-time Director. §46 delivers exactly
+two things: player-faction Directors get a SECOND decision pass
+per day, and within any decision pass the growth chain stops
+stalling a full day between its links. No economy number moves;
+nothing about amounts changes — only WHEN decisions may happen.
+
+### 46.1 The second pass: 16:00 Detroit, decisions only
+
+The full cycle stays at 04:00 America/Detroit, untouched. At
+16:00 Detroit, `NpcManager.directorDecisionsPass()` runs for
+PLAYER factions only. Its due rule (DecisionCadenceMath.
+secondPassDue, fired from minuteTick): the hour has arrived,
+today's FULL cycle has completed (decisions never precede the
+day's economy), the pass has not already run today (new TownStore
+watermark `lastDecisionsDate`, persisted as `last-decisions-date`,
+absent in pre-1.5.11 saves = never run), and the full cycle did
+not run in the same tick — a catch-up cycle at 16:0x earns its
+second look on the next minute tick, not instantly. The watermark
+is stamped AFTER the body succeeds, the §39 (MED-7) discipline:
+on failure the day stays unstamped and the next tick retries.
+
+DECISIONS ONLY, enforced structurally, not by commentary: the
+pass body reaches exactly one piece of machinery —
+runPlayerDirector, the same entry the 04:00 Director pass uses,
+behind the same gates in the same order (mandate not OFF, §28
+faction toggle, then the §44 per-town AI switches inside). It is
+a separate entry point into the Director machinery, NOT a copy
+of runDaily with pieces skipped: nothing in runDaily's economy
+or life-cycle is reachable from it — no wages, no stipends or
+pensions, no food consumption, no admin fees, no weekly tax, no
+aging/birth/death, no away-work simulation, no politics wave, no
+seeding. What it runs is the Director's own decision vocabulary:
+proposals/approvals under mandate, QUEUE_CLAIM advancement,
+directorAssignJobs, growth-loop recruiting, and project
+auto-start checks — the last riding inside directorSecureHousing
+(BuildEngine.checkAutoStart), exactly as at 04:00. Project
+EXECUTION progress (projectsDaily stepping) is not a decision
+and stays daily; build progress is not accelerated (§46.3).
+
+The contract is a pure routing table, logic/DecisionCadenceMath:
+every beat of the daily cycle is classified (economy / life-cycle
+/ decision / daily-simulation) and beatRuns(beat, passKind) says
+where it may fire. The full cycle runs every beat (today's
+behaviour); a DECISIONS_ONLY pass runs the two decision beats
+(DIRECTOR_DECISIONS, PROJECT_AUTOSTART) and nothing else.
+
+### 46.2 Shared daily budgets — caps stay DAILY, not per-pass
+
+The Director's spent ledger is keyed to the day counter:
+DirectorEntry.spentDay vs TownStore.dayIndex, reset only when
+the counter moves. The counter advances once, on the 04:00
+cycle; between 04:00 and 16:00 it does not move. The decisions
+pass runs the same reset line (via DecisionCadenceMath.
+shouldResetSpent) and at 16:00 it is a NO-OP — pass 1's
+spentToday stands, and FactionDirectorMath.withinBudget (the
+gate directorCanSpend calls, unchanged) binds pass 2 with the
+same daily cap AND the same per-action cap. The citizen target,
+claim caps, and every other daily limit likewise stay daily.
+The 16:00 pass can therefore never spend a second daily budget;
+it can only spend what the day had left.
+
+### 46.3 Honest chain compression
+
+The stall: decide() plans from a pre-pass snapshot. When
+GROW_POPULATION recruited, the new citizen landed unemployed —
+but ASSIGN_JOBS was never in that plan (unemployed was 0 when
+the plan was drawn), so assignment waited for the next pass: a
+full day between chain links. §46 adds advanceGrowthChain,
+called from runPlayerDirector after the plan's steps execute:
+bounded RE-EVALUATION of the chain on fresh dashboards through
+the same pure decide() and the same gates (mandate, §44 capital
+switch, online-pause, the shared budget ledger), executing only
+the chain steps (GROW_POPULATION, ASSIGN_JOBS) — recruit first,
+then assign, so a citizen recruited in a round is assignable in
+that same round.
+
+The bound: DecisionCadenceMath.MAX_CHAIN_ROUNDS = 3 TOTAL chain
+evaluations per pass, counting the pass's own decide() as
+round 1 (at most two re-evaluations) — the chain has three
+links; three evaluations let every link land in one pass and
+no more. The exit is the growth loop's own discipline: a round
+that lands no hire and assigns no job ends the chain
+(chainMayContinue: progress AND rounds unspent).
+
+NO FABRICATION: compression re-decides from real state only.
+decide() offers GROW_POPULATION solely when free beds exceed
+citizens, and the bed count (bedCapacityOf) is bedded citizens
++ COMPLETED houses — a house under construction contributes
+zero beds and its state is never an input to the readiness
+predicate (DecisionCadenceMath.housingReady takes freeBeds
+only, deliberately no projectActive parameter). An unbuilt plot
+counts for nothing; build progress itself is never advanced by
+the compression loop.
+
+### 46.4 NPC factions untouched
+
+The 16:00 pass iterates factions through DecisionCadenceMath.
+secondPassEligible(isNpcFaction) — NPC factions are skipped
+outright and receive no second decisions. runNpcFactionDirector
+and the Phase 9 handicap block (incl. the 0.7× build-cadence
+factor in FactionDirectorMath.Handicap) are byte-for-byte
+untouched by this section; the diff contains no NPC-path change.
+
+### 46.5 Tests
+
+DecisionCadenceMathTest (12 tests, pure, against the PRODUCTION
+cores — the beat table, FactionDirectorMath.withinBudget, and
+GrowthLoopMath.decide):
+
+- Beat routing: every economy beat (WAGES, PENSIONS,
+  FOOD_CONSUMPTION, ADMIN_FEES, WEEKLY_TAX) and life-cycle beat
+  (AGING, BIRTHS_AND_FAMILY) runs on FULL_DAILY and never on
+  DECISIONS_ONLY; the two decision beats run on both; every beat
+  is classified and the full cycle runs all of them.
+- NO-DOUBLE-PAY proof: a simulated day containing both passes,
+  counted over the routing table — every economy and life-cycle
+  beat fires EXACTLY ONCE, decision beats fire twice (a claim
+  queueing or assignment CAN happen at 16:00; wages/stipends/
+  food are never charged twice).
+- Budget sharing: same day counter = carry-over, no reset; with
+  400 of the 500 daily cap spent at 04:00, a 150 action at 16:00
+  is refused through the production withinBudget gate, 100 is
+  allowed, and the 250 per-action cap binds pass 2 as pass 1;
+  a moved counter (next day) resets the ledger.
+- Due rule + NPC exclusion: due only at hour ≥ 16, full cycle
+  done, not already run, not same-tick; secondPassEligible is
+  false for NPC factions, true for player factions.
+- Compression: with housing pre-existing (6 beds, 4 citizens),
+  round 1 recruits (no ASSIGN_JOBS in the plan — the old stall),
+  the re-evaluation assigns the just-recruited citizen in the
+  SAME pass, inside the bound. With beds == citizens and a house
+  UNDER CONSTRUCTION (projectActive), decide() withholds
+  GROW_POPULATION and names the beds brake — no fabrication —
+  while assigning existing citizens still runs. The bound (3)
+  and the no-progress exit are pinned directly.
+
+Baseline 568 → 580 per variant, both trees green.
+
+### 46.6 Staging / push state
+
+Stage-only: jars staged as `.new` beside the live jars
+(staged-cadence/ locally), nothing deployed, no server
+restarted — deploys dispatch separately. The known vanilla
+shutdown-save defect (NoClassDefFoundError in the store's
+AtomicFiles on disable) is deliberately NOT touched by this
+build; it is a separate fix Tyler has not ordered. GitHub push
+prepared (unique manifest `/tmp/npcs1511-push-paths.nul`) but
+NOT executed — the NPCs pushes must land in order
+1.5.7 -> 1.5.8 -> 1.5.9 -> 1.5.10 -> 1.5.11.

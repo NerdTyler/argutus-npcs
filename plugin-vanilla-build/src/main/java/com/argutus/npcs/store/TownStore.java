@@ -31,6 +31,7 @@ public final class TownStore {
     public final List<String> departures = new ArrayList<>();                          // "factionId|npc|destName|reasons|date" recent departure log
     public final List<String> events = new ArrayList<>();                              // gazette event log: "epochMillis|type|npc|actor|detail" (capped)
     public String lastDailyDate = "";
+    public String lastDecisionsDate = ""; // §46 (1.5.11): watermark for the 16:00 decisions-only Director pass
     public String lastWeeklyTaxDate = "";
     // v1.1 (SPEC SS28): routes/ships/prisoners/requests/plague/caravans/crime + the global day counter.
     public final List<Map<String, Object>> routes = new ArrayList<>();                 // transport routes (all modes)
@@ -80,6 +81,7 @@ public final class TownStore {
         if (!file.exists()) return;
         YamlConfiguration y = YamlConfiguration.loadConfiguration(file);
         lastDailyDate = y.getString("last-daily-date", "");
+        lastDecisionsDate = y.getString("last-decisions-date", "");
         lastWeeklyTaxDate = y.getString("last-weekly-tax-date", "");
         dayIndex = y.getLong("day-index", 0);
         for (Map<?, ?> m : y.getMapList("routes")) routes.add(cast(m));
@@ -162,6 +164,7 @@ public final class TownStore {
     public void save() throws IOException {
         YamlConfiguration y = new YamlConfiguration();
         y.set("last-daily-date", lastDailyDate);
+        y.set("last-decisions-date", lastDecisionsDate);
         y.set("last-weekly-tax-date", lastWeeklyTaxDate);
         y.set("day-index", dayIndex);
         y.set("routes", routes);
