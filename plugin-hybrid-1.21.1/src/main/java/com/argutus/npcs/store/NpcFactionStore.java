@@ -314,6 +314,8 @@ public final class NpcFactionStore {
     public final Map<String, MemberEntry> members = new LinkedHashMap<>();        // "factionId|playerUuid" -> membership book (wave 2)
     public final List<BallotEntry> ballots = new ArrayList<>();                   // open + recently closed ballots (wave 2)
     public boolean seeded = false;
+    /** §42 (1.5.7): the capital site survey's spiral cursor — the next candidate index to evaluate. Persisted so the widened search resumes across daily cycles instead of restarting at spawn. Absent in pre-1.5.7 books = 0 (survey starts at the center). */
+    public long seedSurveyCursor = 0;
 
     public MemberEntry member(String factionId, String playerUuid) {
         return members.computeIfAbsent(factionId + "|" + playerUuid, k -> {
@@ -350,6 +352,7 @@ public final class NpcFactionStore {
         if (!file.exists()) return;
         YamlConfiguration y = YamlConfiguration.loadConfiguration(file);
         seeded = y.getBoolean("seeded", false);
+        seedSurveyCursor = y.getLong("seed-survey-cursor", 0);
         for (Map<?, ?> m : y.getMapList("npc-factions")) {
             Map<String, Object> mm = cast(m);
             FactionEntry e = FactionEntry.fromMap(mm);
@@ -380,6 +383,7 @@ public final class NpcFactionStore {
     public void save() throws IOException {
         YamlConfiguration y = new YamlConfiguration();
         y.set("seeded", seeded);
+        y.set("seed-survey-cursor", seedSurveyCursor);
         List<Map<String, Object>> nf = new ArrayList<>();
         for (FactionEntry e : npcFactions.values()) nf.add(e.toMap());
         y.set("npc-factions", nf);

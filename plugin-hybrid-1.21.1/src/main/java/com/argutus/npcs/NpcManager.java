@@ -82,6 +82,11 @@ public final class NpcManager implements Listener {
     private final com.argutus.npcs.hook.VaultEconomyHook vaultEconomy;
     private final com.argutus.npcs.hook.FactionsSubSeams factionsSubSeams;
     private final com.argutus.npcs.hook.CrownSubSeams crownSubSeams;
+    // §42 (1.5.7): the shared site survey (capital seeding + §36 town
+    // founding) and its per-daily-cycle chunk-generation budget.
+    private final com.argutus.npcs.build.SiteSurvey siteSurvey;
+    private com.argutus.npcs.logic.SiteSurveyMath.Budget surveyBudget;
+    private long surveyBudgetDay = Long.MIN_VALUE;
     private NamespacedKey pdcKey;
 
     final Map<UUID, NpcRecord> records = new LinkedHashMap<>();
@@ -131,6 +136,26 @@ public final class NpcManager implements Listener {
                     return e == null || e.terraform; // §35: no Director entry (NPC factions) = terraform ON, per the ruling's default
                 });
         this.towns = new TownManager(this); // §36 (1.5.0): multiple towns per faction
+        this.siteSurvey = new com.argutus.npcs.build.SiteSurvey(plugin, factions); // §42 (1.5.7)
+    }
+
+    /** §42: the shared site survey (one implementation, two callers — seeding + town founding). */
+    public com.argutus.npcs.build.SiteSurvey siteSurvey() { return siteSurvey; }
+
+    /**
+     * §42: the per-daily-cycle chunk-generation budget, shared by the
+     * seeding survey and the town-founding site checks. Refreshes
+     * when the day index turns (the enable-time seeding call and the
+     * same day's daily pass share one budget — the cap is a per-day
+     * generation bound, not a per-call one).
+     */
+    public com.argutus.npcs.logic.SiteSurveyMath.Budget surveyBudget() {
+        if (surveyBudget == null || surveyBudgetDay != town.dayIndex) {
+            surveyBudgetDay = town.dayIndex;
+            surveyBudget = new com.argutus.npcs.logic.SiteSurveyMath.Budget(siteSurvey.generationBudgetCap());
+            siteSurvey.beginCycle();
+        }
+        return surveyBudget;
     }
 
     // ------------------------------------------------------------ v1.1 life stages
@@ -238,7 +263,7 @@ public final class NpcManager implements Listener {
         for (var f : factions.allFactions()) {
             recalcTier(f);
             checkNpcCompanies(f);
-            build.checkAutoStart(f, tierOf(f.id()), industriesOfFaction(f.id()));
+            if (towns.capitalAiEnabled(f.id())) build.checkAutoStart(f, tierOf(f.id()), industriesOfFaction(f.id()));
         }
     }
 
@@ -682,7 +707,7 @@ public final class NpcManager implements Listener {
         if (kind == NpcKind.CITIZEN) NpcEvents.citizenJoined(plugin, r.name(), player.getName(), detail);
         else NpcEvents.hired(plugin, r.name(), player.getName(), detail);
         // "As soon as possible": a fresh citizen can tip a faction to Town tier and trigger founding.
-        if (f != null) { recalcTier(f); checkNpcCompanies(f); build.checkAutoStart(f, tierOf(f.id()), industriesOfFaction(f.id())); }
+        if (f != null) { recalcTier(f); checkNpcCompanies(f); if (towns.capitalAiEnabled(f.id())) build.checkAutoStart(f, tierOf(f.id()), industriesOfFaction(f.id())); }
         return null;
     }
 
@@ -803,7 +828,7 @@ public final class NpcManager implements Listener {
         // Mirror the citizen-hire wake-up: a fresh citizen can tip a tier or complete an industry.
         recalcTier(f);
         checkNpcCompanies(f);
-        build.checkAutoStart(f, tierOf(f.id()), industriesOfFaction(f.id()));
+        if (towns.capitalAiEnabled(f.id())) build.checkAutoStart(f, tierOf(f.id()), industriesOfFaction(f.id()));
         save();
         return null;
     }
@@ -1875,7 +1900,7 @@ public final class NpcManager implements Listener {
                 factionTiers.put(fid, tier);
                 postFlavorContracts(f, tier);
                 checkNpcCompanies(f);
-                build.checkAutoStart(f, tier, industriesOfFaction(fid));
+                if (towns.capitalAiEnabled(fid)) build.checkAutoStart(f, tier, industriesOfFaction(fid));
             }
         }
         runNpcCompanyDirectors();
@@ -2467,6 +2492,9 @@ public final class NpcManager implements Listener {
     /** Autonomous founding check — runs on the daily cycle and whenever a citizen joins. */
     public void checkNpcCompanies(FactionsHook.FactionInfo f) {
         if (!companies.available() || f == null) return;
+        // §44 (1.5.9): NPC-company formation is a Director decision seated at the capital —
+        // inert while the capital town's AI is OFF.
+        if (!towns.capitalAiEnabled(f.id())) return;
         PopulationTiers.Tier tier = tierOf(f.id());
         if (!PopulationTiers.npcCompanyEligible(tier)) return;
         int maxServer = plugin.getConfig().getInt("npc-companies.max-server", 6);
@@ -3374,7 +3402,11 @@ public final class NpcManager implements Listener {
     }
 
     private int foodUnitsOf(UUID factionId) {
-        Map<String, String> store = town.storeFor(factionKey(factionId));
+        return foodUnitsOfStore(town.storeFor(factionKey(factionId)));
+    }
+
+    /** Edible units in one store's food chest — the foodUnitsOf accounting (raw wheat is not edible and counts as zero), addressed by store so a §36 town reads its OWN food chest. The capital's store IS the faction store, so the capital reads exactly what foodUnitsOf reads. */
+    private int foodUnitsOfStore(Map<String, String> store) {
         Inventory inv = BuildEngine.chestInventoryAt(store.getOrDefault("food", ""));
         if (inv == null) return 0;
         int units = 0;
@@ -3387,6 +3419,125 @@ public final class NpcManager implements Listener {
         if (citizens <= 0) return Integer.MAX_VALUE;
         double perDay = citizens * plugin.getConfig().getDouble("citizens.food-units-per-day", 2);
         return FoodMath.daysOfFood(foodUnitsOf(factionId), perDay);
+    }
+
+    // ------------------------------------------------------------ §45 (1.5.10): Town Needs rollup — READ-ONLY
+
+    /**
+     * The Town Needs report for one town (SPEC §45): materials, food
+     * and money, computed from the same live stores the Director
+     * already uses — the town's own chests, its planner queue, the
+     * faction treasury, the Director's claim queue and contract
+     * prices. READ-ONLY by construction: it opens chest inventories
+     * to count them and reads stores through their non-creating
+     * lookups (directorIfPresent, never directorFor); it posts no
+     * contract, buys no claim, moves no item, writes no record.
+     */
+    public NeedsMath.Report townNeedsReport(Town t) {
+        UUID fid = UUID.fromString(t.factionId);
+        FactionsHook.FactionInfo f = factions.available() ? factions.byId(fid) : null;
+        Map<String, String> store = towns.storeFor(t);
+        Map<String, Integer> townChestTotals = BuildEngine.chestTotals(
+                BuildEngine.chestInventoryAt(store.getOrDefault("material", "")));
+
+        // ---- MATERIALS: active projects draw their remaining bill; queued projects are the town plan.
+        List<NeedsMath.ProjectNeed> active = new ArrayList<>();
+        List<NeedsMath.ProjectNeed> queued = new ArrayList<>();
+        String activeTemplate = null;
+        for (Map<String, Object> p : town.projects) {
+            if (!"ACTIVE".equals(p.get("state"))) continue;
+            Object stamped = p.get("town-id");
+            boolean mine = t.id.equals(String.valueOf(stamped))
+                    || (t.capital && (stamped == null || String.valueOf(stamped).isBlank())
+                        && fid.toString().equals(String.valueOf(p.get("faction-id")))); // pre-§36 projects are the capital's
+            if (!mine) continue;
+            String[] entries = String.valueOf(p.getOrDefault("blocks", "")).split(" ");
+            int placed = p.get("placed") instanceof Number n ? n.intValue() : 0;
+            Map<String, Integer> remaining = NeedsMath.remainingBill(entries, placed);
+            Map<String, Integer> have = BuildEngine.chestTotals(BuildEngine.chestInventoryAt(
+                    build.storeForProject(p, fid).getOrDefault("material", "")));
+            String template = String.valueOf(p.getOrDefault("template", "?"));
+            String label = template + (p.get("kind") != null && !"BUILDING".equals(String.valueOf(p.get("kind")))
+                    ? " (" + String.valueOf(p.get("kind")).toLowerCase() + ")" : "");
+            active.add(new NeedsMath.ProjectNeed(label, "ACTIVE", NeedsMath.itemNeeds(remaining, have)));
+            if ("BUILDING".equals(String.valueOf(p.getOrDefault("kind", "BUILDING")))) activeTemplate = template;
+        }
+        if (f != null) {
+            var queue = TownPlanner.buildQueue(towns.townTier(t), f.governmentId(), f.doctrineId(),
+                    towns.industriesOfTown(t), townChestTotals);
+            Map<String, Integer> doneCounts = new HashMap<>();
+            boolean activeSkipped = false;
+            for (TownPlanner.Project qp : queue) {
+                // The project already underway is reported as ACTIVE — never again as queued.
+                if (!activeSkipped && activeTemplate != null && qp.template().equals(activeTemplate)) { activeSkipped = true; continue; }
+                int done = doneCounts.computeIfAbsent(qp.template(), x -> completedCountForNeeds(t, fid, x));
+                if (done > 0) { doneCounts.put(qp.template(), done - 1); continue; } // multiset subtraction, as checkAutoStartScoped
+                queued.add(new NeedsMath.ProjectNeed(qp.template(), "QUEUED",
+                        NeedsMath.itemNeeds(qp.bill(), townChestTotals)));
+            }
+        }
+
+        // ---- FOOD: the town's own food chest, its own mouths, the Director's open food contracts.
+        int stock = foodUnitsOfStore(store);
+        int citizens = towns.citizensOfTown(t).size();
+        int workers = towns.recordsOfTown(t, NpcKind.WORKER).size();
+        double consumption = citizens * plugin.getConfig().getDouble("citizens.food-units-per-day", 2)
+                + workers * plugin.getConfig().getDouble("workers.food-units-per-day", 2);
+        List<NeedsMath.ContractLine> contracts = new ArrayList<>();
+        if (companies.available()) {
+            for (CompaniesHook.ContractInfo ct : companies.openContracts()) {
+                if (!"FACTION".equals(ct.posterType()) || !fid.equals(ct.posterId())) continue;
+                if (!"DELIVERY".equals(ct.kind())) continue;
+                Material m = Material.matchMaterial(ct.item());
+                if (m == null || !m.isEdible()) continue; // food-reserve contracts are for food; material contracts are not
+                contracts.add(new NeedsMath.ContractLine(ct.item(), ct.amount(), ct.delivered(), ct.reward()));
+            }
+        }
+        NeedsMath.FoodNeed food = new NeedsMath.FoodNeed(stock, consumption,
+                NeedsMath.reserveDays(stock, consumption), contracts);
+
+        // ---- MONEY: the shared faction treasury vs this town's bills + everything the Director has queued.
+        List<NeedsMath.Obligation> obligations = new ArrayList<>();
+        double wageBill = 0;
+        for (NpcRecord r : towns.recordsOfTown(t, null)) {
+            if (r.state() == NpcState.PRISONER || r.state() == NpcState.DISABLED) continue; // the daily pay loop skips both
+            if (isChild(r)) continue; // children draw food, never a wage
+            var mods = modifiersFor(r);
+            if (isElder(r)) wageBill += GenerationMath.pensionAmount(mods.dailyWage(),
+                    plugin.getConfig().getDouble("generations.pension-fraction-of-wage", 0.4));
+            else wageBill += Math.round(mods.dailyWage() * 100.0) / 100.0;
+        }
+        if (wageBill > 0) obligations.add(new NeedsMath.Obligation(
+                "Next daily wage bill — " + t.name + "'s roster", wageBill));
+        var entry = phase9.directorIfPresent(fid.toString()); // non-creating: a report must not mint a Director book
+        int queuedClaims = entry == null ? 0 : entry.claimQueue.size();
+        if (queuedClaims > 0) obligations.add(new NeedsMath.Obligation(
+                "Queued claim buys — faction queue (" + queuedClaims + " claim" + (queuedClaims == 1 ? "" : "s") + ")",
+                NeedsMath.claimQueueCost(queuedClaims, plugin.getConfig().getDouble("npc-faction.claim-cost", 50))));
+        double matCap = plugin.getConfig().getDouble("director.material-contract-cap", 200);
+        for (NeedsMath.ProjectNeed qp : queued) {
+            double price = NeedsMath.priceShortfall(qp.shortfall(), 2.0, matCap);
+            if (price > 0) obligations.add(new NeedsMath.Obligation(
+                    "Materials contract — " + qp.template().replace('_', ' ') + " (Director's price)", price));
+        }
+        NeedsMath.MoneyNeed money = new NeedsMath.MoneyNeed(f != null,
+                f != null ? f.treasuryBalance() : 0, obligations);
+
+        return new NeedsMath.Report(t.name, f != null ? f.name() : t.factionId, active, queued, food, money);
+    }
+
+    /** Completed builds of one template in one town's own history — town-stamped completions, plus the capital's pre-§36 unstamped ones. */
+    private int completedCountForNeeds(Town t, UUID fid, String template) {
+        int n = build.completedCountForTown(t.id, template);
+        if (t.capital) {
+            for (Map<String, Object> p : town.projects) {
+                Object stamped = p.get("town-id");
+                if ((stamped == null || String.valueOf(stamped).isBlank())
+                        && fid.toString().equals(String.valueOf(p.get("faction-id")))
+                        && template.equals(p.get("template")) && "COMPLETE".equals(p.get("state"))) n++;
+            }
+        }
+        return n;
     }
 
     private int unemployedOf(List<NpcRecord> citizens) {
@@ -3480,45 +3631,49 @@ public final class NpcManager implements Listener {
             plugin.getLogger().warning("Phase 9: PARTIAL seed — " + phase9.npcFactions.size() + " of " + want
                     + " intended NPC factions landed. seeded flag stays DOWN; the daily cycle will retry for the rest (never force-claimed).");
         } else {
+            save(); // §42: persist the advanced survey cursor even on a fruitless pass, so the walk resumes where it stopped
             plugin.getLogger().warning("Phase 9 seeding found no suitable land — will retry on the next daily cycle (never force-claimed).");
         }
     }
 
+    /**
+     * §42 (1.5.7): the capital search is the shared SITE SURVEY now
+     * (build/SiteSurvey + logic/SiteSurveyMath) — a deterministic
+     * spiral out from world spawn to director.seeding.site-search-
+     * max-radius, resumable across daily cycles through the
+     * persisted cursor, judging terrain with the relaxed §35
+     * suitability (forest + levelable slopes qualify; water, lava,
+     * foreign claims, spawn protection and unlevelable slopes
+     * refuse) and generating ungenerated candidate chunks against
+     * the per-cycle budget. There is NO distance law: the old
+     * capital-min-distance-blocks (750) respectful distance from
+     * spawn, faction homes and seeded capitals was REMOVED by
+     * Tyler's 2026-11-28 20:32 ruling ("cities to be whatever
+     * distance apart") — a capital may now be founded immediately
+     * beside another faction's claims; only the claims themselves
+     * refuse it. SPEC §42.5 lists every removed distance rule.
+     * The pre-§42 search — 40 random annulus rolls, loaded chunks
+     * only, no terrain judgement — is SPEC §42.1's audit record.
+     */
     private Location findCapitalLocation() {
         World world = Bukkit.getWorlds().isEmpty() ? null : Bukkit.getWorlds().get(0);
         if (world == null) return null;
-        int minDist = plugin.getConfig().getInt("npc-faction.capital-min-distance-blocks", 750);
-        int maxTry = plugin.getConfig().getInt("npc-faction.capital-search-tries", 40);
         Location spawn = world.getSpawnLocation();
-        List<FactionsHook.FactionInfo> all = factions.allFactions();
-        for (int t = 0; t < maxTry; t++) {
-            double angle = random.nextDouble() * Math.PI * 2;
-            double dist = minDist + random.nextDouble() * minDist;
-            int x = spawn.getBlockX() + (int) (Math.cos(angle) * dist);
-            int z = spawn.getBlockZ() + (int) (Math.sin(angle) * dist);
-            // Hybrid (Youer) region accessor throws on unloaded regions — only
-            // evaluate candidates in loaded chunks, and never let one bad
-            // candidate kill the search (Phase 9 deploy fix, 2026-11-27).
-            if (!world.isChunkLoaded(x >> 4, z >> 4)) continue;
-            int topY;
-            try { topY = world.getHighestBlockYAt(x, z); }
-            catch (RuntimeException e) { continue; }
-            Location cand = new Location(world, x, topY + 1, z);
-            if (factions.claimOwnerAt(cand) != null) continue;
-            boolean tooClose = false;
-            for (var f : all) {
-                if (!f.hasHome() || !f.homeWorld().equals(world.getName())) continue;
-                if (Math.hypot(f.homeX() - x, f.homeZ() - z) < minDist) { tooClose = true; break; }
-            }
-            if (tooClose) continue;
-            for (var e : phase9.npcFactions.values()) {
-                Location cap = BuildEngine.parseLoc(e.capitalRef);
-                if (cap != null && cap.getWorld() != null && cap.getWorld().equals(world)
-                        && cap.distance(cand) < minDist) { tooClose = true; break; }
-            }
-            if (!tooClose) return cand;
-        }
-        return null;
+        java.util.Set<String> foreign = siteSurvey.foreignClaimChunks(world.getName(), null);
+        var budget = surveyBudget();
+        var result = siteSurvey.surveyCapital(world, spawn.getBlockX(), spawn.getBlockZ(),
+                phase9.seedSurveyCursor, budget, foreign);
+        phase9.seedSurveyCursor = result.location() == null && result.exhausted() ? 0 : result.endCursor();
+        plugin.getLogger().info("Phase 9 site survey (§42): evaluated " + result.evaluated()
+                + " candidate(s), deferred " + result.deferred() + " (chunk budget), generated "
+                + siteSurvey.generatedThisCycle() + " chunk(s) this cycle (budget "
+                + budget.spent() + "/" + budget.cap() + "), cursor at " + result.endCursor()
+                + " (~" + com.argutus.npcs.logic.SiteSurveyMath.approxRadius(result.endCursor(), siteSurvey.stepBlocks())
+                + " blocks out)" + (result.location() != null ? " — site found at "
+                + result.location().getBlockX() + "," + result.location().getBlockZ() + "."
+                : result.exhausted() ? " — survey exhausted the max radius; cursor wraps for the next cycle."
+                : " — no site this cycle; the survey resumes from the cursor next cycle."));
+        return result.location();
     }
 
     private boolean seedOneNpcFaction(String governmentId) {
@@ -3642,20 +3797,26 @@ public final class NpcManager implements Listener {
             } catch (IllegalArgumentException ignored) {}
         }
         final double pBuild = personaBuild, pCompany = personaCompany;
+        // §44 (1.5.9): the CAPITAL town's AI switch gates every capital-seated step below
+        // (food/housing stores, growth hires landing in the capital, state companies, claim
+        // buying — its anchor is unattributable to a town, so the capital's flag rules it).
+        // ASSIGN_JOBS is NOT wrapped: it filters per citizen by their own town's switch.
+        boolean capitalAi = FactionDirectorMath.aiDecides(towns.capitalAiEnabled(f.id()), FactionDirectorMath.Mandate.VICEROY);
         // Government flavor (light touches, honestly scoped): Collective equalizes first —
         // it runs the jobs step before any founding; Warband keeps a guard share posted.
         for (GrowthLoopMath.Step step : plan.steps()) {
             switch (step) {
-                case SECURE_FOOD -> directorSecureFood(f, dash, null, entry);
-                case SECURE_HOUSING -> directorSecureHousing(f, dash, null, entry, true);
+                case SECURE_FOOD -> { if (capitalAi) directorSecureFood(f, dash, null, entry); }
+                case SECURE_HOUSING -> { if (capitalAi) directorSecureHousing(f, dash, null, entry, true); }
                 case GROW_POPULATION -> {
-                    if (dash.citizens() < h.citizenCap() && random.nextDouble() < h.buildCadenceMult() * pBuild) {
+                    if (capitalAi && dash.citizens() < h.citizenCap() && random.nextDouble() < h.buildCadenceMult() * pBuild) {
                         if (hireCitizenForFaction(f)) NpcFactionStore.logFaction(entry, town.dayIndex,
                                 "Recruited a citizen from the unaligned pool (handicapped cadence; cap " + h.citizenCap() + ").");
                     }
                 }
                 case ASSIGN_JOBS -> directorAssignJobs(f, dash, gov.equals("warband"));
                 case FOUND_STATE_COMPANY -> {
+                    if (!capitalAi) break;
                     if (random.nextDouble() > pCompany) { NpcFactionStore.logFaction(entry, town.dayIndex, "Persona " + entry.persona + " has little appetite for a new state company today — founding deferred."); break; }
                     int max = plugin.getConfig().getInt("npc-faction.state-company-max", 2);
                     double cap = plugin.getConfig().getDouble("director.state-company-budget-cap", 1000);
@@ -3664,12 +3825,12 @@ public final class NpcManager implements Listener {
                     if (done != null) NpcFactionStore.logFaction(entry, town.dayIndex, "Founded state company: " + done);
                 }
                 case EXPAND_TERRITORY -> {
-                    if (directorBuyClaim(f, dash, claimCost)) {
+                    if (capitalAi && directorBuyClaim(f, dash, claimCost)) {
                         entry.lastExpansionDay = town.dayIndex;
-                        NpcFactionStore.logFaction(entry, town.dayIndex, "Claimed a contiguous chunk (treasury held claim cost + reserve floor).");
+                        NpcFactionStore.logFaction(entry, town.dayIndex, "Claimed a chunk (treasury held claim cost + reserve floor).");
                     }
                 }
-                case QUEUE_INSTITUTION -> directorInstitutions(f, null, entry, true);
+                case QUEUE_INSTITUTION -> { if (capitalAi) directorInstitutions(f, null, entry, true); }
                 default -> { }
             }
         }
@@ -3707,11 +3868,17 @@ public final class NpcManager implements Listener {
         entry.lastPauseReason = plan.pauseReasons().isEmpty() ? "" : plan.pauseReasons().get(0);
         boolean leaderOnline = f.leader() != null && Bukkit.getPlayer(f.leader()) != null;
         double pauseThreshold = plugin.getConfig().getDouble("director.online-pause-threshold", 100);
+        // §44 (1.5.9): the CAPITAL town's AI switch gates every capital-seated step below
+        // (food/housing stores, growth hires landing in the capital, state companies, claim
+        // queueing — the expansion anchor is unattributable to a town, so the capital rules
+        // it) and the standing orders. ASSIGN_JOBS filters per citizen by their own town.
+        boolean capitalAi = FactionDirectorMath.aiDecides(towns.capitalAiEnabled(f.id()), mandate);
         for (GrowthLoopMath.Step step : plan.steps()) {
             switch (step) {
-                case SECURE_FOOD -> { if (mandate != FactionDirectorMath.Mandate.ADVISOR) directorSecureFood(f, dash, entry, null); }
-                case SECURE_HOUSING -> { if (mandate != FactionDirectorMath.Mandate.ADVISOR) directorSecureHousing(f, dash, entry, null, false); }
+                case SECURE_FOOD -> { if (capitalAi && mandate != FactionDirectorMath.Mandate.ADVISOR) directorSecureFood(f, dash, entry, null); }
+                case SECURE_HOUSING -> { if (capitalAi && mandate != FactionDirectorMath.Mandate.ADVISOR) directorSecureHousing(f, dash, entry, null, false); }
                 case GROW_POPULATION -> {
+                    if (!capitalAi) break;
                     // VICEROY only (decide() already gates); online-pause applies to the hire fee.
                     double fee = plugin.getConfig().getDouble("citizens.hire-fee", 50);
                     if (leaderOnline && fee > pauseThreshold) {
@@ -3725,15 +3892,15 @@ public final class NpcManager implements Listener {
                 }
                 case ASSIGN_JOBS -> directorAssignJobs(f, dash, false);
                 case FOUND_STATE_COMPANY -> {
-                    if (mandate == FactionDirectorMath.Mandate.VICEROY) {
+                    if (capitalAi && mandate == FactionDirectorMath.Mandate.VICEROY) {
                         String done = foundStateCompany(f, entry.stateCompanyMax, entry.stateCompanyBudgetCap,
                                 entry.industryWhitelist, null);
                         if (done != null) NpcFactionStore.logActivity(entry, town.dayIndex, "FOUND_COMPANY", 0, done, "-", "-");
                     }
                 }
                 case QUEUE_CLAIM -> {
-                    Location loc = factions.nextExpansionLocation(f.id(),
-                            f.hasHome() ? Bukkit.getWorld(f.homeWorld()) : (Bukkit.getWorlds().isEmpty() ? null : Bukkit.getWorlds().get(0)));
+                    Location loc = capitalAi ? factions.nextExpansionLocation(f.id(),
+                            f.hasHome() ? Bukkit.getWorld(f.homeWorld()) : (Bukkit.getWorlds().isEmpty() ? null : Bukkit.getWorlds().get(0))) : null;
                     if (loc != null && entry.claimQueue.size() < 5) {
                         String q = loc.getWorld().getName() + "," + loc.getBlockX() + "," + loc.getBlockZ() + "," + town.dayIndex;
                         if (entry.claimQueue.stream().noneMatch(s -> s.startsWith(loc.getWorld().getName() + "," + loc.getBlockX() + "," + loc.getBlockZ()))) {
@@ -3743,12 +3910,12 @@ public final class NpcManager implements Listener {
                         }
                     }
                 }
-                case QUEUE_INSTITUTION -> { if (mandate != FactionDirectorMath.Mandate.ADVISOR) directorInstitutions(f, entry, null, false); }
+                case QUEUE_INSTITUTION -> { if (capitalAi && mandate != FactionDirectorMath.Mandate.ADVISOR) directorInstitutions(f, entry, null, false); }
                 default -> { }
             }
         }
         // STEWARD standing orders: wage-shortfall alert + request auto-approve under the value cap.
-        if (mandate == FactionDirectorMath.Mandate.STEWARD || mandate == FactionDirectorMath.Mandate.VICEROY) {
+        if (capitalAi && (mandate == FactionDirectorMath.Mandate.STEWARD || mandate == FactionDirectorMath.Mandate.VICEROY)) {
             long unpaid = citizensOf(f.id()).stream().filter(r -> r.unpaidDays() > 0).count();
             if (unpaid > 0) NpcFactionStore.logActivity(entry, town.dayIndex, "ALERT", 0,
                     "Wage shortfall: " + unpaid + " citizen(s) unpaid — payroll health in the briefing", "-", "-");
@@ -3780,6 +3947,8 @@ public final class NpcManager implements Listener {
                 + " · Beds: " + dash.beds() + " for " + dash.citizens() + " citizens (" + dash.freeBeds() + " free)");
         b.add("Jobs: " + dash.unemployed() + " unemployed · Treasury: " + (long) dash.treasury()
                 + " (reserve floor " + (long) dash.reserveFloor() + (dash.belowReserveFloor() ? " — BELOW FLOOR" : " — held") + ")");
+        // §44 (1.5.9): the briefing lists each town with its AI state — a silenced town is named, never a mystery.
+        if (!towns.townsOf(f.id()).isEmpty()) b.add("Faction AI by town: " + townAiSummary(f.id()));
         long arrivals = town.migrations.values().stream()
                 .filter(m -> f.id().toString().equals(String.valueOf(m.get("dest-faction")))).count();
         b.add("Migration: " + arrivals + " tracked arrival(s) · pull score " + (f == null ? 0 : (long) pullScore(f, null)));
@@ -3888,12 +4057,15 @@ public final class NpcManager implements Listener {
         for (NpcRecord r : citizens) {
             if (want.isEmpty()) return;
             if (isChild(r) || isElder(r) || r.role() != NpcRole.RESIDENT || r.state() != NpcState.ACTIVE) continue;
+            // §44 (1.5.9): job assignment is decided per citizen BY THEIR TOWN — a citizen of an
+            // AI-OFF town is never re-roled by the Director (and consumes no want doing it).
+            if (!towns.citizenTownAiEnabled(r)) continue;
             String ind = want.remove(0);
             setRoleInternal(r, roleOfIndustry(ind));
         }
     }
 
-    /** (5) NPC territory: one contiguous claim, cost + reserve floor held, cap enforced. Returns true on a claim. */
+    /** (5) NPC territory: one claim at the nearest unclaimed chunk (§43 — enclaves allowed), cost + reserve floor held, cap enforced. Returns true on a claim. */
     private boolean directorBuyClaim(FactionsHook.FactionInfo f, GrowthLoopMath.Dashboard dash, double claimCost) {
         World world = f.hasHome() ? Bukkit.getWorld(f.homeWorld()) : (Bukkit.getWorlds().isEmpty() ? null : Bukkit.getWorlds().get(0));
         if (world == null) return false;
@@ -5986,6 +6158,15 @@ public final class NpcManager implements Listener {
 
     // ---------- Director surfaces data (hub + text parity) ----------
 
+    /** §44 (1.5.9): "<town> ON · <town> OFF" for every town of a faction — the per-city AI states, one line. */
+    private String townAiSummary(UUID factionId) {
+        var ts = towns.townsOf(factionId);
+        if (ts.isEmpty()) return "(no towns)";
+        List<String> parts = new ArrayList<>();
+        for (var t : ts) parts.add(t.name + " " + (t.aiEnabled ? "ON" : "OFF"));
+        return String.join(" · ", parts);
+    }
+
     public List<String> directorPanelLines(FactionsHook.FactionInfo f) {
         List<String> out = new ArrayList<>();
         if (phase9.isNpcFaction(f.id().toString())) {
@@ -5994,6 +6175,7 @@ public final class NpcManager implements Listener {
             var dash = dashboardFor(f, true);
             out.add("Citizens " + dash.citizens() + "/" + handicap().citizenCap() + " · claims " + dash.claims() + "/" + dash.claimCap()
                     + " · food " + dash.foodDays() + "d · beds " + dash.beds() + " · unemployed " + dash.unemployed());
+            out.add("Faction AI by town (§44): " + townAiSummary(f.id()) + " — admin: /npc director ai <town> on|off");
             for (int i = Math.max(0, e.log.size() - 8); i < e.log.size(); i++) out.add("· " + e.log.get(i));
             return out;
         }
@@ -6009,6 +6191,8 @@ public final class NpcManager implements Listener {
                 + " — site prep fells trees + levels slightly in own claims, player builds untouchable (§35); /npc director terraform on|off");
         out.add("Away-work: " + (e.awayWork ? "ON" : "OFF")
                 + " — self-running NPCs: anyone nobody watched work today is simulated at the daily cycle (production yields + remote building, §37); /npc director awaywork on|off");
+        out.add("Faction AI (§44): per-TOWN switches — " + townAiSummary(f.id())
+                + " — OFF silences the Director for that town only (its citizens keep their jobs, wages and food; the capital's switch also gates claims, companies and capital-seated steps); /npc director ai <town> on|off");
         out.add("Dashboard: food " + dash.foodDays() + "d · free beds " + dash.freeBeds() + " · unemployed " + dash.unemployed()
                 + " · treasury " + (long) dash.treasury() + " (floor " + (long) dash.reserveFloor() + ")");
         if (!e.lastPauseReason.isBlank()) out.add("Paused: " + e.lastPauseReason);

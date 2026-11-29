@@ -318,8 +318,11 @@ npc-faction:
   seed-count: 2                    # NPC factions seeded on first enable (SEEDED SMALL - they grow, never spawn full-grown)
   seed-governments: ["monarchy", "collective"]  # governments for the seeds, in order
   seed-population: 5               # citizens per seed, PLUS the founder (Seedling tier)
-  capital-min-distance-blocks: 750 # respectful distance from player faction homes / other capitals
-  capital-search-tries: 40         # land search attempts per seed; failure seeds fewer, never force-claims
+  # §42 (1.5.7): capital-min-distance-blocks (750) and capital-search-tries (40) are GONE.
+  # The capital search is the deterministic site survey under director.seeding below, and
+  # Tyler's 2026-11-28 20:32 ruling removed every founding distance law — a capital may be
+  # founded at any distance from homes and other capitals; only foreign CLAIMS refuse it.
+  # (Live configs still carrying the old keys: they are inert, nothing reads them.)
   claim-cap-fraction: 0.3333333333333333  # LOCKED: ~1/3 of the player claim cap
   citizen-cap: 15                  # LOCKED default: NPC-faction citizen cap (player factions use caps.citizens-per-faction)
   build-cadence-mult: 0.7          # LOCKED: Director competence handicap on build/project cadence
@@ -421,6 +424,11 @@ director:
   online-pause-threshold: 100      # leader online+active: steward/viceroy pauses single actions above this cost
   autoplot-search-radius-blocks: 66  # §25.7 amendment: VICEROY + leader opt-in auto-plot survey radius around HQ (owned claims only; never claims land)
   autochest-search-radius-blocks: 66  # §25.7 amendment extension: VICEROY + leader opt-in auto-chest survey radius around HQ (existing chests in owned claims only; never places a chest, never overrides a designation)
+  seeding:                         # §42 (1.5.7): the SITE SURVEY — how NPC-faction capitals (Phase 9) and NPC town founding (§36) find land
+    site-search-max-radius: 2000   # the spiral survey walks outward from the search center to this radius, then wraps
+    site-search-step-blocks: 48    # distance between neighbouring candidate plot centers on the spiral
+    candidates-per-cycle: 120      # candidates evaluated per daily cycle; the persisted cursor resumes the walk next cycle
+    chunk-generation-budget: 25    # NEW chunks the survey may generate per daily cycle, candidate plots only — the perf bound (daily cycle only, never the tick loop)
   terraform:                       # §35 (1.4.3): NPC site prep — fell trees + flatten terrain SLIGHTLY at project starts, own claims only, player builds untouchable
     enabled: true                  # global master switch (the per-faction leader switch is /npc director terraform, default ON)
     max-height-delta: 3            # "slightly": max vertical adjustment per column (± blocks); a column needing more is left exactly as-is
@@ -565,7 +573,8 @@ pilgrimage:
 towns:
   enabled: true                    # master switch — off = graceful single-town (capital-only) behaviour
   charter-cost: 500                # founding charter, from the faction treasury, spent at dispatch/founding
-  min-distance-blocks: 100         # town centers must be at least this far apart
+  # §42 (1.5.7): min-distance-blocks (100) is GONE — Tyler's 2026-11-28 20:32 ruling: towns
+  # may be founded at whatever distance apart, including adjacent. Inert if a live config keeps it.
   max-towns-hamlet: 1              # town cap by CAPITAL tier
   max-towns-town: 2
   max-towns-city: 3

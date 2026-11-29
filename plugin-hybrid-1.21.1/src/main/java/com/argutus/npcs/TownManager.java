@@ -42,7 +42,6 @@ public final class TownManager {
 
     public boolean enabled() { return manager.plugin().getConfig().getBoolean("towns.enabled", true); }
     private double charterCost() { return manager.plugin().getConfig().getDouble("towns.charter-cost", 500); }
-    private double minDistance() { return manager.plugin().getConfig().getDouble("towns.min-distance-blocks", 100); }
     private int citizensPerTown() { return manager.plugin().getConfig().getInt("towns.citizens-per-town", 20); }
     private int termDays() { return manager.plugin().getConfig().getInt("towns.election-term-days", 7); }
     private int windowDays() { return manager.plugin().getConfig().getInt("towns.election-window-days", 1); }
@@ -70,6 +69,37 @@ public final class TownManager {
     /** The Director book of a town: the capital's is the faction DirectorEntry; other towns have their own. */
     public NpcFactionStore.DirectorEntry directorFor(Town t) {
         return t.capital ? phase9().directorFor(t.factionId) : phase9().townDirectorFor(t.factionId, t.id);
+    }
+
+    // ------------------------------------------------------------ §44 Faction AI switch (per town)
+
+    /** §44 (1.5.9): a town's AI switch read — a null town (towns off / record not yet synthesised) reads ON, the pre-1.5.9 behaviour. */
+    public boolean townAiEnabled(Town t) { return t == null || t.aiEnabled; }
+
+    /** §44: the CAPITAL town's switch — the fallback for every Director decision that anchors on no town of its own (claims, companies, faction-seated steps). */
+    public boolean capitalAiEnabled(UUID factionId) {
+        return townAiEnabled(manager.town().capitalOf(factionId.toString()));
+    }
+
+    /** §44: the switch of the town a citizen belongs to (blank assignment = the capital). */
+    public boolean citizenTownAiEnabled(NpcRecord r) {
+        return townAiEnabled(townById(effectiveTownId(r)));
+    }
+
+    /**
+     * §44: flip ONE town's AI switch. The town's Director mandate is
+     * NOT touched — OFF silences decisions for this town only, ON
+     * resumes them. The flip is written to the faction's Director log
+     * with the town's name. Returns an error string, or null.
+     */
+    public String setTownAi(Town t, boolean on, String actorName) {
+        if (t.aiEnabled == on) return "Faction AI is already " + (on ? "ON" : "OFF") + " for " + t.name + ".";
+        t.aiEnabled = on;
+        var f = manager.factions().available() ? manager.factions().byId(UUID.fromString(t.factionId)) : null;
+        if (f != null) logDirector(f, "AI_TOGGLE", 0,
+                "Faction AI turned " + (on ? "ON" : "OFF") + " for " + t.name + " by " + actorName + ".");
+        manager.save();
+        return null;
     }
 
     /** A record's effective town id: blank reads as the capital (whose id IS the faction id). */
@@ -200,24 +230,20 @@ public final class TownManager {
         if (f == null || center == null) return "No faction / no site.";
         var owner = manager.factions().claimOwnerAt(center);
         boolean owned = owner != null && owner.id().equals(f.id());
-        double nearest = Double.MAX_VALUE;
-        for (Town t : townsOf(f.id())) {
-            if (t.centerRef.isBlank()) continue;
-            double d = LocRef.distance(BuildEngine.locRef(center), t.centerRef);
-            if (d < nearest) nearest = d;
-        }
         int cap = TownMath.townCapFor(manager.tierOf(f.id()),
                 manager.plugin().getConfig().getInt("towns.max-towns-hamlet", 1),
                 manager.plugin().getConfig().getInt("towns.max-towns-town", 2),
                 manager.plugin().getConfig().getInt("towns.max-towns-city", 3));
+        // §42.5 (1.5.7): no nearest-town distance is computed here any
+        // more — the minimum-separation gate was removed by Tyler's
+        // 2026-11-28 20:32 ruling; towns may found at any distance.
         var block = TownMath.foundingBlock(new TownMath.FoundingFacts(enabled(), owned,
-                townsOf(f.id()).size(), cap, nearest, minDistance(), f.treasuryBalance(), charterCost()));
+                townsOf(f.id()).size(), cap, f.treasuryBalance(), charterCost()));
         return switch (block) {
             case OK -> null;
             case DISABLED -> "The towns system is disabled (towns.enabled).";
             case CLAIM_NOT_OWNED -> "The town center must be on land your faction claims.";
             case AT_CAP -> "Your faction is at its town cap (" + cap + ") for its capital tier.";
-            case TOO_CLOSE -> "Too close to an existing town — centers must be at least " + (int) minDistance() + " blocks apart.";
             case CANNOT_AFFORD -> "The charter costs " + (long) charterCost() + " from the faction treasury.";
         };
     }
@@ -684,7 +710,7 @@ public final class TownManager {
             return "The charter costs " + (long) charterCost() + " from the faction treasury.";
         consumeEdible(food, foodNeeded);
         Location originCenter = BuildEngine.parseLoc(origin.centerRef);
-        double distance = originCenter == null ? minDistance() : originCenter.distance(site);
+        double distance = originCenter == null ? 0 : originCenter.distance(site); // §42.5: was the removed towns.min-distance-blocks fallback — travel distance only, never a gate
         Map<String, Object> party = new LinkedHashMap<>();
         party.put("id", UUID.randomUUID().toString());
         party.put("faction", f.id().toString());
@@ -734,7 +760,7 @@ public final class TownManager {
         if (party.get("guards") instanceof List<?> l) for (Object o : l) { NpcRecord r = recordById(String.valueOf(o)); if (r != null && r.state() != NpcState.DEAD && r.state() != NpcState.QUIT) guards.add(r); }
         Town origin = townById(String.valueOf(party.get("from-town")));
         Location originCenter = origin == null ? null : BuildEngine.parseLoc(origin.centerRef);
-        double distance = originCenter == null ? minDistance() : originCenter.distance(site);
+        double distance = originCenter == null ? 0 : originCenter.distance(site); // §42.5: was the removed towns.min-distance-blocks fallback — travel distance only, never a gate
         double risk = ExplorationMath.riskChance(distance, guards.size(),
                 manager.plugin().getConfig().getDouble("towns.exploration.base-risk", 0.10),
                 manager.plugin().getConfig().getDouble("towns.exploration.risk-per-1000-blocks", 0.05),
@@ -923,6 +949,7 @@ public final class TownManager {
     private void townBuildPass(FactionsHook.FactionInfo f, boolean npcFaction) {
         for (Town t : townsOf(f.id())) {
             if (t.capital) continue;
+            if (!t.aiEnabled) continue; // §44 (1.5.9): this town's AI is OFF — its Director starts no projects
             var entry = directorFor(t);
             var mandate = npcFaction ? FactionDirectorMath.Mandate.VICEROY : entry.mandate;
             if (!FactionDirectorMath.mandateAllows(mandate, FactionDirectorMath.Action.QUEUE_BUILDING)) continue;
@@ -932,6 +959,8 @@ public final class TownManager {
 
     /** NPC factions found towns themselves (SPEC §36.4): CITY capital + surplus + treasury, same exploration law. */
     private void npcFoundingPass(FactionsHook.FactionInfo f) {
+        // §44 (1.5.9): founding dispatches FROM the capital — the origin town's switch gates it.
+        if (!capitalAiEnabled(f.id())) return;
         if (manager.tierOf(f.id()) != PopulationTiers.Tier.CITY) return;
         Town capital = capitalOf(f.id());
         int cityAt = manager.plugin().getConfig().getInt("population.city-at", 20);
@@ -944,10 +973,18 @@ public final class TownManager {
                 manager.plugin().getConfig().getInt("towns.max-towns-town", 2),
                 manager.plugin().getConfig().getInt("towns.max-towns-city", 3));
         if (townsOf(f.id()).size() >= cap) return;
-        // Site: the farthest own claim that still satisfies the founding gates.
+        // Site (§42, 1.5.7): own claims that satisfy the founding gates,
+        // farthest first — then judged by the SHARED site survey
+        // (build/SiteSurvey, the same relaxed suitability the capital
+        // search uses: forest and terraform-levelable slopes qualify;
+        // water, lava, foreign-claim buffer and unlevelable ground
+        // refuse). The first SUITABLE claim wins; claims in ungenerated
+        // chunks are evaluated by spending the shared per-cycle
+        // generation budget. Pre-§42 this picked the farthest gate-
+        // passing claim with NO terrain judgement at all (and read its
+        // heightmap unguarded — a hybrid region-accessor hazard).
         Location capitalCenter = BuildEngine.parseLoc(capital.centerRef);
-        Location best = null;
-        double bestDist = -1;
+        List<Location> candidates = new ArrayList<>();
         for (String key : manager.factions().claimKeys(f.id())) {
             String[] p = key.split(":");
             if (p.length != 3) continue;
@@ -955,12 +992,43 @@ public final class TownManager {
             if (w == null) continue;
             int cx, cz;
             try { cx = Integer.parseInt(p[1]); cz = Integer.parseInt(p[2]); } catch (NumberFormatException e) { continue; }
-            Location site = new Location(w, cx * 16 + 8, w.getHighestBlockYAt(cx * 16 + 8, cz * 16 + 8), cz * 16 + 8);
+            int topY;
+            try { topY = w.getHighestBlockYAt(cx * 16 + 8, cz * 16 + 8); }
+            catch (RuntimeException e) { continue; }   // ungenerated region on hybrid: the survey judges it properly below if the budget reaches it — skip the raw read
+            Location site = new Location(w, cx * 16 + 8, topY, cz * 16 + 8);
             if (foundingError(f, site) != null) continue;
-            double d = capitalCenter == null ? 0 : capitalCenter.distance(site);
-            if (d > bestDist) { bestDist = d; best = site; }
+            candidates.add(site);
         }
-        if (best == null) return;
+        candidates.sort((a, b) -> Double.compare(
+                capitalCenter == null ? 0 : b.distance(capitalCenter),
+                capitalCenter == null ? 0 : a.distance(capitalCenter)));
+        var survey = manager.siteSurvey();
+        var budget = manager.surveyBudget();
+        var foreignByWorld = new java.util.HashMap<String, java.util.Set<String>>();
+        Location best = null;
+        int judged = 0, unsuitable = 0;
+        for (Location site : candidates) {
+            var foreign = foreignByWorld.computeIfAbsent(site.getWorld().getName(),
+                    wn -> survey.foreignClaimChunks(wn, f.id()));
+            var verdict = survey.judgeSite(site.getWorld(), site.getBlockX(), site.getBlockZ(), budget, foreign);
+            if (verdict == null) continue;   // chunks unavailable within this cycle's generation budget
+            judged++;
+            if (verdict == com.argutus.npcs.logic.SiteSurveyMath.Verdict.SUITABLE) {
+                best = new Location(site.getWorld(), site.getBlockX(),
+                        survey.groundY(site.getWorld(), site.getBlockX(), site.getBlockZ()), site.getBlockZ());
+                break;
+            }
+            unsuitable++;
+        }
+        if (best == null) {
+            if (judged > 0) {
+                var entry0 = phase9().npcFaction(f.id().toString());
+                if (entry0 != null) NpcFactionStore.logFaction(entry0, day(),
+                        "Town founding deferred: the survey judged " + judged + " own-claim site(s), "
+                        + unsuitable + " unsuitable (water / lava / slope beyond the terraform envelope).");
+            }
+            return;
+        }
         String name = f.name() + " " + (townsOf(f.id()).size() + 1);
         String err = dispatchFounding(f, capital, best, name, "the Director");
         var entry = phase9().npcFaction(f.id().toString());

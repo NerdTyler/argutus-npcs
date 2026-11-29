@@ -50,18 +50,23 @@ public final class TownMath {
         };
     }
 
-    /** Founding gate outcomes, evaluated in declaration order (SPEC §36.1). */
-    public enum FoundingBlock { OK, DISABLED, CLAIM_NOT_OWNED, AT_CAP, TOO_CLOSE, CANNOT_AFFORD }
+    /**
+     * Founding gate outcomes, evaluated in declaration order (SPEC §36.1).
+     * There is NO distance gate: the §36 minimum town separation
+     * (towns.min-distance-blocks, default 100) was REMOVED by Tyler's
+     * 2026-11-28 20:32 ruling ("Allow cities to be whatever distance
+     * apart") — towns may sit at any distance, including adjacent;
+     * only ownership gates a founding. SPEC §42.5 carries the audit list.
+     */
+    public enum FoundingBlock { OK, DISABLED, CLAIM_NOT_OWNED, AT_CAP, CANNOT_AFFORD }
 
     public record FoundingFacts(boolean enabled, boolean centerClaimOwned, int currentTowns, int townCap,
-                                double nearestTownDistance, double minDistance,
                                 double treasury, double charterCost) {}
 
     public static FoundingBlock foundingBlock(FoundingFacts f) {
         if (!f.enabled()) return FoundingBlock.DISABLED;
         if (!f.centerClaimOwned()) return FoundingBlock.CLAIM_NOT_OWNED;
         if (f.currentTowns() >= f.townCap()) return FoundingBlock.AT_CAP;
-        if (f.nearestTownDistance() < f.minDistance()) return FoundingBlock.TOO_CLOSE;
         if (f.treasury() < f.charterCost()) return FoundingBlock.CANNOT_AFFORD;
         return FoundingBlock.OK;
     }

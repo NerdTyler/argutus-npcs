@@ -6131,3 +6131,556 @@ incl. the pre-1.5.6 absent-key load). Both variants green
 in both jars). Staging: `staged-donor/` + ThinkPad `.new`
 files beside the staged 1.5.5 jars; stage-only, nothing
 deployed, no server restarted.
+
+## 42. Easier NPC-faction formation — the site survey, and the end of distance law (NPCs 1.5.7 / 1.5.7-hybrid1, 2026-11-28, STAGED not deployed)
+
+Tyler's orders (2026-11-28 19:15 EST): "make it easier for npc
+factions to form too, start generating chunks to explore for
+them" — and, mid-build (20:32 EST): "Allow cities to be whatever
+distance apart." Diagnosis on record: the Phase 9 seeding ran on
+vanilla on 2026-11-28 and failed with "no suitable unclaimed
+capital land found" — the formation gates were ready; the site
+survey was the bottleneck.
+
+### 42.1 The old survey (audit record, from the code as found)
+
+`NpcManager.findCapitalLocation()` was the entire survey:
+
+- CENTER: world spawn. SAMPLING: RANDOM — 40 tries
+  (`npc-faction.capital-search-tries`), uniform angle, distance
+  uniform in [750, 1500] (`capital-min-distance-blocks` = 750).
+- LOADED CHUNKS ONLY: a candidate whose chunk was not already
+  loaded was SKIPPED (`world.isChunkLoaded` continue) — the code
+  never loaded or generated a chunk to look at it. At daily-cycle
+  time on a quiet server, almost no chunk 750+ blocks from spawn
+  is loaded, so the 40 rolls routinely all skipped. This is the
+  proximate cause of the 2026-11-28 failure.
+- PREDICATES: `claimOwnerAt(center) == null`; ≥750 blocks from
+  every faction home and every already-seeded NPC capital. NO
+  TERRAIN JUDGEMENT AT ALL — no water check, no slope check, no
+  surface check; a mid-ocean candidate would have been accepted
+  had its chunk been loaded.
+- Non-deterministic and non-resumable: every pass re-rolled from
+  scratch; nothing persisted between cycles.
+
+The §36 NPC town-founding site pick (`TownManager.npcFoundingPass`)
+was the same shape: the farthest own claim passing `foundingError`,
+its heightmap read raw (unguarded — on hybrid an unloaded region
+accessor can throw), no terrain judgement.
+
+### 42.2 The survey (one implementation, two callers)
+
+New code: `logic/SiteSurveyMath` (pure) + `build/SiteSurvey`
+(Bukkit runtime). Callers: `findCapitalLocation` (Phase 9
+seeding) and `TownManager.npcFoundingPass` (§36 NPC founding,
+via `SiteSurvey.judgeSite`) — one search implementation; the
+logic is not forked. Player-picked founding sites are untouched
+(`foundingError` only loses its distance gate, §42.5).
+
+- ENUMERATION: candidates are plot centers on a deterministic
+  square spiral around the search center (world spawn for
+  capitals), step `director.seeding.site-search-step-blocks`
+  (48), out to `director.seeding.site-search-max-radius` (2000 →
+  6,889 candidates). `SiteSurveyMath.spiralOffset` enumerates
+  every cell of the square exactly once (test-pinned).
+- CURSOR: the walk is resumable across daily cycles through
+  `NpcFactionStore.seedSurveyCursor` (persisted as
+  `seed-survey-cursor` in npc-factions.yml; absent pre-1.5.7 =
+  0). Each cycle evaluates at most
+  `director.seeding.candidates-per-cycle` (120) candidates; on
+  success the cursor lands past the found site; a budget-starved
+  (deferred) candidate holds the cursor at its own index so the
+  ground is revisited with a fresh budget; exhausting the radius
+  wraps the cursor to 0 for the next cycle (the world may have
+  changed). The fruitless-pass branch of
+  `seedNpcFactionsIfNeeded` now saves, so the cursor survives a
+  pass that lands nothing.
+- SAMPLING: each candidate's plot (17×17, 5×5 columns at step 4)
+  is scanned with SitePrep's (§35) ground discipline — down
+  through air, logs, leaves and vegetation — so a forest reads
+  as its ground, not its canopy.
+
+### 42.3 Relaxed suitability (SiteSurveyMath.judge)
+
+A founding party can terraform (§35: fell trees, level
+±`director.terraform.max-height-delta` per column), so the
+predicate asks only what terraform cannot fix:
+
+- ACCEPT: forest, and any slope inside the levelling envelope.
+  The envelope is PROVED from the samples, not guessed: a plot
+  is levelable iff maxY − minY ≤ 2 × cap (a grade at the
+  midpoint is within cap of every column — exactly what
+  SitePrep can execute). The cap is read from the real §35
+  config, never a private copy.
+- HARD REJECTS (unchanged in kind): water at the plot (terraform
+  can never remove liquids — §35 NEVER_REMOVE), lava at the
+  plot, another faction's claim under any sampled column
+  (ownership is title), world spawn protection, and slopes
+  beyond the envelope.
+- DROPPED from the old predicate: bare-grass / pre-flat /
+  treeless requirements never existed as code but the loaded-
+  chunk rule made them moot; the annulus's implicit "far from
+  everything" is gone with the distance law (§42.5).
+
+### 42.4 Chunk exploration budget (the "generating chunks" order)
+
+- The survey may GENERATE ungenerated chunks to evaluate a
+  candidate — candidate plots only (the ≤4 chunks under a 17×17
+  plot), never a blanket area fill.
+- Hard cap per daily cycle: `director.seeding.chunk-generation-
+  budget` (25). Accounting is `SiteSurveyMath.Budget.trySpend`:
+  ATOMIC — a candidate whose missing chunks exceed the remaining
+  budget is deferred whole, nothing spent. Within a cycle's
+  window, already-generated candidates are judged FIRST
+  (`evaluationOrder`), so generation is spent only when the free
+  candidates run out.
+- ONE budget per day, shared by both callers
+  (`NpcManager.surveyBudget()`, keyed to the town day index —
+  the enable-time seeding call and the same day's daily pass
+  share it). The survey runs ONLY from daily-cycle entry points
+  (seeding retry, NPC founding pass) — never from the tick loop.
+- PER-CYCLE LOG (seeding): candidates evaluated, deferred,
+  chunks generated this cycle, budget spent/cap, cursor position
+  and approximate radius, and the outcome (site found /
+  exhausted-wrap / resumes next cycle). Town-founding deferrals
+  log to the faction's Director book with judged/unsuitable
+  counts.
+
+PERF REASONING: worst case per day is bounded three ways —
+120 candidates × 25 heightmap columns of sampling, ≤25 chunk
+generations, all on the daily cycle. Chunk generation is the
+only expensive operation and it is the capped one; a default
+cycle that finds its site among generated chunks generates
+nothing at all.
+
+### 42.5 The distance-law removal (Tyler ruling 2026-11-28 20:32 EST)
+
+"Allow cities to be whatever distance apart" — every
+minimum-separation / buffer rule on the founding surface was
+searched and dispositioned, rule by rule:
+
+REMOVED:
+1. Capital claim BUFFER — `director.seeding.claim-buffer-blocks`
+   (default 48, drafted for this build and never shipped): the
+   survey's too-close-to-a-foreign-claim reject. A capital may
+   now be founded immediately beside another faction's claims.
+   The claims THEMSELVES still reject (sampled-column ownership)
+   — that is title, not distance.
+2. Phase 9 respectful distance — `npc-faction.capital-min-distance-blocks`
+   (750): the old annulus floor plus the ≥750 checks against
+   every faction home and every seeded capital. Gone entirely;
+   the config key is removed from config.yml (inert in live
+   configs that still carry it). Capitals may be founded at any
+   distance from homes, spawn (beyond vanilla spawn protection)
+   and each other.
+3. §36 town minimum separation — `towns.min-distance-blocks`
+   (default 100): `TownMath.FoundingBlock.TOO_CLOSE` and the
+   `nearestTownDistance`/`minDistance` facts are deleted;
+   `TownManager.foundingError` no longer computes a nearest
+   town; the config key is removed (inert if kept live). This
+   covered town-to-town AND town-to-capital (the capital is in
+   the same towns list). Towns of the same or different
+   factions may sit adjacent. The two exploration-party code
+   paths that borrowed `minDistance()` as a null-origin TRAVEL
+   distance fallback now fall back to 0 — travel distance was
+   never a gate.
+4. `npc-faction.capital-search-tries` (40): not a distance rule
+   but the old survey's other half — removed with it (the
+   window is `candidates-per-cycle` now); key removed, inert
+   if kept live.
+
+EXAMINED AND KEPT (not settlement-separation rules):
+5. Exploration-party routing — `towns.contiguous-blocks` +
+   `ExplorationMath.requiresParty`: founding beyond contiguous
+   claims requires a guard-escorted party (§36.3, Tyler's own
+   guard law). Distance ROUTES this founding, it never BLOCKS
+   it — a party-founded town may sit at any distance. Kept.
+6. Exploration risk scaling — `towns.exploration.risk-per-1000-blocks`:
+   a risk curve over travel distance, not a gate. Kept.
+7. Mercenary muster scatter — `muster-min-distance-blocks`
+   (500, MercenaryManager): where wandering mercenary bands
+   stage, not a settlement and not founding. Out of the
+   ruling's scope. Kept, listed here so the search is auditable.
+
+FOLLOW-ON (outside this tree):
+8. Expansion claiming picks its targets inside ArgutusFactions
+   (`FactionsHook.nextExpansionLocation`) — no NPCs-side
+   distance gate wraps it, and none was added. If a spacing
+   rule lives there, it is the Factions plugin's to remove;
+   named here rather than left silent.
+
+### 42.6 Formation untouched
+
+With a site found, Phase 9 seeding proceeds exactly as before —
+treasury, citizens, government, claim of the capital chunk —
+and §36 founding keeps its charter, caps and guard law. This
+build changes WHERE factions and towns can be born, and deletes
+the distance law; it moves no formation economics and no
+government math. The seeded flag / F-42 retry discipline is
+unchanged.
+
+### 42.7 Tests and staging
+
+524 -> **534 per variant** (+10 `SiteSurveyMathTest`: the
+spiral's first 25 cells pinned exactly, total enumeration with
+no repeats, ring/radius arithmetic, cursor-resume coverage of
+the full 6,889-cell walk, forest/flat/exact-envelope accepts,
+water/lava/claimed/spawn-protection/no-samples rejects, the
+envelope boundary at range 6 vs 7 under cap 3 and its movement
+with the configured cap, refusal precedence, atomic budget
+spend at the cap, generated-first stable ordering).
+`TownMathTest.foundingGatesInOrder` was revised in the same
+pass: the TOO_CLOSE assertion is deleted with the rule and the
+facts record no longer carries a distance. Both variants green
+(vanilla on Temurin JDK 25, hybrid on JDK 21; class-major 65 in
+both jars). Staging: `staged-survey/` + ThinkPad `.new` files
+beside the staged 1.5.6 jars; stage-only, nothing deployed, no
+server restarted.
+
+## 43. Enclaves on the NPCs side — the hook's contiguity mirror removed (NPCs 1.5.8 / 1.5.8-hybrid1, 2026-11-28, STAGED not deployed)
+
+The ruling chain: Tyler's distance law (2026-11-28 20:32 EST,
+"Allow cities to be whatever distance apart") removed every
+spacing rule the NPCs survey and founding paths carried (§42.5).
+His enclaves ruling (20:45 EST, "Enclaves allowed") then took
+the contiguity gate out of ArgutusFactions 1.6.3
+(`land.contiguity-required` — a claim no longer has to touch the
+faction's own claims). The Factions build named one follow-on
+with evidence: this plugin's `FactionsHook.claimForFaction`
+enforced its OWN inline adjacency copy — a hand-rolled neighbour
+loop returning `ClaimResult.NOT_CONTIGUOUS`. It read neither
+Factions' config nor its helper, so Director-bought claims
+stayed contiguity-gated after hand claims were freed, and
+`nextExpansionLocation` only ever offered adjacent targets.
+This build removes the mirror.
+
+### 43.1 The enforcement point removed
+
+`FactionsHook.claimForFaction` (both trees): the neighbour loop
+and the `NOT_CONTIGUOUS` refusal are deleted, and the
+`NOT_CONTIGUOUS` constant leaves the `ClaimResult` enum (no
+caller ever branched on it — NpcManager's three claim sites
+compare only CLAIMED / ALREADY_OWNED, and the leader-approval
+path prints the result into its refund message, where the value
+can simply no longer occur). The gate that remains is extracted
+verbatim into the pure `FactionsHook.claimGate`: ownership
+first (ALREADY_OWNED for the faction's own chunk,
+CLAIMED_BY_OTHER for a foreign one), then the claim cap
+(AT_CAP; a negative cap means no cap, as before). Treasury
+withdraw/refund handling at the call sites is untouched: a
+refused Director claim still refunds in full. The Director's
+EXPAND_TERRITORY activity line and the `directorBuyClaim`
+javadoc no longer describe the bought chunk as "contiguous" —
+the word survives only where it still means something (§36
+exploration routing, §42.5's kept list).
+
+### 43.2 The expansion offer widened
+
+`nextExpansionLocation` no longer scans only the four cardinal
+neighbours of each claim. The pure core,
+`FactionsHook.nearestUnclaimedChunk`, runs a multi-source BFS
+over the chunk grid from the faction's own claims in the world
+(seeds sorted, neighbours in a fixed order — the offer is
+deterministic across set iteration orders). Adjacent chunks sit
+at distance 1 and are still offered first, so QUEUE_CLAIM and
+`directorBuyClaim` keep their existing preference order and
+contracts (a Location, or null); the walk then crosses claimed
+and foreign land alike and offers the first UNCLAIMED chunk it
+reaches, up to `EXPANSION_SEARCH_STEPS` (32) grid steps out.
+Beyond that reach — or with no land in the world, or every
+chunk within reach claimed — the offer is null, exactly the
+signal the callers already treat as "no expansion today".
+Foreign chunks are traversed but never offered; ownership was
+never the walk's business, only the target's.
+
+### 43.3 Resulting behaviour
+
+A Director may now buy, and a leader may now approve, a claim
+that touches none of the faction's land: an enclave inside a
+rival's sea of claims, a colony across the map, an exclave
+behind foreign borders — all legal Director purchases under the
+same treasury cost, reserve floor, claim cap and refund rails
+as an adjacent buy. Combined with Factions 1.6.3, no claim path
+left in either plugin asks how far a chunk is from home.
+
+### 43.4 Tests and staging
+
+534 -> **546 per variant** (+12 `FactionsClaimGateTest`: the
+gate passes an unclaimed chunk under cap with no distance
+input at all, refuses foreign-owned with CLAIMED_BY_OTHER,
+reads the faction's own chunk as ALREADY_OWNED, refuses at
+cap, treats a negative cap as no cap, and pins ownership
+outranking the cap; the search offers the adjacent chunk
+first, crosses a fully foreign ring to offer the nearest
+unclaimed chunk beyond it, never offers a foreign chunk,
+offers nothing with no land in the world or a fully claimed
+reach, and is deterministic across set orders). Both variants
+green (vanilla on Temurin JDK 25, hybrid on JDK 21;
+class-major 65 in both jars). Staging: `staged-enclaves/` +
+ThinkPad `.new` files beside the staged 1.5.7 jars;
+stage-only, nothing deployed, no server restarted.
+
+## 44. Faction AI on/off — per town (NPCs 1.5.9 / 1.5.9-hybrid1, 2026-11-28, STAGED not deployed)
+
+Tyler's order (2026-11-28 21:03 EST): "Make faction ai also have a
+simple on off." Amended minutes later (21:06 EST): "Turn that
+switch on for argutus by a city by city basis." The switch is
+therefore PER-TOWN, not per-faction: it lives on the city, in
+Tyler's words. (An initial faction-level implementation on the
+Director book was built and fully reverted the same evening —
+there is NO faction-level flag in 1.5.9.)
+
+### 44.1 The flag
+
+`ai-enabled` on the §36 Town record (`model/Town`), default ON.
+Towns saved before 1.5.9 carry no key and load as ON — every
+existing town behaves exactly as before. The flag sits BESIDE
+the town's Director mandate, never instead of it: the mandate
+says how much the Director may do; this switch says whether it
+may do anything at all in this town. Flipping it never touches
+the mandate, so ON resumes the town under its preserved mandate.
+The pure gate is `FactionDirectorMath.aiDecides(townAiEnabled,
+mandate)` = flag && mandate != OFF — OFF blocks at every mandate
+level including VICEROY; ON preserves today's mandate behaviour
+exactly. NPC factions evaluate it at VICEROY, their standing
+executive level, so the town flag alone decides there.
+
+### 44.2 Gating by town context
+
+Every Director DECISION is town-scoped and checks THAT town's
+flag:
+
+- **The town's own build pass** (`TownManager.townBuildPass`):
+  a non-capital town with AI OFF starts no projects. The
+  capital's projects run through `checkAutoStart` on the capital
+  store — gated on the capital's flag at every call site
+  (hook-late-connect, hire wake-up, release wake-up, the daily
+  cycle) and inside the Director loops' housing step.
+- **Job assignment** (`directorAssignJobs`): decided per citizen
+  BY THEIR TOWN — a citizen of an AI-OFF town is never re-roled
+  by the Director and consumes no want; a sibling town's citizens
+  are assigned normally.
+- **Exploration / founding** (`TownManager.npcFoundingPass`):
+  gated on the ORIGIN town's flag — founding dispatches from the
+  capital, so the capital's switch rules it. Player-dispatched
+  parties (`/town found`, the hub confirm) are player-initiated
+  and stay open.
+- **Capital-seated steps** (the fallback rule): several Director
+  steps anchor on no town of their own — the food/housing stores
+  ARE the capital's store, growth hires land in the capital
+  (blank town assignment = capital), institutions start at the
+  capital plot, state companies and NPC-company formation are
+  faction-level decisions seated at the capital, and claim
+  buying/queueing anchors on `nextExpansionLocation`, whose
+  nearest-unclaimed search (§43) is not attributable to any one
+  town. ALL of these fall back to the CAPITAL town's flag: in
+  both Director daily loops (`runPlayerDirector`,
+  `runNpcFactionDirector`) the steps SECURE_FOOD, SECURE_HOUSING,
+  GROW_POPULATION, FOUND_STATE_COMPANY, QUEUE_CLAIM /
+  EXPAND_TERRITORY and QUEUE_INSTITUTION, plus the STEWARD
+  standing orders (request auto-approve, wage alert, road notes),
+  run only while the capital's flag is ON; `checkNpcCompanies`
+  carries the same capital gate at its single entry, covering
+  every caller. Citizens belonging to no town (blank assignment)
+  fall under the capital's flag by the §36 rule itself. A
+  faction with no town records at all reads ON everywhere (the
+  read is null-safe) — towns-off operation is byte-for-byte the
+  pre-1.5.9 behaviour, so no extra rule is needed.
+
+### 44.3 Not gated (the boundary)
+
+The citizens' LIFE cycle is simulation, not Director decisions:
+wages, food consumption, strikes, births, deaths and the §36
+daily town machinery (migration, satisfaction, housing pressure)
+run regardless of any town's switch. Mayor seats and elections
+(`mayorDaily`) are the town's GOVERNMENT, not the Director, and
+are untouched. In-flight exploration parties still resolve
+(`resolveParty`); projects already started still build. §37
+away-work keeps its OWN per-faction toggle (`director awaywork`)
+— the two switches are deliberately not merged: away-work is
+simulation of the citizens, this one is the Director's decision
+authority. Player-initiated actions stay open everywhere: a
+leader can still hire by hand, approve a queued claim, start a
+town's next project, found a state company by approval, release
+workers to a town, dispatch a founding party. NPC-faction
+SEEDING (new factions entering the world) is world generation,
+not a faction's Director, and is not gated. Company OPERATIONS
+(`runNpcCompanyDirectors`) are the companies' own directors,
+not the Faction Director, and continue.
+
+### 44.4 Surfaces
+
+- **TownHub**: the town detail header shows "Faction AI: ON/OFF
+  (§44 — this town's switch)"; under the manage controls (leader
+  or the town's mayor — the same gate as the town mandate
+  button) a LEVER button "Faction AI: ON/OFF" flips THIS town in
+  one click via `TownManager.setTownAi`.
+- **Command**: `/npc director ai` lists the sender's faction's
+  towns with their states; `/npc director ai <town> on|off`
+  flips one (town names may contain spaces — everything between
+  `ai` and the trailing on|off is the name). Own-faction flips
+  are leader-gated, like mandate changes. A name that matches no
+  town of the sender's faction falls to the admin path:
+  `argutusnpcs.admin` may flip ANY faction's town, NPC factions
+  included.
+- **Briefing + panel**: the Director briefing gains "Faction AI
+  by town: <name> ON · <name> OFF" listing every town, and the
+  Director panel lines (hub text parity) carry the same summary
+  for player and NPC factions — a silenced town is always named,
+  never a mystery.
+- **Logging**: every flip writes an `AI_TOGGLE` line to the
+  faction's Director log (and the NPC-faction log where one
+  exists) naming the town: "Faction AI turned OFF for <town> by
+  <player>."
+
+### 44.5 Tests and staging
+
+546 -> **552 per variant** (+6 `DirectorAiTest`: OFF blocks at
+every mandate level; ON preserves the mandate exactly incl.
+ON+OFF = false; the explicit TWO-TOWN case — capital OFF blocks
+the capital-seated decision at VICEROY while a sibling town ON
+proceeds under the same mandate; fresh Town defaults ON; the
+flag round-trips through Town.toMap/fromMap both ways; a
+pre-1.5.9 map with the `ai-enabled` key removed loads ON). Both
+variants green (vanilla on Temurin JDK 25, hybrid on JDK 21).
+Stage-only like the rest of tonight's train: jars staged as
+`.new` beside the live jars, nothing deployed, no server
+restarted. GitHub push prepared (unique manifest
+`/tmp/npcs159-push-paths.nul`) but NOT executed — the NPCs
+pushes must land in order 1.5.7 -> 1.5.8 -> 1.5.9.
+
+## 45. Town Needs — the consolidated per-town rollup (NPCs 1.5.10 / 1.5.10-hybrid1, 2026-11-28, STAGED not deployed)
+
+Tyler's order (main chat, 2026-11-28 21:24 EST — he approved this
+exact surface as described to him): one consolidated "TOWN NEEDS"
+panel per town. Until now the facts lived scattered — a project's
+shortfall in the Director's head, the food reserve in the
+briefing, the claim queue in the Director book, the wage bill
+nowhere at all until it failed. §45 puts them on one screen.
+
+### 45.1 The boundary: it REPORTS, never acts
+
+The rollup is READ-ONLY by construction. It creates no economy
+state, posts no contract, buys no claim, moves no item, and
+writes no record — the assembly (`NpcManager.townNeedsReport`)
+reads the Director's claim queue through the store's
+non-creating lookup (`directorIfPresent`, never `directorFor`),
+so merely LOOKING at a town cannot mint a Director book for it.
+Every number is computed from the same live stores the Director
+itself uses, so the panel can disagree with the Director only by
+being read at a different moment.
+
+### 45.2 The three sections and their data sources
+
+**MATERIALS** — per project, per item: item, have, need, missing.
+- ACTIVE projects of the town (TownStore.projects, town-stamped;
+  the capital also owns the pre-§36 unstamped ones): the
+  requirement is the project's REMAINING bill — the materials its
+  unplaced block entries will still draw, counted exactly the
+  way BuildEngine.placeOne consumes them (a placed-block entry
+  draws 1 of its material; a shipbuild "C:" entry draws 1; an
+  excavation "R:" entry draws nothing). "Have" is the contents
+  of the project's own store's material chest (storeForProject —
+  for a town project, the town's material chest). An entry the
+  engine later finds obstructed is skipped without consuming, so
+  the remaining bill is the engine's own upper-bound view.
+- QUEUED projects: the town's planner queue
+  (TownPlanner.buildQueue at the town's tier/government/
+  doctrine/industries against the town's material chest), with
+  completed templates subtracted as a multiset exactly as
+  checkAutoStartScoped does (the capital's count includes its
+  pre-§36 unstamped completions), and the template already
+  underway removed — it is reported as ACTIVE, never twice. Each
+  queued project's need is its full BuildMaterials bill vs the
+  town chest, via the existing BuildMaterials.shortfall shape.
+- No projects queued or underway: the section says so plainly.
+
+**FOOD** — the town's own food chest (the capital's store IS the
+faction store, so the capital reads exactly what foodUnitsOf
+reads; the edible rule is the existing one — raw wheat is not
+edible and counts as zero). Daily consumption is the Director's
+flat accounting (the foodDaysOf/foodReserveUnits view, not the
+per-trait draw): the town's citizens × citizens.food-units-per-
+day + the town's faction workers × workers.food-units-per-day.
+Days of reserve = FoodMath.daysOfFood(stock, consumption) — no
+mouths = no drain = unbounded; an empty chest with mouths = 0.
+Outstanding Director food-reserve buy contracts: the faction's
+OPEN/ACCEPTED DELIVERY contracts (CompaniesHook.openContracts)
+whose item is edible — the Director's food contracts are for
+BREAD; its material contracts are for non-edible build stock,
+so edibility is the dividing line. Each line shows the item,
+the amount still to deliver (amount − delivered), and the
+reward the contract record carries.
+
+**MONEY** — towns share the faction purse, so the balance is the
+faction treasury as the Director reads it (FactionInfo.
+treasuryBalance via the Factions hook; if the hook is down the
+section says unavailable and fabricates no need). Obligations —
+only what the Director can already see:
+- the town's next daily wage bill: its roster priced exactly as
+  the daily pay loop prices it (per-record modified daily wage,
+  rounded to cents; elders at the pension fraction; children,
+  prisoners and disabled records draw no wage and are excluded,
+  as the pay loop excludes them);
+- queued claim buys: the faction Director book's claimQueue ×
+  the claim cost approval charges (npc-faction.claim-cost);
+- queued project spends: each queued project with a shortfall,
+  priced with the Director's own material-contract formula
+  (directorSecureHousing: shortfall units × 2.0, capped at
+  director.material-contract-cap).
+Balance, each obligation, the total, and the resulting
+headroom (≥ 0) or shortfall (< 0) are all shown.
+
+The verdict line: ALL NEEDS MET when every listed project is
+fully stocked, the food reserve holds at least one full day
+(or there is no drain), and the treasury covers every
+obligation. A town with no needs shows that state explicitly —
+never an empty panel.
+
+### 45.3 Surfaces (GUI + text parity, per the INTERFACE LAW)
+
+- GUI: a "Town needs" button (slot 24) on the TownHub TOWN
+  DETAIL screen — chosen over the Director panel because needs
+  are per-town and the detail screen is where a town's stores,
+  mandate and AI switch already live. Visible to own-faction
+  members and to argutusnpcs.admin viewers of any town (NPC
+  factions included, read-only as everywhere). The panel shows
+  a header verdict, one row per project with the per-item
+  have/need/missing lines in lore (underway rows first), one
+  Food row and one Money row carrying their sections in lore;
+  projects past the row budget defer to the text surface. All
+  clicks in the panel are no-ops except Back.
+- TEXT: `/town needs [town]` — placed in the /town tree (not
+  /npc) because the rollup is per-town and /town already owns
+  per-town resolution (info/mandate/mayor); it defaults to the
+  sender's own town, resolves names within the sender's
+  faction, and admins may name any faction's town (the
+  /npc director ai admin path's pattern). Console senders name
+  a town and read the same report — the RCON status surface.
+  Tab completion gains "needs" in the /town subcommand list,
+  consistent with the tree's existing completion depth.
+
+### 45.4 Tests
+
+NeedsMathTest (16 tests, pure math): item needs (stocked →
+missing 0, partial stock, empty/null chest, unstocked item,
+zero-need skipped, name-sorted), remaining bill (unplaced-only
+counting, C: consume entries counted, R: excavation skipped,
+malformed entries ignored), reserve days (exact division,
+flooring, zero stock, zero consumption), obligation rollup
+(sum, headroom sign, empty), the Director's shortfall price
+(under cap, at cap, empty), claim-queue cost, the all-met
+verdict (each section able to break it; an unreadable treasury
+never fabricating a need), shortfall-map → contract price, and
+contract remaining clamping. Baseline 552 → 568 per variant,
+both trees green.
+
+### 45.5 Staging / push state
+
+Stage-only like the rest of tonight's train: jars staged as
+`.new` beside the live jars (staged-needs/ locally), nothing
+deployed, no server restarted — the 1.5.9 deploy train lands
+first and this build's deploy dispatches after it. GitHub push
+prepared (unique manifest `/tmp/npcs1510-push-paths.nul`) but
+NOT executed — the NPCs pushes must land in order
+1.5.7 -> 1.5.8 -> 1.5.9 -> 1.5.10.

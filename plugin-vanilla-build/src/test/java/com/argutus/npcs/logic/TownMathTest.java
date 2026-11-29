@@ -52,21 +52,24 @@ class TownMathTest {
     // ---- founding gates, in order ----
 
     private TownMath.FoundingFacts facts(boolean enabled, boolean owned, int towns, int cap,
-                                         double dist, double minDist, double treasury, double cost) {
-        return new TownMath.FoundingFacts(enabled, owned, towns, cap, dist, minDist, treasury, cost);
+                                         double treasury, double cost) {
+        return new TownMath.FoundingFacts(enabled, owned, towns, cap, treasury, cost);
     }
 
     @Test void foundingGatesInOrder() {
-        assertEquals(TownMath.FoundingBlock.OK, TownMath.foundingBlock(facts(true, true, 1, 2, 150, 100, 900, 500)));
-        assertEquals(TownMath.FoundingBlock.DISABLED, TownMath.foundingBlock(facts(false, false, 9, 1, 0, 100, 0, 500)),
+        assertEquals(TownMath.FoundingBlock.OK, TownMath.foundingBlock(facts(true, true, 1, 2, 900, 500)));
+        assertEquals(TownMath.FoundingBlock.DISABLED, TownMath.foundingBlock(facts(false, false, 9, 1, 0, 500)),
                 "disabled beats every other gate");
-        assertEquals(TownMath.FoundingBlock.CLAIM_NOT_OWNED, TownMath.foundingBlock(facts(true, false, 9, 1, 0, 100, 0, 500)),
+        assertEquals(TownMath.FoundingBlock.CLAIM_NOT_OWNED, TownMath.foundingBlock(facts(true, false, 9, 1, 0, 500)),
                 "an unowned center is refused before the cap is even read");
-        assertEquals(TownMath.FoundingBlock.AT_CAP, TownMath.foundingBlock(facts(true, true, 2, 2, 0, 100, 0, 500)));
-        assertEquals(TownMath.FoundingBlock.TOO_CLOSE, TownMath.foundingBlock(facts(true, true, 1, 2, 99.9, 100, 0, 500)));
-        assertEquals(TownMath.FoundingBlock.CANNOT_AFFORD, TownMath.foundingBlock(facts(true, true, 1, 2, 100, 100, 499, 500)));
-        assertEquals(TownMath.FoundingBlock.OK, TownMath.foundingBlock(facts(true, true, 1, 2, 100, 100, 500, 500)),
-                "exactly at the distance and exactly at the price both pass");
+        assertEquals(TownMath.FoundingBlock.AT_CAP, TownMath.foundingBlock(facts(true, true, 2, 2, 0, 500)));
+        assertEquals(TownMath.FoundingBlock.CANNOT_AFFORD, TownMath.foundingBlock(facts(true, true, 1, 2, 499, 500)));
+        assertEquals(TownMath.FoundingBlock.OK, TownMath.foundingBlock(facts(true, true, 1, 2, 500, 500)),
+                "exactly at the price passes");
+        // §42.5 (1.5.7): there is NO distance gate to pin — the old
+        // TOO_CLOSE verdict (towns.min-distance-blocks, 100) was
+        // removed by Tyler's 2026-11-28 20:32 ruling; FoundingFacts
+        // no longer carries a distance at all.
     }
 
     // ---- mayor power gates ----
