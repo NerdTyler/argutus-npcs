@@ -18,6 +18,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
     private final NpcHub hub;
     private final NpcManager manager;
     private final Map<UUID, Location> roadA = new HashMap<>();
+    private final Map<UUID, String> pendingRelease = new HashMap<>(); // §38: player -> record id awaiting the confirming run
 
     public NpcCommand(NpcHub hub, NpcManager manager) { this.hub = hub; this.manager = manager; }
 
@@ -55,6 +56,28 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                     sender.sendMessage(r.name() + " — " + r.kind() + " " + r.role() + " · " + r.state()
                             + " · purse " + (long) r.purseBalance() + " · owner " + r.ownerType());
                 }
+            }
+            case "release" -> {
+                // §38: release YOUR worker to YOUR faction as a citizen — two-step confirm (run, read, run again), PERMANENT.
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
+                if (args.length < 2) { sender.sendMessage("Usage: /npc release <name> — release YOUR worker to YOUR faction as a citizen. PERMANENT (§38)."); return true; }
+                String name = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
+                NpcRecord r = manager.findForRelease(p, name);
+                if (r == null) { sender.sendMessage("No NPC named " + name + "."); return true; }
+                if (!r.id().toString().equals(pendingRelease.get(p.getUniqueId()))) {
+                    String err = manager.releaseCheck(p, r);
+                    if (err != null) { sender.sendMessage("§c" + err); return true; }
+                    pendingRelease.put(p.getUniqueId(), r.id().toString());
+                    var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                    sender.sendMessage("§eRelease " + r.name() + " to the town?");
+                    sender.sendMessage("§e" + r.name() + " becomes a citizen of " + (f == null ? "your faction" : f.name())
+                            + " — counts toward its population, is paid on the faction's rails, and keeps name, role, level and purse.");
+                    sender.sendMessage("§cThe release is PERMANENT — there is no way back to your household. Run /npc release " + name + " again to confirm.");
+                    return true;
+                }
+                pendingRelease.remove(p.getUniqueId());
+                String err = manager.releaseToTown(p, r);
+                sender.sendMessage(err == null ? "§a" + r.name() + " is now a citizen of the town." : "§c" + err);
             }
             case "road" -> {
                 if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
@@ -588,6 +611,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
         s.sendMessage("ArgutusNpcs — citizens & workers addon for ArgutusFactions");
         s.sendMessage("/npc — open the GUI hub (hire, payroll, standing, town, stores)");
         s.sendMessage("/npc hire <role> — hire directly (farmer, woodcutter, fisher, miner, digger, guard, hauler, builder, resident, banker, broker, shopkeeper)");
+        s.sendMessage("/npc release <name> — release YOUR worker to YOUR faction as a citizen (§38; two-step confirm; PERMANENT, one-way)");
         s.sendMessage("/npc list — your NPCs at a glance");
         s.sendMessage("/npc transport|prisoners|family|requests|health — the v1.1 panels (also in the hub)");
         s.sendMessage("/npc project <list|propose|approve|pause|resume|abandon|demolish|rededicate|supplier|contractor|allocate|status> — Great Projects (§30)");
@@ -611,7 +635,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (args.length == 1) return List.of("help", "hire", "list", "road", "info", "daily", "gazette",
+        if (args.length == 1) return List.of("help", "hire", "list", "release", "road", "info", "daily", "gazette",
                 "transport", "prisoners", "family", "requests", "health", "season", "director", "factions", "toggle",
                 "standing", "vote", "politics", "ideology", "spy", "merc",
                 "marry", "heir", "ambassador", "transfers", "propose", "accept", "divorce", "dynasty", "foster", "heraldry", "project", "building");
@@ -632,6 +656,14 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
         if (args.length == 2 && args[0].equalsIgnoreCase("hire")) {
             List<String> out = new ArrayList<>();
             for (NpcRole r : NpcRole.values()) out.add(r.name().toLowerCase());
+            return out;
+        }
+        if (args.length == 2 && args[0].equalsIgnoreCase("release") && sender instanceof Player p) {
+            List<String> out = new ArrayList<>();
+            for (NpcRecord r : manager.records()) {
+                if (r.ownerType() == com.argutus.npcs.model.OwnerType.PLAYER
+                        && r.ownerId().equals(p.getUniqueId().toString()) && r.kind() == NpcKind.WORKER) out.add(r.name());
+            }
             return out;
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("road")) return List.of("a", "b");

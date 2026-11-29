@@ -666,6 +666,118 @@ public final class NpcManager implements Listener {
         save();
     }
 
+    // ------------------------------------------------------------ §38 release to the town
+
+    /**
+     * §38 (1.5.3) RELEASE TO THE TOWN — the gate check, shared by the
+     * command's confirm step, the hub button's arm step and the
+     * conversion itself (which re-checks: state may have changed
+     * between the two clicks). Returns a player-facing refusal, or
+     * null when the release may proceed. Facts are judged by
+     * ReleaseMath; the caps count citizens EXACTLY as hire() counts
+     * them, so a release is refused at the same numbers a hire is.
+     */
+    public String releaseCheck(Player player, NpcRecord r) {
+        FactionsHook.FactionInfo f = factions.available() ? factions.factionOf(player.getUniqueId()) : null;
+        var prisonerEntry = town.prisoners.get(r.id().toString());
+        boolean thrall = prisonerEntry != null && Boolean.TRUE.equals(prisonerEntry.get("thrall"));
+        int factionCitizens = 0;
+        if (f != null) {
+            for (NpcRecord o : records.values())
+                if (o.ownerType() == OwnerType.FACTION && o.ownerId().equals(f.id().toString()) && o.kind() == NpcKind.CITIZEN) factionCitizens++;
+        }
+        com.argutus.npcs.model.Town dest = releaseTown(player, r, f);
+        int townCitizens = dest != null ? towns.citizensOfTown(dest).size() : 0;
+        String code = ReleaseMath.check(
+                plugin.getConfig().getBoolean("modules.citizens.enabled", false),
+                r.ownerType().name(),
+                r.ownerType() == OwnerType.PLAYER && r.ownerId().equals(player.getUniqueId().toString()),
+                r.kind().name(), r.state().name(), thrall, isChild(r), r.isAgent(),
+                f != null, factionCitizens, plugin.getConfig().getInt("caps.citizens-per-faction", 20),
+                towns.enabled(), townCitizens, plugin.getConfig().getInt("towns.citizens-per-town", 20));
+        if (code == null) return null;
+        return switch (code) {
+            case "module-off" -> "The citizens module is disabled — there is no town to release anyone to.";
+            case "not-household" -> "Only your own household workers can be released to the town.";
+            case "not-owner" -> r.name() + " is not your worker.";
+            case "not-a-worker" -> r.name() + " is not a worker — release moves household WORKERS into the town.";
+            case "gone" -> r.name() + " is gone (dead, quit or disabled) — the gone keep no allegiance to change.";
+            case "prisoner" -> r.name() + " is a prisoner — prisoners are ransomed, freed or executed, never released to a town.";
+            case "thrall" -> r.name() + " is a thrall — thralls belong to the warband until freed or escaped.";
+            case "child" -> r.name() + " is a child — children stay with their household until they come of age.";
+            case "agent" -> r.name() + " is on a posting — recall them through the espionage panel first.";
+            case "no-faction" -> "You are not in a faction — a town needs a faction to belong to. Join one first.";
+            case "faction-cap" -> (f == null ? "Your faction" : f.name()) + " is at its citizen cap ("
+                    + plugin.getConfig().getInt("caps.citizens-per-faction", 20) + ") — a release would push it over.";
+            case "town-cap" -> (dest == null ? "The destination town" : dest.name) + " is at its citizen cap ("
+                    + plugin.getConfig().getInt("towns.citizens-per-town", 20) + ") — found or grow another town first.";
+            default -> "Release refused (" + code + ").";
+        };
+    }
+
+    /** §38: the town a release lands in — nearest the NPC's anchor (§36 hire rule), capital fallback; null when towns are off. */
+    private com.argutus.npcs.model.Town releaseTown(Player player, NpcRecord r, FactionsHook.FactionInfo f) {
+        if (f == null || !towns.enabled()) return null;
+        Location anchor = BuildEngine.parseLoc(r.anchorRef());
+        return towns.townForHire(f, anchor != null ? anchor : player.getLocation());
+    }
+
+    /**
+     * §38 (1.5.3) RELEASE TO THE TOWN: a member gifts their personal
+     * worker to their faction as a citizen — PERMANENTLY (v1 is
+     * one-way; both surfaces say so before the confirming click).
+     * The record keeps name, race, subrace, trait, level, XP, purse,
+     * anchor, zone, personal chest, bed and ROLE — the role becomes
+     * its town job (the Director's assignment pass only re-roles
+     * RESIDENT citizens, so a released farmer stays a farmer). Pay
+     * needs no parallel rule: the daily pass derives the wage base,
+     * food draw and admin fee from KIND and draws the money through
+     * ownerWithdraw by OWNER — flipping kind + owner lands the
+     * record on the faction's rails exactly as a born citizen's,
+     * and the stored wage field is reset to the citizen rate to
+     * stay truthful for its other readers (prisoners, mercenaries).
+     * A released BUILDER works projects at once: the build step and
+     * the §37 remote pass both key off ownerType FACTION + role,
+     * never off kind. Returns an error string, or null on success.
+     */
+    public String releaseToTown(Player player, NpcRecord r) {
+        String err = releaseCheck(player, r);
+        if (err != null) return err;
+        FactionsHook.FactionInfo f = factions.available() ? factions.factionOf(player.getUniqueId()) : null;
+        if (f == null) return "You are not in a faction — a town needs a faction to belong to. Join one first.";
+        com.argutus.npcs.model.Town dest = releaseTown(player, r, f);
+        r.setOwnerType(OwnerType.FACTION);
+        r.setOwnerId(f.id().toString());
+        r.setKind(NpcKind.CITIZEN);
+        r.setWage(plugin.getConfig().getDouble("citizens.daily-wage", 10));
+        if (dest != null) r.setTownId(dest.capital ? "" : dest.id); // capital reads blank, the §36 hire shape
+        String townName = dest != null ? dest.name : f.name();
+        String detail = r.name() + " released to the town by " + player.getName() + " — now a citizen of " + townName + ".";
+        NpcEvents.released(plugin, r.name(), player.getName(),
+                r.name() + " was released to the town by " + player.getName() + " — now a citizen of " + townName + " (" + f.name() + ").");
+        var entry = phase9().directorFor(f.id().toString());
+        NpcFactionStore.logActivity(entry, town.dayIndex, "RELEASED", 0, detail, "", "");
+        var npcEntry = phase9().npcFaction(f.id().toString());
+        if (npcEntry != null) NpcFactionStore.logFaction(npcEntry, town.dayIndex, detail);
+        // Mirror the citizen-hire wake-up: a fresh citizen can tip a tier or complete an industry.
+        recalcTier(f);
+        checkNpcCompanies(f);
+        build.checkAutoStart(f, tierOf(f.id()), industriesOfFaction(f.id()));
+        save();
+        return null;
+    }
+
+    /** §38: resolve a name for /npc release — the releaser's own household first, then any record (the gate explains the rest). */
+    public NpcRecord findForRelease(Player player, String name) {
+        NpcRecord any = null;
+        for (NpcRecord r : records.values()) {
+            if (!r.name().equalsIgnoreCase(name)) continue;
+            if (r.ownerType() == OwnerType.PLAYER && r.ownerId().equals(player.getUniqueId().toString())) return r;
+            if (any == null) any = r;
+        }
+        return any;
+    }
+
     public Set<String> industriesOfFaction(UUID factionId) {
         Set<String> out = new HashSet<>();
         for (NpcRecord r : records.values()) {

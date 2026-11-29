@@ -5715,3 +5715,122 @@ variant**, both green.
 Jars in `staged-awaywork/` + ThinkPad server roots as `.new`
 files beside the staged 1.5.1 jars; stage-only, nothing
 deployed, no server restarted.
+
+## 38. Release to the town — household workers become citizens (NPCs 1.5.3 / 1.5.3-hybrid1, 2026-11-28, STAGED not deployed)
+
+Tyler's order (2026-11-28 18:55 EST): "yes, a release to the town" —
+approving the conversion Gord proposed after Tyler found his three
+personal workers (Aerie, Rowan, Onira) could never count toward
+his city: hiring a WORKER assigns the player as owner (a personal
+employee, population-invisible), hiring a CITIZEN assigns the
+faction. Until §38 there was NO road between the two states.
+
+### 38.1 The conversion
+
+A player releases THEIR OWN household worker (kind WORKER,
+ownerType PLAYER, owner id = their UUID) into THEIR OWN faction.
+On release: ownerType PLAYER → FACTION, owner id → the faction
+id, kind WORKER → CITIZEN, and the record KEEPS name, race,
+subrace, trait, level, XP, purse, anchor, zone, personal chest,
+bed and ROLE — the role becomes its town job. Town assignment
+follows the §36 hire rule: the town nearest the NPC's anchor,
+capital fallback (the capital reads as a blank town id, exactly
+as a faction hire into the capital does). The citizen-hire
+wake-up trio runs (tier recalc, NPC-company check, build
+auto-start): a released citizen can tip a tier or complete an
+industry the moment they land.
+
+THE ONE-WAY RULE: v1 release is PERMANENT. There is no recall,
+no buy-back, no road back to the household — both surfaces say
+so in plain words before the confirming click (§38.4).
+
+LEADERSHIP: none required. Any faction MEMBER may release their
+own worker into their faction — it is a gift of population, and
+the worker was theirs to give. Membership itself is enforced
+through the FactionsHook; a factionless releaser is refused.
+
+### 38.2 Gates (ReleaseMath, tested)
+
+Refused with a clear message, in pinned precedence order:
+citizens module disabled · not household staff (COMPANY, FACTION
+or BAND owned — company staff, faction citizens and band
+soldiers are not the releaser's to give) · not the releaser's
+worker · not a worker (already a citizen) · gone (DEAD, QUIT,
+DISABLED) · PRISONER · thrall (the warband prisoner-entry flag;
+a thrall belongs to the warband until freed or escaped) · child
+(generations age gate) · cover agent (recall them through the
+espionage panel first) · releaser not in a faction · faction at
+its citizen cap · destination town at its citizen cap (towns
+on). Strikers and the unpaid MAY be released — they are still
+household staff, and the town inherits their state (faction
+wages may cure what the household could not pay).
+
+THE CAPS COUNT AS HIRE COUNTS: faction citizens = ownerType
+FACTION + faction id + kind CITIZEN over all records, no state
+filter — the identical loop hire() runs, so a release is refused
+at exactly the numbers a hire is refused at (count == cap
+refuses; cap − 1 passes; both boundaries pinned by tests). No
+new config keys: caps.citizens-per-faction,
+towns.citizens-per-town, citizens.daily-wage and
+modules.citizens.enabled are reused as-is.
+
+### 38.3 Wage rails + the builder question (verified in code)
+
+No parallel pay rule was written, because none is needed: the
+daily pass derives the wage base (citizens.daily-wage), the food
+draw and the citizen admin fee from KIND, and draws the money
+through ownerWithdraw by OWNER — flipping kind + owner lands a
+released record on the faction's rails indistinguishably from a
+born citizen. The stored wage field is reset to
+citizens.daily-wage on release so its remaining readers
+(prisoner labour, mercenary retainers) stay truthful. The §37
+away-work pass keys eligibility off state/role/owner — a
+released production NPC simulates exactly like a born citizen,
+and its output-chest routing follows the new owner key.
+
+A RELEASED BUILDER BUILDS: the live build step
+(NpcManager.stepBuildFor) and the §37 remote build pass both
+key off ownerType FACTION + role BUILDER and never consult
+kind — and in the tick loop the builder step runs BEFORE the
+worker-kind check — so a released builder works faction projects
+the moment the conversion lands, no bridge code required. (The
+converse also holds, as before: a player-owned builder still
+does no project work.) The Director's job-assignment pass only
+re-roles RESIDENT citizens, so a released farmer/miner/builder
+keeps the role they were released with — it IS their town job.
+
+### 38.4 Surfaces (GUI + text parity, house rule)
+
+Hub: the NPC detail panel carries a "Release to the town"
+button (slot 20) ONLY on the owner's own household workers. The
+button names the destination faction and states the terms —
+counts toward its population, paid on the faction's rails,
+keeps name/role/level/XP/purse, PERMANENT. Two-click confirm in
+the execute-arm discipline: the first click runs the gates and
+arms; the second converts. Command: /npc release <name> — the
+TownCommand two-step shape (run, read the terms, run again to
+confirm); the first run gate-checks before arming, the
+conversion re-checks before it lands. Name resolution prefers
+the releaser's own household; tab completion offers exactly
+their releasable workers. Events: an NPC_EVENT line
+(type=released) and a RELEASED entry in the receiving faction's
+Director log ("<name> released to the town by <player> — now a
+citizen of <town>"). Annals: skipped by design — the chronicle
+hook would need new plumbing, and the event line + Director log
+already carry the record.
+
+### 38.5 Tests
+
+ReleaseMathTest, 12 new: the eligible baseline (incl. strikers,
+the unpaid and IDLE releasing cleanly), every gate tripping
+individually, the cap boundaries counted the hire way (faction
+and town, at-cap refuses / one-below passes, town cap inert
+when towns are off), and the precedence order pinned (module →
+household → gone → membership → caps). Suite: 478 → **490 per
+variant**, both green.
+
+### 38.6 Staging
+
+Jars in `staged-release/` + ThinkPad server roots as `.new`
+files beside the staged 1.5.2 jars; stage-only, nothing
+deployed, no server restarted.

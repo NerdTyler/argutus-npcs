@@ -8,7 +8,8 @@ import org.bukkit.plugin.java.JavaPlugin;
  *   NPC_EVENT|type=<type>|npc=<name>|actor=<player or ->|detail=<text, no pipes>
  * The bridge parses these and posts them to the community channel.
  * Types: hired, fired, company_founded, project_started,
- * project_completed, road_completed, strike, quit, died, citizen_joined.
+ * project_completed, road_completed, strike, quit, died, citizen_joined,
+ * released (§38: a household worker released to the town).
  */
 public final class NpcEvents {
     private NpcEvents() {}
@@ -42,4 +43,5 @@ public final class NpcEvents {
     public static void quit(JavaPlugin p, String npc, String detail) { emit(p, "quit", npc, "-", detail); }
     public static void died(JavaPlugin p, String npc, String detail) { emit(p, "died", npc, "-", detail); }
     public static void citizenJoined(JavaPlugin p, String npc, String actor, String detail) { emit(p, "citizen_joined", npc, actor, detail); }
+    public static void released(JavaPlugin p, String npc, String actor, String detail) { emit(p, "released", npc, actor, detail); }
 }

@@ -38,6 +38,7 @@ public final class NpcHub implements Listener {
     public void setTownHub(TownHub townHub) { this.townHub = townHub; }
     private final Map<UUID, String> pendingHire = new HashMap<>(); // player -> "KIND:ROLE"
     private final Map<UUID, UUID> selectedNpc = new HashMap<>();
+    private final Map<UUID, String> releaseArm = new HashMap<>(); // §38: player -> record id armed for the confirming click
 
     public NpcHub(NpcManager manager) { this.manager = manager; }
 
@@ -133,6 +134,16 @@ public final class NpcHub implements Listener {
         i.setItem(12, item(Material.COMPASS, "§eSet work zone here", "§7Bounded work area centre = your position"));
         i.setItem(14, item(Material.CHEST, "§eSet output chest", "§7Look at a chest, then click"));
         i.setItem(16, item(Material.ENDER_PEARL, "§eRecall to me", "§7Teleport the NPC to you and re-anchor"));
+        // §38: release to the town — only the owner's own household workers carry the button.
+        if (r.kind() == NpcKind.WORKER && r.ownerType() == OwnerType.PLAYER && r.ownerId().equals(p.getUniqueId().toString())) {
+            var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+            boolean armed = r.id().toString().equals(releaseArm.get(p.getUniqueId()));
+            i.setItem(20, item(Material.EMERALD, armed ? "§cRelease to the town — click again to CONFIRM" : "§aRelease to the town",
+                    "§7" + r.name() + " becomes a citizen of " + (f == null ? "your faction" : f.name()),
+                    "§7Counts toward its population · paid on the faction's rails",
+                    "§7Keeps name, role, level, XP and purse",
+                    "§cPERMANENT — one-way (§38)"));
+        }
         i.setItem(22, item(Material.LAVA_BUCKET, "§cFire / release", "§7Dismiss this NPC (no fee back)"));
         i.setItem(26, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
@@ -666,6 +677,21 @@ public final class NpcHub implements Listener {
                 manager.despawn(r);
                 manager.spawn(r);
                 p.sendMessage("§a" + r.name() + " recalled.");
+            } else if (name.contains("Release to the town")) {
+                // §38 two-click confirm (the execute-arm discipline): first click checks the gates and arms.
+                if (!r.id().toString().equals(releaseArm.get(p.getUniqueId()))) {
+                    String err = manager.releaseCheck(p, r);
+                    if (err != null) { p.sendMessage("§c" + err); return; }
+                    releaseArm.put(p.getUniqueId(), r.id().toString());
+                    p.sendMessage("§eRelease is PERMANENT — click Release to the town again to confirm.");
+                } else {
+                    releaseArm.remove(p.getUniqueId());
+                    String err = manager.releaseToTown(p, r);
+                    if (err != null) { p.sendMessage("§c" + err); return; }
+                    p.sendMessage("§a" + r.name() + " released — now a citizen of the town.");
+                    openHub(p);
+                    return;
+                }
             } else if (name.contains("Fire")) {
                 manager.fire(p, r);
                 p.sendMessage("§e" + r.name() + " dismissed.");
