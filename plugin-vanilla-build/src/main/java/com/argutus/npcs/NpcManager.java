@@ -77,7 +77,11 @@ public final class NpcManager implements Listener {
     private com.argutus.npcs.hook.HookRetryDriver hookDriver;
     private final BuildEngine build;
     private final TownManager towns;
-    private Economy economy;
+    // §39 (1.5.4, MED-5): the Vault economy is a RetryableHook seam,
+    // not an enable-time field — see VaultEconomyHook.
+    private final com.argutus.npcs.hook.VaultEconomyHook vaultEconomy;
+    private final com.argutus.npcs.hook.FactionsSubSeams factionsSubSeams;
+    private final com.argutus.npcs.hook.CrownSubSeams crownSubSeams;
     private NamespacedKey pdcKey;
 
     final Map<UUID, NpcRecord> records = new LinkedHashMap<>();
@@ -114,6 +118,10 @@ public final class NpcManager implements Listener {
         // §34 (1.4.2): constructed eagerly (was lazy at the first daily
         // pass) so its MarketHook exists for the hook retry driver.
         this.citizenInvestor = new CitizenInvestor(this);
+        // §39 (1.5.4): Vault seam + sub-seam driver adapters (MED-3/4/5, LOW-1).
+        this.vaultEconomy = new com.argutus.npcs.hook.VaultEconomyHook(plugin.getLogger());
+        this.factionsSubSeams = new com.argutus.npcs.hook.FactionsSubSeams(factions);
+        this.crownSubSeams = new com.argutus.npcs.hook.CrownSubSeams(this.crown);
         this.store = new NpcStore(plugin.getDataFolder());
         this.town = new TownStore(plugin.getDataFolder());
         this.phase9 = new NpcFactionStore(plugin.getDataFolder());
@@ -150,7 +158,7 @@ public final class NpcManager implements Listener {
     public com.argutus.npcs.hook.MilitaryHook military() { return military; }
     public com.argutus.npcs.hook.CoreHook core() { return core; }
     public MercenaryManager mercenary() { return mercenary; }
-    public Economy economy() { return economy; }
+    public Economy economy() { return vaultEconomy.economy(); }
     public Random rng() { return random; }
     public TownStore town() { return town; }
     public NpcFactionStore phase9() { return phase9; }
@@ -166,10 +174,9 @@ public final class NpcManager implements Listener {
         esp.load();
         merc.load();
         projectStore.load();
-        if (Bukkit.getPluginManager().getPlugin("Vault") != null) {
-            var rsp = Bukkit.getServicesManager().getRegistration(Economy.class);
-            if (rsp != null) economy = rsp.getProvider();
-        }
+        // §39 (1.5.4, MED-5): no enable-time economy resolution — the
+        // VaultEconomyHook re-resolves on use and via the retry driver,
+        // so a late-registering provider is picked up mid-session.
         plugin.getServer().getPluginManager().registerEvents(this, plugin);
         // Gazette event sink (SPEC §24.1): every theater event also lands in the town event log.
         NpcEvents.EVENT_SINK = parts -> {
@@ -202,10 +209,14 @@ public final class NpcManager implements Listener {
         save();
     }
 
-    /** §34 (1.4.2): every hook in the package, in driver order. */
+    /** §34 (1.4.2): every hook in the package, in driver order.
+     *  §39 (1.5.4): + the Vault economy seam (MED-5) and the sub-seam
+     *  adapters for FactionsHook wave-2/tradition (MED-3/4) and the
+     *  CrownHook pretender seam (LOW-1). */
     public java.util.List<com.argutus.npcs.hook.RetryableHook> retryableHooks() {
         return java.util.List.of(factions, companies, faith, crown, justice, artifacts,
-                military, tradition, core, citizenInvestor.market());
+                military, tradition, core, citizenInvestor.market(),
+                vaultEconomy, factionsSubSeams, crownSubSeams);
     }
 
     /**
@@ -266,9 +277,9 @@ public final class NpcManager implements Listener {
         if (amount <= 0) return true;
         return switch (type) {
             case PLAYER -> {
-                if (economy == null) yield false;
+                if (economy() == null) yield false;
                 var op = Bukkit.getOfflinePlayer(UUID.fromString(ownerId));
-                yield economy.withdrawPlayer(op, amount).transactionSuccess();
+                yield economy().withdrawPlayer(op, amount).transactionSuccess();
             }
             case FACTION -> factions.available() && factions.treasuryWithdraw(UUID.fromString(ownerId), amount);
             case COMPANY -> companies.available() && companies.companyTreasuryWithdraw(UUID.fromString(ownerId), amount);
@@ -285,7 +296,7 @@ public final class NpcManager implements Listener {
         if (amount <= 0) return;
         switch (type) {
             case PLAYER -> {
-                if (economy != null) economy.depositPlayer(Bukkit.getOfflinePlayer(UUID.fromString(ownerId)), amount);
+                if (economy() != null) economy().depositPlayer(Bukkit.getOfflinePlayer(UUID.fromString(ownerId)), amount);
             }
             case FACTION -> { if (factions.available()) factions.treasuryDeposit(UUID.fromString(ownerId), amount); }
             case COMPANY -> { if (companies.available()) companies.companyTreasuryDeposit(UUID.fromString(ownerId), amount); }
@@ -298,7 +309,7 @@ public final class NpcManager implements Listener {
 
     public double ownerBalance(OwnerType type, String ownerId) {
         return switch (type) {
-            case PLAYER -> economy == null ? 0 : economy.getBalance(Bukkit.getOfflinePlayer(UUID.fromString(ownerId)));
+            case PLAYER -> economy() == null ? 0 : economy().getBalance(Bukkit.getOfflinePlayer(UUID.fromString(ownerId)));
             case FACTION -> {
                 var f = factions.available() ? factions.byId(UUID.fromString(ownerId)) : null;
                 yield f == null ? 0 : f.treasuryBalance();
@@ -478,8 +489,8 @@ public final class NpcManager implements Listener {
         double base = plugin.getConfig().getDouble("atrocity.reparation", 250);
         double due = AtrocityMath.reparation(base, prior);
         boolean paidFull = false;
-        if (economy != null && due > 0) {
-            paidFull = economy.withdrawPlayer(killer, due).transactionSuccess();
+        if (economy() != null && due > 0) {
+            paidFull = economy().withdrawPlayer(killer, due).transactionSuccess();
             if (paidFull) ownerDeposit(victim.ownerType(), victim.ownerId(), due);
         }
         if (!paidFull && due > 0) {
@@ -628,7 +639,7 @@ public final class NpcManager implements Listener {
                     f == null ? null : f.governmentId());
             fee = Math.round(fee * DreadMath.hireFeeMult(dreadStacks(hireOwnerKey), effThr) * 100.0) / 100.0;
         }
-        if (economy == null || !economy.withdrawPlayer(player, fee).transactionSuccess()) {
+        if (economy() == null || !economy().withdrawPlayer(player, fee).transactionSuccess()) {
             return "Hiring costs " + fee + " - you cannot afford it (the fee is burned).";
         }
         long seed = random.nextLong();
@@ -1105,7 +1116,7 @@ public final class NpcManager implements Listener {
                 if (recip != null) recip.setPurseBalance(recip.purseBalance() + share.amount());
                 ledger.append(key).append('=').append(share.amount()).append(';');
             } else if (key.startsWith("PLAYER:")) {
-                if (economy != null) economy.depositPlayer(Bukkit.getOfflinePlayer(UUID.fromString(key.substring(7))), share.amount());
+                if (economy() != null) economy().depositPlayer(Bukkit.getOfflinePlayer(UUID.fromString(key.substring(7))), share.amount());
                 ledger.append(key).append('=').append(share.amount()).append(';');
             } else if (key.startsWith("FACTION:")) {
                 factions.treasuryDeposit(UUID.fromString(key.substring(8)), share.amount());
@@ -1140,9 +1151,9 @@ public final class NpcManager implements Listener {
         Player dead = e.getEntity();
         Double pool = town.bounties.get(dead.getUniqueId().toString());
         Player killer = dead.getKiller();
-        if (pool == null || pool <= 0 || killer == null || killer.equals(dead) || economy == null) return;
+        if (pool == null || pool <= 0 || killer == null || killer.equals(dead) || economy() == null) return;
         town.bounties.remove(dead.getUniqueId().toString());
-        economy.depositPlayer(killer, pool);
+        economy().depositPlayer(killer, pool);
         NpcEvents.emit(plugin, "died", dead.getName(), killer.getName(),
                 "BOUNTY: " + killer.getName() + " killed outlaw " + dead.getName() + " and claimed " + (long) (double) pool + ".");
         save();
@@ -1414,8 +1425,20 @@ public final class NpcManager implements Listener {
         ZonedDateTime now = ZonedDateTime.now(tz);
         String today = LocalDate.now(tz).toString();
         if (now.getHour() >= 4 && !today.equals(town.lastDailyDate)) {
-            town.lastDailyDate = today;
-            runDaily(today);
+            // §39 (1.5.4, audit MED-7): stamp AFTER the body succeeds.
+            // Pre-1.5.4 the watermark was set before runDaily with no
+            // guard, so an exception mid-cycle silently skipped the
+            // rest of that day, already marked done. On failure the
+            // day stays unstamped and the next minute tick re-runs
+            // the cycle (the house stamp-after-success pattern).
+            try {
+                runDaily(today);
+                town.lastDailyDate = today;
+            } catch (RuntimeException e) {
+                plugin.getLogger().log(java.util.logging.Level.SEVERE,
+                        "ArgutusNpcs daily cycle failed for " + today
+                                + " - day NOT marked done; will retry next tick.", e);
+            }
         }
         maybeBark();
     }
@@ -1920,11 +1943,11 @@ public final class NpcManager implements Listener {
                 a.put("lastDecay", lastDecay + AtrocityMath.decayPeriodsConsumed(infamy, decayed, lastDecay, now, decayDays));
             }
             double debt = ((Number) a.getOrDefault("debt", 0.0)).doubleValue();
-            if (debt > 0 && economy != null) {
+            if (debt > 0 && economy() != null) {
                 UUID debtor = UUID.fromString(e.getKey());
                 var op = Bukkit.getOfflinePlayer(debtor);
-                double canPay = Math.min(debt, Math.max(0, economy.getBalance(op)));
-                if (canPay > 0 && economy.withdrawPlayer(op, canPay).transactionSuccess()) {
+                double canPay = Math.min(debt, Math.max(0, economy().getBalance(op)));
+                if (canPay > 0 && economy().withdrawPlayer(op, canPay).transactionSuccess()) {
                     String dt = String.valueOf(a.getOrDefault("debtOwnerType", ""));
                     String di = String.valueOf(a.getOrDefault("debtOwnerId", ""));
                     if (!dt.isBlank() && !di.isBlank()) {
@@ -6395,7 +6418,7 @@ public final class NpcManager implements Listener {
         a.put("infamy", infamy);
         a.put("lastDecay", System.currentTimeMillis());
         double due = plugin.getConfig().getDouble("atrocity.reparation", 250) * CaptureMath.executionAtrocityMultiplier();
-        boolean paidFull = economy != null && due > 0 && economy.withdrawPlayer(p, due).transactionSuccess();
+        boolean paidFull = economy() != null && due > 0 && economy().withdrawPlayer(p, due).transactionSuccess();
         if (paidFull) ownerDeposit(r.ownerType(), r.ownerId(), due);
         else if (due > 0) {
             double existing = ((Number) a.getOrDefault("debt", 0.0)).doubleValue();
@@ -6644,7 +6667,7 @@ public final class NpcManager implements Listener {
         if (shadow && random.nextDouble() < 0.3) {
             pay = Math.round(reward * plugin.getConfig().getDouble("requests.shadow-scam-fraction", 0.5) * 100.0) / 100.0;
         }
-        if (economy != null) economy.depositPlayer(p, pay);
+        if (economy() != null) economy().depositPlayer(p, pay);
         board.remove(q);
         save();
         return shadow && pay < reward
@@ -6941,14 +6964,20 @@ public final class NpcManager implements Listener {
         if (!faith.available()) return true; // no Faith layer: no settlement can be pending
         try {
             var p = Bukkit.getPluginManager().getPlugin("ArgutusFaith");
-            if (p == null) return true;
+            // §39 (1.5.4, audit LOW-3): fail CLOSED. Faith reported
+            // available but its plugin/manager/data is null mid-call —
+            // the settlement state is UNKNOWN, and unknown must not
+            // open the cathedral gate. (Faith wholly absent is the
+            // first branch above: no Faith layer exists at all.)
+            if (p == null) return false;
             Object mgr = null;
             try { mgr = p.getClass().getMethod("manager").invoke(p); }
             catch (NoSuchMethodException e) {
                 var fld = p.getClass().getDeclaredField("manager"); fld.setAccessible(true); mgr = fld.get(p);
             }
-            if (mgr == null) return true;
+            if (mgr == null) return false;
             Object data = mgr.getClass().getMethod("data").invoke(mgr);
+            if (data == null) return false;
             Object s = data.getClass().getMethod("settlement", UUID.class).invoke(data, factionId);
             if (s == null) return false; // unseen by Faith = still pending (§F12 migration rule)
             return !Boolean.TRUE.equals(s.getClass().getMethod("settlementPending").invoke(s));

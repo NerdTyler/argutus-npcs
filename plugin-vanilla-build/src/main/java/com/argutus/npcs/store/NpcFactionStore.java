@@ -389,7 +389,7 @@ public final class NpcFactionStore {
         List<Map<String, Object>> bs = new ArrayList<>();
         for (BallotEntry e : ballots) bs.add(e.toMap());
         y.set("ballots", bs);
-        y.save(file);
+        AtomicFiles.saveYaml(y, file);
     }
 
     private static Map<String, Object> cast(Map<?, ?> m) {

@@ -24,7 +24,7 @@ import java.util.logging.Logger;
 public final class MilitaryHook implements RetryableHook {
     private final Logger logger;
     private boolean resolved, ok;
-    private boolean absentWarned, notReadyWarned;
+    private boolean absentWarned, notReadyWarned, nullHookWarned;
     private Object hook;
     private Method mLadder, mRankName, mPromoScore, mCitizenAuto, mDailyPay, mActiveSoldiers,
             mExpectedDefenders, mActiveParties, mFileAar, mPlayerRank;
@@ -34,8 +34,9 @@ public final class MilitaryHook implements RetryableHook {
     private boolean resolve() {
         if (resolved) return ok;
         // §34 (1.4.2): unified semantics — transient outcomes (absent /
-        // not yet enabled) never cached. Pre-1.4.2 this hook cached a
-        // null militaryHook() from the enable race PERMANENTLY.
+        // not yet enabled) never cached. §39 (1.5.4, MED-2): a null
+        // militaryHook() return from the enable race is transient too;
+        // only genuine signature failures against enabled Factions cache.
         Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusFactions");
         if (plugin == null) {
             if (!absentWarned) { absentWarned = true; logger.info("ArgutusFactions not present (yet) - military ladder reads are band-local."); }
@@ -45,15 +46,32 @@ public final class MilitaryHook implements RetryableHook {
             if (!notReadyWarned) { notReadyWarned = true; logger.info("ArgutusFactions present but not enabled yet - military hook will retry."); }
             return false;
         }
+        Object hookObj;
+        try {
+            hookObj = plugin.getClass().getMethod("militaryHook").invoke(plugin);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            // The seam method itself is missing/broken against an ENABLED
+            // Factions: a genuine signature failure — cached (§34).
+            resolved = true;
+            logger.warning("MilitaryHook failed (" + e.getMessage() + ") - band ranks stay band-local.");
+            ok = false;
+            return false;
+        }
+        if (hookObj == null) {
+            // §39 (1.5.4, audit MED-2): Factions is ENABLED but its
+            // military hook object is not built yet — the enable race.
+            // TRANSIENT: never cached; the next call (or the retry
+            // driver) retries. Pre-1.5.4 this was cached like a
+            // signature failure and the shared ladder died silently.
+            if (!nullHookWarned) {
+                nullHookWarned = true;
+                logger.info("ArgutusFactions enabled but militaryHook() returned null (not built yet) - military hook will retry.");
+            }
+            return false;
+        }
+        hook = hookObj;
         resolved = true;
         try {
-            hook = plugin.getClass().getMethod("militaryHook").invoke(plugin);
-            if (hook == null) {
-                // Enabled Factions without the seam: genuine absence of
-                // the API, cached like a signature failure.
-                logger.warning("ArgutusFactions militaryHook seam returned null - band ranks stay band-local.");
-                ok = false; return false;
-            }
             Class<?> h = hook.getClass();
             mLadder = h.getMethod("rankLadder");
             mRankName = h.getMethod("rankName", String.class, String.class);

@@ -5834,3 +5834,79 @@ variant**, both green.
 Jars in `staged-release/` + ThinkPad server roots as `.new`
 files beside the staged 1.5.2 jars; stage-only, nothing
 deployed, no server restarted.
+
+## 39. Audit fix sweep — hook sub-seams, Vault seam, daily stamp, atomic saves (NPCs 1.5.4 / 1.5.4-hybrid1, 2026-11-28, STAGED not deployed)
+
+Tyler's full-codebase audit (2026-11-28) verified the 1.4.2
+RetryableHook/HookRetryDriver base seams but found coverage gaps
+in NPCs' sub-seams and one unconverted seam. 1.5.4 closes them;
+no locked design number or mechanic changed.
+
+- **MED-1 (MarketHook):** `resolve()` latched `resolved=true`
+  before invoking `market()`; a null return (Companies enabled,
+  market not yet built) became FAILED-terminal, contradicting the
+  §34 header. A null `market()` is now TRANSIENT (never cached,
+  logged once); only genuine signature failures hard-cache.
+- **MED-2 (MilitaryHook):** same shape — a null `militaryHook()`
+  return at first attempt was cached like a signature failure.
+  Now transient and retried; only genuine post-enable signature
+  failures hard-cache.
+- **MED-3 (FactionsHook wave-2):** `wave2Resolved` latched before
+  the probe and the retry driver only re-ran base `resolve()`, so
+  a failed wave-2 pass (incl. a null military sub-hook) was
+  permanent. Wave-2 now commits only on genuine success,
+  hard-caches only genuine signature failures, resolves the
+  military sub-hook as its own transient seam, and is driven by
+  the new `FactionsSubSeams` retry-driver slot (also covers the
+  tradition seam, MED-4).
+- **MED-4 (FactionsHook tradition seam):** `traditionSeamResolved`
+  latched before the null check; a first call with Factions
+  unresolvable left `traditionIdsOf` returning `List.of()`
+  forever, silently. Now transient (logged once) with driver +
+  use-site retry; only genuine signature failures hard-cache.
+- **MED-5 (Vault economy):** the last unconverted one-shot seam —
+  `NpcManager.enable()` resolved `economy` exactly once and Vault
+  was not in `retryableHooks()`. New `VaultEconomyHook`
+  (RetryableHook): re-resolves on every use until a provider
+  registers and is registered with the HookRetryDriver, so
+  player-owner wage withdrawals, death bounties and
+  MercenaryManager Vault paths recover mid-session.
+- **MED-15 (CompaniesHook.npcCompleteDelivery):** the NPC
+  settlement performed no state/acceptor check of its own and
+  paid a caller-supplied reward. It now re-reads the LIVE
+  contract record, requires state == ACCEPTED &&
+  acceptorCompany == the settling company (`DeliveryGuard`,
+  tested), pays the reward read from the live record, and refuses
+  (no state change, no deposit) otherwise. Noted residual,
+  deliberately unchanged: the NPC path still pays the live
+  record's full reward without Companies' contract tax / Junta
+  premium / discount-refund adjustments — Companies'
+  `completeContract` is private and every public completion entry
+  point requires a Player actor the NPC path does not have
+  (§18 deviation), so routing through it is not cleanly possible
+  via the existing reflective seam; amounts paid are unchanged.
+- **MED-7 (daily stamp):** `minuteTick` stamped `lastDailyDate`
+  BEFORE `runDaily` with no guard. The body is now wrapped: an
+  exception is logged (SEVERE) and the day is NOT marked done, so
+  the next minute tick re-runs the cycle (stamp-after-success).
+- **MED-8 (atomic saves):** all 6 stores (Npc, Town, NpcFaction,
+  Espionage, Mercenary, Project) save via the new
+  `store/AtomicFiles` temp-file + atomic rename instead of
+  writing directly onto the live file.
+- **LOW-1 (CrownHook pretender sub-seam):** a null
+  `manager()`/`data()` at resolve left the hook CONNECTED with
+  `hasActivePretender()` false forever. Null manager/data is now
+  transient; the sub-seam resolves when Crown's data is actually
+  available and is driven by the new `CrownSubSeams` slot.
+- **LOW-3 (faithSettlementResolved):** the permissive null
+  fallback returned true ("settlement resolved") when Faith's
+  plugin/manager was null mid-call, opening the cathedral Project
+  gate. It now fails CLOSED (false) on unknown settlement state;
+  the normal path (Faith present and answering, or no Faith layer
+  at all) is unchanged.
+
+Tests: 490 → **504 per variant** (+14: DeliveryGuardTest 7,
+AtomicFilesTest 3, SubSeamStateTest 4), both variants green.
+Staging: `staged-auditsweep/` + ThinkPad `.new` files beside the
+staged 1.5.3 jars; stage-only, nothing deployed, no server
+restarted.

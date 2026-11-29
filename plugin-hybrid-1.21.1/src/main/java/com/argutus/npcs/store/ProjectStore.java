@@ -117,7 +117,7 @@ public final class ProjectStore {
         y.set("annals", annals.size() > 300 ? annals.subList(annals.size() - 300, annals.size()) : annals);
         y.set("mint-ledger", mintLedger);
         for (var e : registeredBuildingTypes.entrySet()) y.set("registered-building-types." + e.getKey(), e.getValue());
-        y.save(file);
+        AtomicFiles.saveYaml(y, file);
     }
 
     public List<ProjectRec> ofFaction(UUID factionId) {

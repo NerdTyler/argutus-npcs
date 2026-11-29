@@ -335,7 +335,7 @@ public final class MercenaryStore {
         List<Map<String, Object>> os = new ArrayList<>(); for (OfferRec o : offers) os.add(o.toMap());
         y.set("offers", os);
         y.set("crown-ledger", new ArrayList<>(crownLedger));
-        y.save(file);
+        AtomicFiles.saveYaml(y, file);
     }
 
     static String str(Map<String, Object> m, String k) { Object v = m.get(k); return v == null ? "" : String.valueOf(v); }

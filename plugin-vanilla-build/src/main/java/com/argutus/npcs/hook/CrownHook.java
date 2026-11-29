@@ -47,14 +47,12 @@ public final class CrownHook implements RetryableHook {
             mLegitimacy = plugin.getClass().getMethod("legitimacyOf", UUID.class);
             mExhaustion = plugin.getClass().getMethod("exhaustionOf", UUID.class);
             mPrestige = plugin.getClass().getMethod("prestigeOf", UUID.class);
-            try {
-                Object manager = plugin.getClass().getMethod("manager").invoke(plugin);
-                if (manager != null) {
-                    crownData = manager.getClass().getMethod("data").invoke(manager);
-                    if (crownData != null) mActivePretender = crownData.getClass().getMethod("activePretenderOf", UUID.class);
-                }
-            } catch (ReflectiveOperationException | RuntimeException ignored) { crownData = null; mActivePretender = null; }
             ok = true;
+            // §39 (1.5.4, LOW-1): the pretender sub-seam resolves
+            // separately — a null manager()/data() here is TRANSIENT
+            // and must not leave the hook "CONNECTED" with
+            // hasActivePretender() false forever.
+            resolvePretender();
             logger.info("ArgutusCrown hooked - legitimacy/exhaustion/pretender pressure live.");
             return true;
         } catch (ReflectiveOperationException | RuntimeException e) {
@@ -63,6 +61,47 @@ public final class CrownHook implements RetryableHook {
             return false;
         }
     }
+
+    // §39 (1.5.4, LOW-1): pretender sub-seam state.
+    private boolean pretenderHardFailed;
+    private boolean pretenderTransientWarned;
+
+    private boolean resolvePretender() {
+        if (mActivePretender != null) return true;
+        if (pretenderHardFailed) return false;
+        if (crownPlugin == null) return false;
+        try {
+            Object manager = crownPlugin.getClass().getMethod("manager").invoke(crownPlugin);
+            if (manager == null) {
+                if (!pretenderTransientWarned) {
+                    pretenderTransientWarned = true;
+                    logger.info("ArgutusCrown manager() returned null (enable race) - pretender seam will retry.");
+                }
+                return false;
+            }
+            Object data = manager.getClass().getMethod("data").invoke(manager);
+            if (data == null) {
+                if (!pretenderTransientWarned) {
+                    pretenderTransientWarned = true;
+                    logger.info("ArgutusCrown manager data() returned null (enable race) - pretender seam will retry.");
+                }
+                return false;
+            }
+            mActivePretender = data.getClass().getMethod("activePretenderOf", UUID.class);
+            crownData = data;
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            pretenderHardFailed = true;
+            logger.warning("ArgutusCrown pretender seam failed (" + e.getMessage()
+                    + ") - pretender pressure input OFF (cached genuine failure).");
+            return false;
+        }
+    }
+
+    /** §39 (LOW-1): cached-state reads + driver entry point for the CrownSubSeams slot. */
+    public boolean pretenderConnected() { return mActivePretender != null; }
+    public boolean pretenderHardFailed() { return pretenderHardFailed; }
+    public boolean retryPretender() { return resolve() && resolvePretender(); }
 
     public boolean available() { return resolve(); }
 
@@ -89,7 +128,7 @@ public final class CrownHook implements RetryableHook {
 
     /** True when an ACTIVE pretender presses a claim against this faction (coup/civil-war pressure input). */
     public boolean hasActivePretender(UUID factionId) {
-        if (!resolve() || crownData == null || mActivePretender == null) return false;
+        if (!resolve() || !resolvePretender()) return false;
         try { return mActivePretender.invoke(crownData, factionId) != null; }
         catch (ReflectiveOperationException | RuntimeException e) { return false; }
     }

@@ -25,6 +25,6 @@ public final class NpcStore {
         YamlConfiguration y=new YamlConfiguration();
         List<Map<String,Object>> raw=new ArrayList<>();
         for (NpcRecord r: records) raw.add(r.toMap());
-        y.set("npcs", raw); y.save(file);
+        y.set("npcs", raw); AtomicFiles.saveYaml(y, file);
     }
 }

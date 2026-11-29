@@ -341,23 +341,38 @@ public final class FactionsHook implements RetryableHook {
     private java.lang.reflect.Field mdRank, mdJoinedAt, mdContribution;
     private Object militaryHookObj; private Method mhPlayerRank, mhPlayerArrears, mhActiveSoldiers, mhEspionage;
     private boolean wave2Resolved;
+    // §39 (1.5.4, audit MED-3): wave-2 follows the §34 transient
+    // discipline — wave2Resolved is set only after the core member
+    // seam actually resolves; a genuine signature failure against an
+    // enabled Factions hard-caches (wave2HardFailed); the military
+    // sub-hook is its own seam (null return = transient, retried by
+    // use sites and by the FactionsSubSeams driver slot).
+    private boolean wave2HardFailed;
+    private boolean wave2MilitaryHardFailed;
+    private boolean wave2MilitaryNullWarned;
 
     private boolean resolveWave2() {
         if (wave2Resolved) return fMembers != null;
+        if (wave2HardFailed) return false;
         // Only cache once the base hook is live - a not-yet-ready Factions is
         // transient and must not permanently disable the wave-2 seam (1.3.3).
         if (!resolve()) return false;
-        wave2Resolved = true;
         try {
             Class<?> factionClass = Class.forName("com.argutus.factions.model.Faction");
-            fMembers = factionClass.getMethod("members");
+            Method members = factionClass.getMethod("members");
+            Class<?> rankC = Class.forName("com.argutus.factions.model.Rank");
+            Class<?> mdClass = Class.forName("com.argutus.factions.model.Faction$MemberData");
+            java.lang.reflect.Field rankF = mdClass.getField("rank");
+            java.lang.reflect.Field joinedF = mdClass.getField("joinedAt");
+            java.lang.reflect.Field contribF = mdClass.getField("lifetimeContribution");
+            // Core seam resolved — only NOW commit the fields and latch.
+            fMembers = members;
+            rankClass = rankC;
+            mdRank = rankF;
+            mdJoinedAt = joinedF;
+            mdContribution = contribF;
             try { fSetLeader = factionClass.getMethod("setLeader", UUID.class); } catch (NoSuchMethodException ignored) {}
             try { fSetGovernment = factionClass.getMethod("setGovernmentId", String.class); } catch (NoSuchMethodException ignored) {}
-            rankClass = Class.forName("com.argutus.factions.model.Rank");
-            Class<?> mdClass = Class.forName("com.argutus.factions.model.Faction$MemberData");
-            mdRank = mdClass.getField("rank");
-            mdJoinedAt = mdClass.getField("joinedAt");
-            mdContribution = mdClass.getField("lifetimeContribution");
             Class<?> mgr = manager.getClass();
             try { relationClass = Class.forName("com.argutus.factions.model.Relation"); } catch (ReflectiveOperationException ignored) {}
             if (relationClass != null) {
@@ -365,24 +380,66 @@ public final class FactionsHook implements RetryableHook {
                 try { mgrRelationBetween = mgr.getMethod("relationBetween", factionClass, factionClass); } catch (NoSuchMethodException ignored) {}
             }
             try { mgrSave2 = mgr.getMethod("save"); } catch (NoSuchMethodException ignored) {}
-            // MilitaryHook + espionage live on the PLUGIN class (ArgutusFactions#militaryHook / #espionageAccessLevel).
-            try {
-                Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusFactions");
-                Object hook = plugin.getClass().getMethod("militaryHook").invoke(plugin);
-                if (hook != null) {
-                    militaryHookObj = hook;
-                    mhPlayerRank = hook.getClass().getMethod("playerRank", UUID.class, UUID.class);
-                    mhPlayerArrears = hook.getClass().getMethod("playerArrears", UUID.class, UUID.class);
-                    mhActiveSoldiers = hook.getClass().getMethod("activeSoldiers", UUID.class);
-                    mhEspionage = hook.getClass().getMethod("espionageAccessLevel", UUID.class, UUID.class);
-                }
-            } catch (ReflectiveOperationException | RuntimeException ignored) { militaryHookObj = null; }
+            wave2Resolved = true;
             return true;
         } catch (ReflectiveOperationException | RuntimeException e) {
-            logger.warning("Factions wave-2 hook partially unavailable: " + e.getMessage());
-            return fMembers != null;
+            // Genuine signature failure against an ENABLED Factions with
+            // its manager in hand — cached (§34), with a log line.
+            wave2HardFailed = true;
+            logger.warning("Factions wave-2 hook failed (" + e.getMessage()
+                    + ") - membership/rank wave-2 seams OFF (cached genuine failure).");
+            return false;
         }
     }
+
+    /** §39 (MED-3): cached-state reads for the FactionsSubSeams driver slot (no attempt triggered). */
+    public boolean wave2Connected() { return wave2Resolved && fMembers != null; }
+    public boolean wave2HardFailed() { return wave2HardFailed; }
+    public boolean retryWave2() { return resolveWave2(); }
+
+    /**
+     * §39 (MED-3): the wave-2 military sub-hook (plugin-class seam:
+     * ArgutusFactions#militaryHook), resolved independently of the
+     * member seam. A null militaryHook() return is the enable race —
+     * TRANSIENT, never cached; a reflective signature failure against
+     * the returned object hard-caches for this sub-seam only.
+     */
+    private boolean resolveWave2Military() {
+        if (militaryHookObj != null) return true;
+        if (wave2MilitaryHardFailed) return false;
+        if (!resolve()) return false;
+        try {
+            Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusFactions");
+            if (plugin == null) return false;
+            Object hook = plugin.getClass().getMethod("militaryHook").invoke(plugin);
+            if (hook == null) {
+                if (!wave2MilitaryNullWarned) {
+                    wave2MilitaryNullWarned = true;
+                    logger.info("Factions militaryHook() returned null (enable race) - wave-2 military seam will retry.");
+                }
+                return false;
+            }
+            Method pr = hook.getClass().getMethod("playerRank", UUID.class, UUID.class);
+            Method pa = hook.getClass().getMethod("playerArrears", UUID.class, UUID.class);
+            Method as = hook.getClass().getMethod("activeSoldiers", UUID.class);
+            Method es = hook.getClass().getMethod("espionageAccessLevel", UUID.class, UUID.class);
+            militaryHookObj = hook;
+            mhPlayerRank = pr;
+            mhPlayerArrears = pa;
+            mhActiveSoldiers = as;
+            mhEspionage = es;
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            wave2MilitaryHardFailed = true;
+            logger.warning("Factions wave-2 military seam failed (" + e.getMessage()
+                    + ") - military reads via FactionsHook OFF (cached genuine failure).");
+            return false;
+        }
+    }
+
+    /** §39 (MED-3): cached-state reads for the driver slot (no attempt triggered). */
+    public boolean wave2MilitaryConnected() { return militaryHookObj != null; }
+    public boolean wave2MilitaryHardFailed() { return wave2MilitaryHardFailed; }
 
     private Object rawFaction(UUID factionId) {
         if (!resolve() || factionId == null) return null;
@@ -531,7 +588,7 @@ public final class FactionsHook implements RetryableHook {
 
     // ---- MilitaryHook (Factions 1.5.0) + espionage access, reflective ----
 
-    public boolean militaryAvailable() { return resolveWave2() && militaryHookObj != null; }
+    public boolean militaryAvailable() { return resolveWave2() && resolveWave2Military(); }
 
     /** A player's enlisted military rank in a faction ("" when not enlisted / hook down). */
     public String militaryRank(UUID factionId, UUID player) {
@@ -564,23 +621,50 @@ public final class FactionsHook implements RetryableHook {
 
     private Method pluginTraditionIdsMethod;
     private Object factionsPluginObj;
-    private boolean traditionSeamResolved;
+    // §39 (1.5.4, audit MED-4): the tradition seam follows the §34
+    // transient discipline — pre-1.5.4 traditionSeamResolved latched
+    // BEFORE the null check, so a first call with Factions
+    // unresolvable left traditionIdsOf returning List.of() forever,
+    // silently. Now: absent / not-yet-enabled is transient (logged
+    // once, retried by use sites and the FactionsSubSeams driver
+    // slot); only a genuine signature failure against an enabled
+    // Factions hard-caches.
+    private boolean traditionSeamHardFailed;
+    private boolean traditionTransientWarned;
+
+    private boolean resolveTraditionSeam() {
+        if (pluginTraditionIdsMethod != null) return true;
+        if (traditionSeamHardFailed) return false;
+        Plugin p = Bukkit.getPluginManager().getPlugin("ArgutusFactions");
+        if (p == null || !p.isEnabled()) {
+            if (!traditionTransientWarned) {
+                traditionTransientWarned = true;
+                logger.info("Factions tradition seam not resolvable yet (plugin absent or not enabled) - tradition reads will retry.");
+            }
+            return false;
+        }
+        try {
+            pluginTraditionIdsMethod = p.getClass().getMethod("traditionIdsOf", UUID.class);
+            factionsPluginObj = p;
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            traditionSeamHardFailed = true;
+            logger.warning("Factions tradition seam failed (" + e.getMessage()
+                    + ") - tradition reads OFF (cached genuine failure).");
+            return false;
+        }
+    }
+
+    /** §39 (MED-4): cached-state reads + driver entry point (no state change beyond one resolution attempt). */
+    public boolean traditionSeamConnected() { return pluginTraditionIdsMethod != null; }
+    public boolean traditionSeamHardFailed() { return traditionSeamHardFailed; }
+    public boolean retryTraditionSeam() { return resolveTraditionSeam(); }
 
     /** Held tradition ids of a faction (ArgutusFactions#traditionIdsOf — empty when the seam/faction is absent). */
     @SuppressWarnings("unchecked")
     public List<String> traditionIdsOf(UUID factionId) {
         if (factionId == null) return List.of();
-        if (!traditionSeamResolved) {
-            traditionSeamResolved = true;
-            try {
-                Plugin p = Bukkit.getPluginManager().getPlugin("ArgutusFactions");
-                if (p != null) {
-                    pluginTraditionIdsMethod = p.getClass().getMethod("traditionIdsOf", UUID.class);
-                    factionsPluginObj = p;
-                }
-            } catch (ReflectiveOperationException | RuntimeException ignored) { pluginTraditionIdsMethod = null; }
-        }
-        if (pluginTraditionIdsMethod == null) return List.of();
+        if (!resolveTraditionSeam()) return List.of();
         try {
             Object v = pluginTraditionIdsMethod.invoke(factionsPluginObj, factionId);
             if (v instanceof List<?> list) {

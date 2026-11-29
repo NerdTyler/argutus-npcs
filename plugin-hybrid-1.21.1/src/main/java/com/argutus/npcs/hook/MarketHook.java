@@ -31,7 +31,7 @@ public final class MarketHook implements RetryableHook {
     private final Logger logger;
     private boolean resolved;
     private boolean ok;
-    private boolean absentWarned, notReadyWarned;
+    private boolean absentWarned, notReadyWarned, nullMarketWarned;
     private Object market;
     private Method listedM, priceM, sharesM, buyM;
 
@@ -55,14 +55,23 @@ public final class MarketHook implements RetryableHook {
             if (!notReadyWarned) { notReadyWarned = true; logger.info("ArgutusCompanies present but not enabled yet - market hook will retry."); }
             return false;
         }
-        resolved = true;
         try {
-            market = plugin.getClass().getMethod("market").invoke(plugin);
-            if (market == null) {
-                logger.warning("ArgutusCompanies market seam returned null - citizen investing OFF.");
-                ok = false;
+            Object mkt = plugin.getClass().getMethod("market").invoke(plugin);
+            if (mkt == null) {
+                // §39 (1.5.4, audit MED-1): Companies is ENABLED but its
+                // market is not built yet — the enable race the §34 header
+                // always said must never be cached. TRANSIENT: return
+                // false WITHOUT setting resolved, so the next call (or
+                // the retry driver) retries. Pre-1.5.4 this latched
+                // FAILED-terminal and citizen investing died silently.
+                if (!nullMarketWarned) {
+                    nullMarketWarned = true;
+                    logger.info("ArgutusCompanies enabled but market() returned null (market not built yet) - market hook will retry.");
+                }
                 return false;
             }
+            market = mkt;
+            resolved = true;
             Class<?> mc = market.getClass();
             listedM = mc.getMethod("listedCompanyIds");
             priceM = mc.getMethod("marketPrice", UUID.class);

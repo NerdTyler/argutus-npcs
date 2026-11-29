@@ -1,5 +1,6 @@
 package com.argutus.npcs.hook;
 
+import com.argutus.npcs.logic.DeliveryGuard;
 import org.bukkit.Bukkit;
 import org.bukkit.plugin.Plugin;
 
@@ -40,6 +41,7 @@ public final class CompaniesHook implements RetryableHook {
     private Method cId, cName, cCeo, cIndustry, cSetIndustry, cTreasury, cTreasuryDeposit, cTreasuryWithdraw,
             cEmployees, cMemberCount, cSetHome;
     private Method ctState, ctSetState, ctSetDelivered, ctSetAcceptorCompany, ctSetAcceptedAt;
+    private Method ctAmount, ctReward, ctAcceptorCompany;
     private Class<?> contractClass, posterTypeClass, kindClass, stateClass;
     private Constructor<?> contractCtor;
 
@@ -105,6 +107,9 @@ public final class CompaniesHook implements RetryableHook {
             ctSetDelivered = contractClass.getMethod("setDelivered", int.class);
             ctSetAcceptorCompany = contractClass.getMethod("setAcceptorCompany", UUID.class);
             ctSetAcceptedAt = contractClass.getMethod("setAcceptedAt", long.class);
+            ctAmount = contractClass.getMethod("amount");
+            ctReward = contractClass.getMethod("reward");
+            ctAcceptorCompany = contractClass.getMethod("acceptorCompany");
             resolved = true;
             ok = true;
             logger.info("ArgutusCompanies hooked - NPC companies and contracts live.");
@@ -307,17 +312,49 @@ public final class CompaniesHook implements RetryableHook {
         } catch (ReflectiveOperationException e) { return false; }
     }
 
-    /** Settle an accepted delivery contract in full: delivered=amount, state COMPLETED, reward to company treasury. */
+    /**
+     * Settle an accepted delivery contract in full: delivered=amount,
+     * state COMPLETED, reward to company treasury.
+     *
+     * §39 (1.5.4, audit MED-15): the settlement is guarded by the LIVE
+     * contract record, not the caller's snapshot — the record must be
+     * in state ACCEPTED with acceptorCompany == companyId
+     * (DeliveryGuard), and the amount/reward paid are read from the
+     * live record. The {@code amount}/{@code reward} parameters are
+     * kept for signature compatibility and are IGNORED. Any other
+     * live state refuses: no state change, no deposit. Exactly-once
+     * no longer rests on one caller's sequencing.
+     *
+     * Noted residual (assessed 1.5.4, deliberately NOT changed): this
+     * path pays the live record's full reward with none of Companies'
+     * own completion adjustments (contract tax to the HQ faction,
+     * Junta/state premium funding, discount-refund to the poster).
+     * Routing through Companies' guarded completion is not cleanly
+     * possible via the existing reflective seam: CompanyManager's
+     * completeContract is private and every public completion entry
+     * point requires a Player actor, which the NPC path by design
+     * does not have (SPEC §18 deviation). Amounts paid are unchanged.
+     */
     public boolean npcCompleteDelivery(UUID contractId, UUID companyId, int amount, double reward) {
         if (!resolve()) return false;
         try {
             Map<?, ?> map = (Map<?, ?>) contractsM.invoke(manager);
             Object ct = map.get(contractId);
             if (ct == null) return false;
-            ctSetDelivered.invoke(ct, amount);
+            String liveState = String.valueOf(ctState.invoke(ct));
+            UUID liveAcceptor = (UUID) ctAcceptorCompany.invoke(ct);
+            if (!DeliveryGuard.completable(liveState, liveAcceptor, companyId)) {
+                logger.warning("npcCompleteDelivery refused for contract " + contractId
+                        + ": live state=" + liveState + ", live acceptor=" + liveAcceptor
+                        + ", settling company=" + companyId + " (no state change, no payment).");
+                return false;
+            }
+            int liveAmount = ((Number) ctAmount.invoke(ct)).intValue();
+            double liveReward = ((Number) ctReward.invoke(ct)).doubleValue();
+            ctSetDelivered.invoke(ct, liveAmount);
             ctSetState.invoke(ct, Enum.valueOf((Class<Enum>) stateClass, "COMPLETED"));
             saveM.invoke(manager);
-            return companyTreasuryDeposit(companyId, reward);
+            return companyTreasuryDeposit(companyId, liveReward);
         } catch (ReflectiveOperationException e) { return false; }
     }
 }

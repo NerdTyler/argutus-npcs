@@ -106,7 +106,7 @@ public final class EspionageStore {
         y.set("reports", rs);
         for (var e : sweepFunding.entrySet()) y.set("sweeps." + e.getKey(), e.getValue());
         for (var e : lastDemandDay.entrySet()) y.set("last-demand." + e.getKey(), e.getValue());
-        y.save(file);
+        AtomicFiles.saveYaml(y, file);
     }
 
     private static Map<String, Object> cast(Map<?, ?> m) {

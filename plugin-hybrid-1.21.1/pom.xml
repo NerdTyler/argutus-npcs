@@ -5,7 +5,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>com.argutus</groupId>
     <artifactId>ArgutusNpcs</artifactId>
-    <version>1.5.3-hybrid1</version>
+    <version>1.5.4-hybrid1</version>
     <packaging>jar</packaging>
     <name>ArgutusNpcs</name>
     <description>House NPC plugin (citizens + workers) for Argutus Gaming - FOUNDATION BUILD, spawning/AI not yet implemented, modules disabled by default</description>

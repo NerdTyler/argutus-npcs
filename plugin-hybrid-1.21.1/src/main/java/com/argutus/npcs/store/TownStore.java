@@ -203,7 +203,7 @@ public final class TownStore {
         for (Town t : towns) ts.add(t.toMap());
         y.set("towns", ts);
         y.set("parties", parties);
-        y.save(file);
+        AtomicFiles.saveYaml(y, file);
     }
 
     public Map<String, String> storeFor(String ownerKey) {
