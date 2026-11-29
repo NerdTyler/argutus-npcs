@@ -75,6 +75,34 @@ public final class TownCommand implements CommandExecutor, TabCompleter {
                     if (roll.size() > 10) sender.sendMessage("§7…and " + (roll.size() - 10) + " more");
                 }
             }
+            case "needs" -> {
+                // §45 (1.5.10): the Town Needs rollup as text — the GUI panel's parity surface.
+                Town t = null;
+                String factionName = null;
+                if (sender instanceof Player p) {
+                    var f = factionOf(p);
+                    if (f != null) {
+                        t = args.length > 1 ? towns.townByName(f.id(), joinFrom(args, 1)) : towns.townById(towns.playerTownId(f.id(), p.getUniqueId()));
+                        if (t != null) factionName = f.name();
+                    }
+                    if (t == null && args.length > 1 && sender.hasPermission("argutusnpcs.admin")) {
+                        t = townAnywhere(joinFrom(args, 1)); // admin path: any faction's town, NPC factions included
+                        if (t != null) factionName = factionNameOf(t);
+                    }
+                    if (t == null) {
+                        sender.sendMessage(f == null && !sender.hasPermission("argutusnpcs.admin")
+                                ? "You are not in a faction." : "No such town. /town list shows yours.");
+                        return true;
+                    }
+                } else {
+                    // Console/RCON: name a town, read its needs (the read-only status surface).
+                    if (args.length < 2) { sender.sendMessage("Usage: /town needs <town>"); return true; }
+                    t = townAnywhere(joinFrom(args, 1));
+                    if (t == null) { sender.sendMessage("No such town."); return true; }
+                    factionName = factionNameOf(t);
+                }
+                printNeeds(sender, t, factionName);
+            }
             case "found" -> {
                 if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
                 var f = factionOf(p);
@@ -236,6 +264,71 @@ public final class TownCommand implements CommandExecutor, TabCompleter {
         return true;
     }
 
+    /** §45: find a town by name across EVERY faction (exact match first, then partial) — the admin/console resolution for /town needs. */
+    private Town townAnywhere(String name) {
+        if (name == null || name.isBlank()) return null;
+        Town partial = null;
+        for (Town t : manager.town().towns) {
+            if (t.dissolved) continue;
+            if (t.name.equalsIgnoreCase(name)) return t;
+            if (partial == null && t.name.toLowerCase().contains(name.toLowerCase())) partial = t;
+        }
+        return partial;
+    }
+
+    private String factionNameOf(Town t) {
+        var f = manager.factions().available() ? manager.factions().byId(UUID.fromString(t.factionId)) : null;
+        return f != null ? f.name() : t.factionId;
+    }
+
+    /** §45: the Town Needs rollup in chat — the same three sections the GUI panel shows. Read-only. */
+    private void printNeeds(CommandSender sender, Town t, String factionName) {
+        var report = manager.townNeedsReport(t);
+        sender.sendMessage("§e" + t.name + " — needs §7(" + factionName + ")");
+        sender.sendMessage("§eMaterials:");
+        if (report.allProjects().isEmpty()) {
+            sender.sendMessage("§7No projects queued or underway for this town.");
+        }
+        for (var proj : report.allProjects()) {
+            sender.sendMessage("§7- §f" + proj.template().replace('_', ' ') + " §7(" + ("ACTIVE".equals(proj.state()) ? "underway" : "queued") + "):");
+            if (proj.items().isEmpty()) sender.sendMessage("§7    no materials required");
+            for (var need : proj.items()) {
+                sender.sendMessage(need.met()
+                        ? "§7    " + need.item() + ": have §f" + need.have() + " §7/ need §f" + need.need()
+                        : "§7    " + need.item() + ": have §f" + need.have() + " §7/ need §f" + need.need() + " §c— missing " + need.missing());
+            }
+            if (proj.fullyStocked() && !proj.items().isEmpty()) sender.sendMessage("§a    fully stocked");
+        }
+        sender.sendMessage("§eFood:");
+        var food = report.food();
+        sender.sendMessage("§7In the food chest: §f" + food.stockUnits() + " §7edible units");
+        if (food.dailyConsumption() <= 0) {
+            sender.sendMessage("§7No mouths here — no daily drain.");
+        } else {
+            sender.sendMessage("§7Eaten daily: §f" + (long) food.dailyConsumption() + " §7units · reserve §f"
+                    + (food.daysOfReserve() == Integer.MAX_VALUE ? "—" : food.daysOfReserve() + " day(s)")
+                    + " §7(Director's target: " + manager.plugin().getConfig().getInt("director.food-reserve-days", 5) + ")");
+        }
+        if (food.contracts().isEmpty()) sender.sendMessage("§7No food contracts outstanding.");
+        for (var ct : food.contracts())
+            sender.sendMessage("§7- Contract: §f" + ct.item() + " §7× §f" + ct.remaining() + " §7still to deliver — pays §f" + (long) ct.reward());
+        sender.sendMessage("§eMoney:");
+        var money = report.money();
+        sender.sendMessage(money.treasuryKnown()
+                ? "§7Faction treasury: §f" + (long) money.balance()
+                : "§7Faction treasury: §funavailable (ArgutusFactions offline)");
+        if (money.obligations().isEmpty()) sender.sendMessage("§7Nothing queued against the treasury.");
+        for (var ob : money.obligations())
+            sender.sendMessage("§7- " + ob.label() + ": §f" + (long) ob.amount());
+        if (!money.obligations().isEmpty())
+            sender.sendMessage("§7Total obligations: §f" + (long) money.totalObligations());
+        if (money.treasuryKnown())
+            sender.sendMessage(money.headroom() >= 0
+                    ? "§aHeadroom after obligations: §f" + (long) money.headroom()
+                    : "§cShortfall: §f" + (long) -money.headroom() + " §c— the treasury cannot cover everything queued");
+        if (report.allMet()) sender.sendMessage("§aAll needs met for " + t.name + ".");
+    }
+
     private String townLine(Town t, FactionsHook.FactionInfo f) {
         return "§7- §e" + t.name + " §7· " + towns.townTier(t) + " · citizens " + towns.citizensOfTown(t).size()
                 + " · mayor: §f" + towns.mayorLine(t, f) + (t.capital ? " §8(capital)" : "");
@@ -259,6 +352,7 @@ public final class TownCommand implements CommandExecutor, TabCompleter {
     private void help(CommandSender sender) {
         sender.sendMessage("§e/town §7— multiple towns per faction (§36). No args opens the Towns panel.");
         sender.sendMessage("§7/town list · /town info <town> · /town join <town>");
+        sender.sendMessage("§7/town needs [town] §7— what a town still needs: materials, food, money (read-only; admins may name any faction's town)");
         sender.sendMessage("§7/town found [name] §7(leader; two-step — far sites dispatch a guard-escorted party)");
         sender.sendMessage("§7/town dissolve <town> §7(leader; two-step)");
         sender.sendMessage("§7/town assign <npc name> <town> §7(leader / either town's mayor)");
@@ -270,7 +364,7 @@ public final class TownCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (args.length == 1) return List.of("help", "list", "info", "found", "dissolve", "join", "assign", "mayor",
+        if (args.length == 1) return List.of("help", "list", "info", "needs", "found", "dissolve", "join", "assign", "mayor",
                 "appoint", "dismiss", "candidates", "vote", "mandate", "mandatecap");
         return List.of();
     }
