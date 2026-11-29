@@ -5,8 +5,10 @@ import org.bukkit.Location;
 import org.bukkit.plugin.Plugin;
 
 import java.lang.reflect.Method;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -263,7 +265,24 @@ public final class FactionsHook implements RetryableHook {
         } catch (ReflectiveOperationException e) { return false; }
     }
 
-    public enum ClaimResult { CLAIMED, ALREADY_OWNED, CLAIMED_BY_OTHER, AT_CAP, NOT_CONTIGUOUS, UNAVAILABLE }
+    public enum ClaimResult { CLAIMED, ALREADY_OWNED, CLAIMED_BY_OTHER, AT_CAP, UNAVAILABLE }
+
+    /**
+     * The pure claim gate (§43): ownership, then cap — and nothing
+     * else. There is NO adjacency term. Tyler's enclaves ruling
+     * (2026-11-28 20:45) took contiguity out of ArgutusFactions
+     * 1.6.3, and this hook's own inline copy of the rule is removed
+     * here so Director-bought claims live under the same law as
+     * hand claims. Returns the refusal, or CLAIMED when the gate
+     * passes and the caller may perform the claim bookkeeping.
+     * claimCap < 0 means no cap (the claimForFaction contract).
+     */
+    static ClaimResult claimGate(UUID factionId, UUID owner, int claimCount, int claimCap) {
+        if (factionId.equals(owner)) return ClaimResult.ALREADY_OWNED;
+        if (owner != null) return ClaimResult.CLAIMED_BY_OTHER;
+        if (claimCap >= 0 && claimCount >= claimCap) return ClaimResult.AT_CAP;
+        return ClaimResult.CLAIMED;
+    }
 
     /**
      * Programmatic claim for a faction with NO Player actor (the Director's
@@ -271,8 +290,8 @@ public final class FactionsHook implements RetryableHook {
      * FactionManager.claimChunk's bookkeeping (claims set + claimTimes +
      * claimOwner index + save) minus the Player payment/message path —
      * the CALLER withdraws the claim cost from the treasury first.
-     * Contiguity follows Factions' own isAdjacentToOwn rule; the founding
-     * (first) claim is exempt, exactly as in claimChunk.
+     * No contiguity is required (§43): enclaves, colonies and exclaves
+     * are legal claims, exactly as in claimChunk since Factions 1.6.3.
      */
     @SuppressWarnings("unchecked")
     public ClaimResult claimForFaction(UUID factionId, Location loc, int claimCap) {
@@ -283,20 +302,9 @@ public final class FactionsHook implements RetryableHook {
             String key = loc.getWorld().getName() + ":" + (loc.getBlockX() >> 4) + ":" + (loc.getBlockZ() >> 4);
             Map<String, UUID> claimOwner = (Map<String, UUID>) claimOwnerField.get(manager);
             UUID owner = claimOwner.get(key);
-            if (factionId.equals(owner)) return ClaimResult.ALREADY_OWNED;
-            if (owner != null) return ClaimResult.CLAIMED_BY_OTHER;
             Set<String> claims = (Set<String>) fClaims.invoke(f);
-            if (claimCap >= 0 && claims.size() >= claimCap) return ClaimResult.AT_CAP;
-            if (!claims.isEmpty()) {
-                boolean adjacent = false;
-                String[] parts = key.split(":");
-                int cx = Integer.parseInt(parts[1]), cz = Integer.parseInt(parts[2]);
-                for (int dx = -1; dx <= 1 && !adjacent; dx++) for (int dz = -1; dz <= 1; dz++) {
-                    if (dx == 0 && dz == 0) continue;
-                    if (factionId.equals(claimOwner.get(parts[0] + ":" + (cx + dx) + ":" + (cz + dz)))) { adjacent = true; break; }
-                }
-                if (!adjacent) return ClaimResult.NOT_CONTIGUOUS;
-            }
+            ClaimResult gate = claimGate(factionId, owner, claims.size(), claimCap);
+            if (gate != ClaimResult.CLAIMED) return gate;
             claims.add(key);
             if (fClaimTimes != null) ((Map<String, Long>) fClaimTimes.invoke(f)).put(key, System.currentTimeMillis());
             claimOwner.put(key, factionId);
@@ -308,7 +316,52 @@ public final class FactionsHook implements RetryableHook {
         }
     }
 
-    /** A contiguous unclaimed neighbour location of a faction's land (for expansion/queueing), or null. */
+    /** Max grid steps the expansion search walks from a faction's land (§43). */
+    static final int EXPANSION_SEARCH_STEPS = 32;
+
+    private static long packChunk(int cx, int cz) { return ((long) cx << 32) | (cz & 0xffffffffL); }
+
+    /**
+     * The nearest unclaimed chunk to a faction's land (§43), as
+     * {cx, cz}: a multi-source BFS over the chunk grid from the
+     * faction's own claims in the world (seeds sorted, neighbours in
+     * a fixed order — the offer is deterministic). Adjacent chunks
+     * sit at distance 1 and are still offered first, preserving the
+     * callers' preference order, but adjacency is no longer
+     * REQUIRED: with enclaves legal the walk crosses claimed and
+     * foreign land alike and offers the first UNCLAIMED chunk it
+     * reaches, up to EXPANSION_SEARCH_STEPS steps out. Returns null
+     * when the faction holds no land in the world or every chunk
+     * within reach is claimed.
+     */
+    static int[] nearestUnclaimedChunk(Set<String> claims, Map<String, UUID> claimOwner, String worldName) {
+        List<int[]> own = new ArrayList<>();
+        for (String key : claims) {
+            String[] parts = key.split(":");
+            if (parts.length != 3 || !parts[0].equals(worldName)) continue;
+            try { own.add(new int[]{Integer.parseInt(parts[1]), Integer.parseInt(parts[2])}); }
+            catch (NumberFormatException ignored) { }
+        }
+        if (own.isEmpty()) return null;
+        own.sort((a, b) -> a[0] != b[0] ? Integer.compare(a[0], b[0]) : Integer.compare(a[1], b[1]));
+        Set<Long> seen = new HashSet<>();
+        ArrayDeque<int[]> queue = new ArrayDeque<>();
+        for (int[] c : own) if (seen.add(packChunk(c[0], c[1]))) queue.add(new int[]{c[0], c[1], 0});
+        int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        while (!queue.isEmpty()) {
+            int[] cur = queue.poll();
+            int cx = cur[0], cz = cur[1], dist = cur[2];
+            if (dist > 0 && !claimOwner.containsKey(worldName + ":" + cx + ":" + cz)) return new int[]{cx, cz};
+            if (dist >= EXPANSION_SEARCH_STEPS) continue;
+            for (int[] d : dirs) {
+                int nx = cx + d[0], nz = cz + d[1];
+                if (seen.add(packChunk(nx, nz))) queue.add(new int[]{nx, nz, dist + 1});
+            }
+        }
+        return null;
+    }
+
+    /** The nearest unclaimed chunk to a faction's land (for expansion/queueing) — adjacent preferred, enclaves allowed (§43) — or null. */
     public Location nextExpansionLocation(UUID factionId, org.bukkit.World world) {
         if (!resolve() || claimOwnerField == null || world == null) return null;
         try {
@@ -317,20 +370,10 @@ public final class FactionsHook implements RetryableHook {
             Set<String> claims = (Set<String>) fClaims.invoke(f);
             @SuppressWarnings("unchecked")
             Map<String, UUID> claimOwner = (Map<String, UUID>) claimOwnerField.get(manager);
-            for (String key : claims) {
-                String[] parts = key.split(":");
-                if (parts.length != 3 || !parts[0].equals(world.getName())) continue;
-                int cx = Integer.parseInt(parts[1]), cz = Integer.parseInt(parts[2]);
-                int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-                for (int[] d : dirs) {
-                    String nk = parts[0] + ":" + (cx + d[0]) + ":" + (cz + d[1]);
-                    if (!claimOwner.containsKey(nk)) {
-                        int bx = (cx + d[0]) * 16 + 8, bz = (cz + d[1]) * 16 + 8;
-                        return new Location(world, bx, world.getHighestBlockYAt(bx, bz) + 1, bz);
-                    }
-                }
-            }
-            return null;
+            int[] target = nearestUnclaimedChunk(claims, claimOwner, world.getName());
+            if (target == null) return null;
+            int bx = target[0] * 16 + 8, bz = target[1] * 16 + 8;
+            return new Location(world, bx, world.getHighestBlockYAt(bx, bz) + 1, bz);
         } catch (ReflectiveOperationException | RuntimeException e) { return null; }
     }
 
