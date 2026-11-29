@@ -107,13 +107,23 @@ public final class TownHub implements Listener {
         var mode = towns.selectionMode(f);
         var store = towns.storeFor(t);
         Inventory i = inv("Town", 54);
-        i.setItem(4, item(t.capital ? Material.BEACON : Material.OAK_DOOR, "§e" + t.name,
+        List<String> headLore = new ArrayList<>(List.of(
                 "§7Tier: §f" + towns.townTier(t) + " §7· citizens §f" + towns.citizensOfTown(t).size()
                         + " §7· workers §f" + towns.recordsOfTown(t, NpcKind.WORKER).size(),
                 "§7Mayor: §f" + towns.mayorLine(t, f),
                 "§7Government: §f" + (f != null ? f.governmentId() : "?") + " §7→ seats by §f" + mode.name().toLowerCase(),
                 "§7Director mandate: §f" + towns.directorFor(t).mandate + " §7(cap " + t.mandateCap + ")",
                 "§7Center: §f" + (t.centerRef.isBlank() ? "unmarked" : t.centerRef)));
+        // §41 (1.5.6): the faction's Roll of Honour rides the town detail (donors are faction-wide).
+        if (f != null) {
+            List<String> roll = manager.donorRollLines(f.id());
+            if (!roll.isEmpty()) {
+                headLore.add("§7Roll of Honour:");
+                for (String line : roll.subList(0, Math.min(5, roll.size()))) headLore.add("§f" + line);
+                if (roll.size() > 5) headLore.add("§7… and " + (roll.size() - 5) + " more");
+            }
+        }
+        i.setItem(4, item(t.capital ? Material.BEACON : Material.OAK_DOOR, "§e" + t.name, headLore.toArray(new String[0])));
         if (manage) {
             i.setItem(10, item(Material.CHEST, "§eMaterial chest", "§7Look at a chest in this town and click"));
             i.setItem(12, item(Material.BREAD, "§eFood chest", "§7Look at a chest in this town and click"));

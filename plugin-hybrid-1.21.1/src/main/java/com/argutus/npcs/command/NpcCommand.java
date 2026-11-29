@@ -54,7 +54,9 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                 if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
                 for (NpcRecord r : manager.records()) {
                     sender.sendMessage(r.name() + " — " + r.kind() + " " + r.role() + " · " + r.state()
-                            + " · purse " + (long) r.purseBalance() + " · owner " + r.ownerType());
+                            + " · purse " + (long) r.purseBalance() + " · owner " + r.ownerType()
+                            // §41 (1.5.6): donor provenance, on gifted citizens only.
+                            + (r.giftedByName().isBlank() ? "" : " · gifted by " + r.giftedByName()));
                 }
             }
             case "release" -> {

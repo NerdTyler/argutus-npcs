@@ -67,6 +67,13 @@ public final class TownCommand implements CommandExecutor, TabCompleter {
                 var store = towns.storeFor(t);
                 sender.sendMessage("§7Stores: material §f" + store.getOrDefault("material", "—") + " §7· food §f"
                         + store.getOrDefault("food", "—") + " §7· plot §f" + store.getOrDefault("plot", "—"));
+                // §41 (1.5.6): the faction's Roll of Honour (donors are faction-wide, not per-town).
+                List<String> roll = manager.donorRollLines(f.id());
+                if (!roll.isEmpty()) {
+                    sender.sendMessage("§7Roll of Honour:");
+                    roll.stream().limit(10).forEach(line -> sender.sendMessage("§f" + line));
+                    if (roll.size() > 10) sender.sendMessage("§7…and " + (roll.size() - 10) + " more");
+                }
             }
             case "found" -> {
                 if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }

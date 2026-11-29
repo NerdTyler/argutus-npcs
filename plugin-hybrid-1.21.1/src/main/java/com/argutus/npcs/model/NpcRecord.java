@@ -31,6 +31,10 @@ public final class NpcRecord {
     // the baker sources wheat across his town's storage; OFF restricts him to his
     // personally assigned chest (material chest when none is assigned).
     private boolean bakerAutoFind;
+    // §41 (1.5.6): donor provenance — who GIFTED this citizen to the town (the §38
+    // releaser's UUID + the name they bore at gift time). Blank on every record that
+    // was never released; permanent once set (a gift's attribution does not wash off).
+    private String giftedBy; private String giftedByName;
 
     public NpcRecord(UUID id, NpcKind kind, NpcRole role, OwnerType ownerType, String ownerId, String name){
         this.id=id; this.kind=kind; this.role=role; this.ownerType=ownerType; this.ownerId=ownerId; this.name=name;
@@ -41,6 +45,7 @@ public final class NpcRecord {
         this.faith=""; this.ideology=""; this.parentA=""; this.parentB=""; this.partnerId=""; this.sick=false; this.education=0; this.playerLineage=false; this.ambassadorTo=""; this.marriageRegistered=true; this.registeredLineage=true; this.lineId=""; this.marriedLineId=""; this.fosterHost=""; this.fosterStatus="";
         this.coverHandler=""; this.coverTarget=""; this.coverMission=""; this.coverPlantedDay=-1; this.coverDays=0; this.coverTurned=false;
         this.townId=""; this.liveWorked=false; this.bakerAutoFind=true;
+        this.giftedBy=""; this.giftedByName="";
     }
     public Map<String,Object> toMap(){
         Map<String,Object> m=new LinkedHashMap<>();
@@ -54,7 +59,8 @@ public final class NpcRecord {
         m.put("faith",faith); m.put("ideology",ideology); m.put("parent-a",parentA); m.put("parent-b",parentB);
         m.put("partner",partnerId); m.put("sick",sick); m.put("education",education); m.put("playerLineage",playerLineage); m.put("ambassadorTo",ambassadorTo); m.put("marriageRegistered",marriageRegistered); m.put("registeredLineage",registeredLineage); m.put("lineId",lineId); m.put("marriedLineId",marriedLineId); m.put("fosterHost",fosterHost); m.put("fosterStatus",fosterStatus);
         m.put("cover-handler",coverHandler); m.put("cover-target",coverTarget); m.put("cover-mission",coverMission); m.put("cover-planted-day",coverPlantedDay); m.put("cover-days",coverDays); m.put("cover-turned",coverTurned);
-        m.put("town",townId); m.put("live-worked",liveWorked); m.put("baker-auto-find",bakerAutoFind); return m;
+        m.put("town",townId); m.put("live-worked",liveWorked); m.put("baker-auto-find",bakerAutoFind);
+        m.put("gifted-by",giftedBy); m.put("gifted-by-name",giftedByName); return m;
     }
     public static NpcRecord fromMap(Map<String,Object> m){
         NpcRecord r=new NpcRecord(UUID.fromString((String)m.get("id")),
@@ -75,7 +81,9 @@ public final class NpcRecord {
         r.partnerId=(String)m.getOrDefault("partner",""); r.sick=Boolean.TRUE.equals(m.get("sick")); r.education=m.get("education") instanceof Number n?n.doubleValue():0; r.playerLineage=Boolean.TRUE.equals(m.get("playerLineage")); r.ambassadorTo=(String)m.getOrDefault("ambassadorTo",""); r.marriageRegistered=!Boolean.FALSE.equals(m.get("marriageRegistered")); r.registeredLineage=!Boolean.FALSE.equals(m.get("registeredLineage")); r.lineId=(String)m.getOrDefault("lineId",""); r.marriedLineId=(String)m.getOrDefault("marriedLineId",""); r.fosterHost=(String)m.getOrDefault("fosterHost",""); r.fosterStatus=(String)m.getOrDefault("fosterStatus","");
         r.coverHandler=(String)m.getOrDefault("cover-handler",""); r.coverTarget=(String)m.getOrDefault("cover-target",""); r.coverMission=(String)m.getOrDefault("cover-mission",""); r.coverPlantedDay=m.get("cover-planted-day") instanceof Number cn?cn.longValue():-1; r.coverDays=m.get("cover-days") instanceof Number cd?cd.intValue():0; r.coverTurned=Boolean.TRUE.equals(m.get("cover-turned"));
         r.townId=(String)m.getOrDefault("town",""); r.liveWorked=Boolean.TRUE.equals(m.get("live-worked"));
-        r.bakerAutoFind=!Boolean.FALSE.equals(m.get("baker-auto-find")); return r;
+        r.bakerAutoFind=!Boolean.FALSE.equals(m.get("baker-auto-find"));
+        // §41: pre-1.5.6 records carry no provenance keys — absent reads blank (never gifted), never an error.
+        r.giftedBy=(String)m.getOrDefault("gifted-by",""); r.giftedByName=(String)m.getOrDefault("gifted-by-name",""); return r;
     }
     public UUID id(){return id;} public NpcKind kind(){return kind;} public NpcRole role(){return role;}
     public void setKind(NpcKind v){kind=v;} public void setRole(NpcRole v){role=v;}
@@ -123,6 +131,8 @@ public final class NpcRecord {
     public String townId(){return townId;} public void setTownId(String v){townId=v==null?"":v;}
     public boolean liveWorked(){return liveWorked;} public void setLiveWorked(boolean v){liveWorked=v;}
     public boolean bakerAutoFind(){return bakerAutoFind;} public void setBakerAutoFind(boolean v){bakerAutoFind=v;}
+    public String giftedBy(){return giftedBy;} public void setGiftedBy(String v){giftedBy=v==null?"":v;}
+    public String giftedByName(){return giftedByName;} public void setGiftedByName(String v){giftedByName=v==null?"":v;}
     /** True while this citizen is a planted agent (cover state live). */
     public boolean isAgent(){return !coverHandler.isBlank() && !coverTarget.isBlank();}
 }

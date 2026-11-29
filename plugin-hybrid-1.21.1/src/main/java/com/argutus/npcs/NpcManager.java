@@ -337,16 +337,28 @@ public final class NpcManager implements Listener {
     /** Events of record also enter the ANNALS (Core's append-only chronicle) when Core is present. */
     private static final java.util.Set<String> ANNALS_TYPES = java.util.Set.of(
             "MARRIAGE", "DISSOLUTION", "TRANSFER", "EXPELLED", "FOSTERED", "HOSTAGE", "FOSTER_RETURN", "HEIR",
-            "MERC_EPITHET", "MERC_CONTRACT", "MERC_CAPTAINCY", "MERC_DESTRUCTION", "MERC_FOUNDED");
+            "MERC_EPITHET", "MERC_CONTRACT", "MERC_CAPTAINCY", "MERC_DESTRUCTION", "MERC_FOUNDED",
+            "RELEASED");
 
     public void postEvent(String type, String detail) {
         com.argutus.npcs.hook.NpcEvents.emit(plugin, type.toLowerCase(), "-", "-", detail);
-        if (ANNALS_TYPES.contains(type)) {
-            try {
-                var core = plugin.getServer().getPluginManager().getPlugin("ArgutusCore");
-                if (core != null) core.getClass().getMethod("annals", String.class, String.class).invoke(core, type, detail);
-            } catch (Exception ignored) { /* the chronicle is best-effort; the gazette already fired */ }
-        }
+        fileAnnals(type, detail);
+    }
+
+    /**
+     * §41 (1.5.6): file an event of record into the ANNALS (Core's
+     * append-only chronicle) when its type is chronicle-worthy. Split
+     * out of postEvent so paths that emit their own structured
+     * NPC_EVENT (the §38 release fires NpcEvents.released with the
+     * real npc/actor fields) can chronicle WITHOUT double-posting
+     * the gazette line. Best-effort, exactly as postEvent's was.
+     */
+    private void fileAnnals(String type, String detail) {
+        if (!ANNALS_TYPES.contains(type)) return;
+        try {
+            var core = plugin.getServer().getPluginManager().getPlugin("ArgutusCore");
+            if (core != null) core.getClass().getMethod("annals", String.class, String.class).invoke(core, type, detail);
+        } catch (Exception ignored) { /* the chronicle is best-effort; the gazette already fired */ }
     }
 
     public ModifierStack.Result modifiersFor(NpcRecord r) {
@@ -754,7 +766,11 @@ public final class NpcManager implements Listener {
      * stay truthful for its other readers (prisoners, mercenaries).
      * A released BUILDER works projects at once: the build step and
      * the §37 remote pass both key off ownerType FACTION + role,
-     * never off kind. Returns an error string, or null on success.
+     * never off kind. §41 (1.5.6) adds the honour layer on this
+     * success path ONLY: the citizen's provenance (gifted-by) is
+     * stamped, the receiving faction's donor ledger increments,
+     * and the gift enters the Annals — recognition for the donor.
+     * Returns an error string, or null on success.
      */
     public String releaseToTown(Player player, NpcRecord r) {
         String err = releaseCheck(player, r);
@@ -767,11 +783,20 @@ public final class NpcManager implements Listener {
         r.setKind(NpcKind.CITIZEN);
         r.setWage(plugin.getConfig().getDouble("citizens.daily-wage", 10));
         if (dest != null) r.setTownId(dest.capital ? "" : dest.id); // capital reads blank, the §36 hire shape
+        // §41 (1.5.6): the gift is attributed FOREVER — provenance rides the record itself.
+        r.setGiftedBy(player.getUniqueId().toString());
+        r.setGiftedByName(player.getName());
         String townName = dest != null ? dest.name : f.name();
         String detail = r.name() + " released to the town by " + player.getName() + " — now a citizen of " + townName + ".";
-        NpcEvents.released(plugin, r.name(), player.getName(),
-                r.name() + " was released to the town by " + player.getName() + " — now a citizen of " + townName + " (" + f.name() + ").");
+        String eventDetail = r.name() + " was released to the town by " + player.getName()
+                + " — now a citizen of " + townName + " (" + f.name() + ").";
+        NpcEvents.released(plugin, r.name(), player.getName(), eventDetail);
+        fileAnnals("RELEASED", eventDetail); // §41: a gift of population is an event of record
         var entry = phase9().directorFor(f.id().toString());
+        // §41: the DONOR LEDGER increments HERE and nowhere else — a completed release,
+        // never an attempt, an arm-click or a refusal (releaseCheck already returned above).
+        entry.donors = com.argutus.npcs.logic.DonorMath.recordGift(entry.donors,
+                player.getUniqueId().toString(), player.getName());
         NpcFactionStore.logActivity(entry, town.dayIndex, "RELEASED", 0, detail, "", "");
         var npcEntry = phase9().npcFaction(f.id().toString());
         if (npcEntry != null) NpcFactionStore.logFaction(npcEntry, town.dayIndex, detail);
@@ -781,6 +806,19 @@ public final class NpcManager implements Listener {
         build.checkAutoStart(f, tierOf(f.id()), industriesOfFaction(f.id()));
         save();
         return null;
+    }
+
+    /**
+     * §41 (1.5.6): a faction's Roll of Honour as formatted lines
+     * ("<Title> <name> — <n> gifted", honour order — see DonorMath),
+     * read from the faction's Director book. Empty when nobody has
+     * gifted this faction a citizen yet. The one formatting source
+     * for every surface: Director briefing, TownHub, /town info.
+     */
+    public List<String> donorRollLines(UUID factionId) {
+        var e = phase9().directorIfPresent(factionId.toString());
+        if (e == null) return List.of();
+        return com.argutus.npcs.logic.DonorMath.rollLines(e.donors);
     }
 
     /** §38: resolve a name for /npc release — the releaser's own household first, then any record (the gate explains the rest). */
@@ -3745,6 +3783,13 @@ public final class NpcManager implements Listener {
         long arrivals = town.migrations.values().stream()
                 .filter(m -> f.id().toString().equals(String.valueOf(m.get("dest-faction")))).count();
         b.add("Migration: " + arrivals + " tracked arrival(s) · pull score " + (f == null ? 0 : (long) pullScore(f, null)));
+        // §41 (1.5.6): the Roll of Honour rides the briefing — the town's benefactors, named daily.
+        List<String> roll = donorRollLines(f.id());
+        if (!roll.isEmpty()) {
+            String line = "Benefactors: " + String.join(" · ", roll.subList(0, Math.min(5, roll.size())));
+            if (roll.size() > 5) line += " · (+" + (roll.size() - 5) + " more)";
+            b.add(line);
+        }
         var active = build.activeProject(f.id());
         b.add("Projects: " + (active == null ? "none active" : "building " + active.get("template") + " (" + active.get("state") + ")"));
         for (String pause : plan.pauseReasons()) b.add("Paused: " + pause);

@@ -6040,3 +6040,94 @@ Temurin JDK 25, hybrid on JDK 21; class-major 65 in both jars).
 Staging: `staged-baker/` + ThinkPad `.new` files beside the
 staged 1.5.4 jars; stage-only, nothing deployed, no server
 restarted.
+
+## 41. Donor recognition — the honour layer on release (NPCs 1.5.6 / 1.5.6-hybrid1, 2026-11-28, STAGED not deployed)
+
+Tyler's orders (2026-11-28 19:12-19:14 EST): "give recognition
+to people who donate their personal staff to the town" + "add
+it" + "push it when ready". §38 made the gift possible; §41
+makes it REMEMBERED — in four pieces, all reading from one
+source of truth (`DonorMath`, pure logic, tested).
+
+### 41.1 The donor ledger
+
+A persistent per-faction, per-player count of citizens gifted
+via §38 release. It lives in the receiving faction's Director
+book (`NpcFactionStore.DirectorEntry.donors`, in
+npc-factions.yml): donor player UUID -> {name, count, first} —
+the name borne at the latest gift, the lifetime gift count IN
+THIS FACTION, and the first-gift sequence (order of first
+appearance in this ledger). It persists through the house
+atomic save (temp file + rename, the §39 MED-8 discipline)
+inside `NpcManager.save()`, which the release path already
+calls. The increment hooks the §38 conversion's SUCCESS path
+and nowhere else: attempts, arm-clicks and refusals never
+count — `releaseCheck` has already returned before the ledger
+moves. PER-FACTION by construction (one ledger per faction's
+book): gifts to Argutus title nobody anywhere else. NO
+BACKFILL: §38 shipped minutes before this layer and no release
+had ever completed, so every ledger starts clean at zero;
+pre-1.5.6 Director books load with an absent key = an empty
+ledger, never an error.
+
+### 41.2 The Roll of Honour
+
+The faction's benefactors, formatted by `DonorMath` as
+"<Title> <name> — <n> gifted", ordered by gift count
+descending with ties broken by first-gift seniority (the
+earlier first gift stands higher). Rendered wherever the town
+state is presented, from the one formatting source
+(`NpcManager.donorRollLines`): the Director briefing gains a
+"Benefactors: …" line at the daily cycle (top five, "+n more"
+beyond); the TownHub town detail carries a "Roll of Honour:"
+lore block (top five); `/town info` prints the roll as text
+(top ten). Text + GUI parity, house rule.
+
+### 41.3 The title ladder
+
+Lifetime gifts in a faction earn a standing title, shown
+beside the player's name on the Roll of Honour: **1 Benefactor
+· 3 Patron · 5 Pillar · 10 Founder**. Below one gift there is
+no title. Titles are per-faction — the ladder is climbed in
+the faction you gave to, and held there.
+
+### 41.4 Citizen provenance
+
+The gift is attributed on the citizen FOREVER: the §38
+conversion stamps the record with the releaser's UUID and the
+name they bore at gift time (`gifted-by` / `gifted-by-name`
+on NpcRecord). Shown on the NPC's info surfaces — the hub
+detail ("Gifted to the town by <player>") and the `/npc list`
+line ("· gifted by <player>") — only where provenance exists:
+born citizens show nothing. Pre-1.5.6 records load with the
+keys absent = never gifted, never an error.
+
+### 41.5 Annals — verdict: CHEAP, done
+
+§38 skipped the chronicle because it "would need new
+plumbing". Re-checked in 1.5.6: the plumbing was one set entry
+and one seam away. The Annals filing half of `postEvent` is
+extracted as `fileAnnals(type, detail)`; "RELEASED" joins
+`ANNALS_TYPES`; the release path — which emits its own
+structured NPC_EVENT via `NpcEvents.released` with the real
+npc/actor fields — calls `fileAnnals` directly, so a gift of
+population enters Core's append-only chronicle WITHOUT a
+duplicate gazette line. (The NPC_EVENT + Director log still
+carry the event exactly as §38 left them.)
+
+### 41.6 Tests and staging
+
+512 -> **524 per variant** (+12 `DonorMathTest`: the title
+ladder with every boundary pinned (0/negative, 1, 2, 3, 4, 5,
+9, 10, above), ledger increment/count semantics (first gift at
+sequence 0, repeat gifts keep the sequence and refresh the
+name, input ledger never mutated, absent/null reads), the
+roll's ordering (count desc, first-gift tiebreak) and line
+format, per-faction isolation between two books, the
+provenance codec round-trip incl. the pre-1.5.6 absent-key
+load, and the ledger's round-trip through the Director book
+incl. the pre-1.5.6 absent-key load). Both variants green
+(vanilla on Temurin JDK 25, hybrid on JDK 21; class-major 65
+in both jars). Staging: `staged-donor/` + ThinkPad `.new`
+files beside the staged 1.5.5 jars; stage-only, nothing
+deployed, no server restarted.

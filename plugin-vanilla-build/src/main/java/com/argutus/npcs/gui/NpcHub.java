@@ -127,9 +127,12 @@ public final class NpcHub implements Listener {
     private void openNpcDetail(Player p, NpcRecord r) {
         selectedNpc.put(p.getUniqueId(), r.id());
         Inventory i = inv("NPC " + r.name(), 27);
-        i.setItem(4, item(Material.PLAYER_HEAD, "§e" + r.name(),
+        List<String> headLore = new ArrayList<>(List.of(
                 "§7" + r.race() + " · " + r.role().name() + " · " + r.trait() + " · level " + r.level(),
                 "§7State " + r.state().name() + " · purse " + (long) r.purseBalance()));
+        // §41 (1.5.6): donor provenance — shown only on citizens who were GIFTED to the town.
+        if (!r.giftedByName().isBlank()) headLore.add("§7Gifted to the town by §f" + r.giftedByName());
+        i.setItem(4, item(Material.PLAYER_HEAD, "§e" + r.name(), headLore.toArray(new String[0])));
         i.setItem(10, item(Material.RED_BED, "§eAssign bed here", "§7Sets this NPC's bed to your position"));
         i.setItem(12, item(Material.COMPASS, "§eSet work zone here", "§7Bounded work area centre = your position"));
         i.setItem(14, item(Material.CHEST, "§eSet output chest", "§7Look at a chest, then click"));
