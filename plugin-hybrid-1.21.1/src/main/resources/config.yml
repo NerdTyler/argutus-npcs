@@ -44,6 +44,7 @@ workers:
     enabled: true                  # master switch — NPCs nobody watched still work, once a day, simulated
     efficiency: 0.5                # simulated yield = base table x this x level bonus x trait rate
     builder-blocks-per-day: 200    # per-project daily cap for the remote build pass (NPC factions x0.7 cadence)
+    baker-bread-per-day: 16        # §40 the baker: base daily conversion cap (loaves) before efficiency x level; wheat is drawn 3:1 from real stock
     yield-farmer: "WHEAT:8,CARROT:4,POTATO:4"   # base daily tables before scaling; blank = built-in table
     yield-woodcutter: "OAK_LOG:10"
     yield-fisher: "COD:3,SALMON:2"

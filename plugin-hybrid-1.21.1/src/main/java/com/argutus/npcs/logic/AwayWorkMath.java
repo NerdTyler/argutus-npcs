@@ -30,7 +30,7 @@ public final class AwayWorkMath {
     private AwayWorkMath() {}
 
     /** What simulation would do with a role. */
-    public enum SimKind { PRODUCTION, BUILDER, NONE }
+    public enum SimKind { PRODUCTION, BUILDER, CONVERSION, NONE }
 
     /** Why an NPC is NOT simulated today (NONE = simulated). Checked in declaration order. */
     public enum Exclusion {
@@ -45,6 +45,10 @@ public final class AwayWorkMath {
         if (role == null) return SimKind.NONE;
         if (PRODUCTION_ROLES.contains(role)) return SimKind.PRODUCTION;
         if ("BUILDER".equals(role)) return SimKind.BUILDER;
+        // §40 (1.5.5): the baker simulates as a CONVERSION — he has no yield
+        // table; his simulated day transforms real wheat stock into bread
+        // (BakerMath), judged by this same eligibility matrix.
+        if ("BAKER".equals(role)) return SimKind.CONVERSION;
         return SimKind.NONE;
     }
 

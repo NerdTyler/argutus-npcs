@@ -565,6 +565,7 @@ public final class NpcManager implements Listener {
             case WOODCUTTER -> "woodcutter";
             case DIGGER -> "digger";
             case FARMER -> "farmer";
+            case BAKER -> "bakery";
             case FISHER -> "fisher";
             case GUARD -> "hunter";
             default -> null;
@@ -577,6 +578,10 @@ public final class NpcManager implements Listener {
             case "woodcutter" -> NpcRole.WOODCUTTER;
             case "digger" -> NpcRole.DIGGER;
             case "farmer" -> NpcRole.FARMER;
+            // §40 (1.5.5): "bakery" staffs a BAKER — pre-1.5.5 it fell through
+            // to the FARMER default, so a bakery company/town silently got a
+            // second farmer and its wheat was never baked.
+            case "bakery" -> NpcRole.BAKER;
             case "fisher" -> NpcRole.FISHER;
             case "hunter" -> NpcRole.GUARD;
             default -> NpcRole.FARMER;
@@ -959,7 +964,9 @@ public final class NpcManager implements Listener {
 
     static Villager.Profession professionFor(NpcRole role) {
         return switch (role) {
-            case FARMER -> Villager.Profession.FARMER;
+            // §40: no vanilla baker profession exists; the FARMER villager is the
+            // honest read (straw hat, and his own trades already sell bread).
+            case FARMER, BAKER -> Villager.Profession.FARMER;
             case FISHER -> Villager.Profession.FISHERMAN;
             case WOODCUTTER -> Villager.Profession.FLETCHER;
             case MINER, DIGGER -> Villager.Profession.MASON;
@@ -1304,6 +1311,146 @@ public final class NpcManager implements Listener {
         if (lvl > r.level()) r.setLevel(lvl);
     }
 
+    // ------------------------------------------------------------ §40 the baker
+
+    /**
+     * §40 (1.5.5) THE BAKER: the ordered wheat-source inventories for one
+     * baker, per BakerMath.searchOrder (his auto-find toggle). Slots map to:
+     * his assigned chest, his owner's material/food stores, and — for a
+     * faction baker in a non-capital §36 town — that town's own stores when
+     * they differ from the owner's. MATERIAL_FALLBACK (the OFF plan's tail)
+     * resolves only when no personal chest did. Duplicates and unloaded /
+     * undesignated chests drop out; withdrawal walks the list in order.
+     */
+    private List<Inventory> bakerSources(NpcRecord r) {
+        List<Inventory> out = new ArrayList<>();
+        Map<String, String> ownerStore = town.storeFor(ownerKeyOf(r));
+        Map<String, String> townStore = null;
+        if (r.ownerType() == OwnerType.FACTION) {
+            var t = towns.townById(TownManager.effectiveTownId(r));
+            if (t != null) townStore = towns.storeFor(t);
+        }
+        Inventory personal = BuildEngine.chestInventoryAt(r.chestRef());
+        for (BakerMath.Slot slot : BakerMath.searchOrder(r.bakerAutoFind())) {
+            Inventory inv = switch (slot) {
+                case PERSONAL -> personal;
+                case MATERIAL -> BuildEngine.chestInventoryAt(ownerStore.getOrDefault("material", ""));
+                case FOOD -> BuildEngine.chestInventoryAt(ownerStore.getOrDefault("food", ""));
+                case TOWN_MATERIAL -> townStore == null ? null : BuildEngine.chestInventoryAt(townStore.getOrDefault("material", ""));
+                case TOWN_FOOD -> townStore == null ? null : BuildEngine.chestInventoryAt(townStore.getOrDefault("food", ""));
+                case MATERIAL_FALLBACK -> personal == null
+                        ? BuildEngine.chestInventoryAt(ownerStore.getOrDefault("material", "")) : null;
+            };
+            if (inv != null && !out.contains(inv)) out.add(inv);
+        }
+        return out;
+    }
+
+    /**
+     * §40: where the bread goes — the FOOD chest, specifically (bread in the
+     * material chest feeds nobody: drawFood and foodUnitsOf both read the
+     * food store). The owner's food store first, then his town's. Null when
+     * neither resolves; callers fall back per their own rules.
+     */
+    private Inventory bakerFoodChest(NpcRecord r) {
+        Map<String, String> ownerStore = town.storeFor(ownerKeyOf(r));
+        Inventory inv = BuildEngine.chestInventoryAt(ownerStore.getOrDefault("food", ""));
+        if (inv != null) return inv;
+        if (r.ownerType() == OwnerType.FACTION) {
+            var t = towns.townById(TownManager.effectiveTownId(r));
+            if (t != null) return BuildEngine.chestInventoryAt(towns.storeFor(t).getOrDefault("food", ""));
+        }
+        return null;
+    }
+
+    /** Count of one material across inventories (read-only). */
+    private static int countIn(List<Inventory> invs, Material mat) {
+        int n = 0;
+        for (Inventory inv : invs) for (ItemStack it : inv.getContents())
+            if (it != null && it.getType() == mat) n += it.getAmount();
+        return n;
+    }
+
+    /** Take up to n of a material, walking the inventories in order. Returns what was taken. */
+    private static int takeFrom(List<Inventory> invs, Material mat, int n) {
+        int taken = 0;
+        for (Inventory inv : invs) {
+            for (int i = 0; i < inv.getSize() && taken < n; i++) {
+                ItemStack it = inv.getItem(i);
+                if (it == null || it.getType() != mat) continue;
+                int take = Math.min(n - taken, it.getAmount());
+                it.setAmount(it.getAmount() - take);
+                if (it.getAmount() <= 0) inv.setItem(i, null);
+                taken += take;
+            }
+            if (taken >= n) break;
+        }
+        return taken;
+    }
+
+    /** How many of a material an inventory could still accept (empty slots + partial stacks). */
+    private static int fittableIn(Inventory inv, Material mat) {
+        if (inv == null) return 0;
+        int room = 0, max = mat.getMaxStackSize();
+        for (ItemStack it : inv.getContents()) {
+            if (it == null) room += max;
+            else if (it.getType() == mat) room += Math.max(0, max - it.getAmount());
+        }
+        return room;
+    }
+
+    /** §40: +1 XP per conversion, the deposit() precedent (live and simulated alike). */
+    private void bakerXp(NpcRecord r) {
+        r.setXp(r.xp() + 1);
+        int lvl = LevelCurve.levelFromXp(r.xp());
+        if (lvl > r.level()) r.setLevel(lvl);
+    }
+
+    /**
+     * §40: one live conversion. Wheat is only touched when the bread has
+     * somewhere to land: the destination is checked FIRST, and when it
+     * cannot take a loaf the baker holds off entirely (no wheat withdrawn,
+     * no bread dropped at his feet — a full food chest is a logistics
+     * problem, not litter). Destination: the food chest; when no food
+     * chest resolves, the standard outputChest routing is the fallback.
+     */
+    private void bakerConvertLive(NpcRecord r) {
+        Inventory dest = bakerFoodChest(r);
+        if (dest == null) dest = outputChest(r);
+        if (dest == null) return;
+        if (fittableIn(dest, Material.BREAD) < 1) return;
+        List<Inventory> sources = bakerSources(r);
+        if (countIn(sources, Material.WHEAT) < BakerMath.WHEAT_PER_BREAD) return;
+        if (takeFrom(sources, Material.WHEAT, BakerMath.WHEAT_PER_BREAD) < BakerMath.WHEAT_PER_BREAD) return;
+        dest.addItem(new ItemStack(Material.BREAD, 1));
+        bakerXp(r);
+    }
+
+    /** §40 surface gate: who may direct a baker's auto-find toggle. Null = allowed. */
+    public String bakerDirectCheck(Player p, NpcRecord r) {
+        if (r == null || r.role() != NpcRole.BAKER) return "That NPC is not a baker.";
+        if (r.ownerType() == OwnerType.PLAYER)
+            return r.ownerId().equals(p.getUniqueId().toString()) ? null : "That baker is not yours to direct.";
+        if (r.ownerType() == OwnerType.FACTION) {
+            var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+            return f != null && f.id().toString().equals(r.ownerId()) ? null : "That baker belongs to another faction.";
+        }
+        return "That baker is not yours to direct.";
+    }
+
+    /** §40: find a baker by name for /npc baker — the player's own household first, then their faction's. */
+    public NpcRecord findBakerFor(Player p, String name) {
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        NpcRecord factionMatch = null;
+        for (NpcRecord r : records.values()) {
+            if (r.role() != NpcRole.BAKER || !r.name().equalsIgnoreCase(name)) continue;
+            if (r.ownerType() == OwnerType.PLAYER && r.ownerId().equals(p.getUniqueId().toString())) return r;
+            if (factionMatch == null && f != null && r.ownerType() == OwnerType.FACTION
+                    && r.ownerId().equals(f.id().toString())) factionMatch = r;
+        }
+        return factionMatch;
+    }
+
     private void doWork(NpcRecord r, Entity ent, Location anchor) {
         r.setLiveWorked(true); // §37: any live work action takes this NPC out of today's away-work pool
         int radius = plugin.getConfig().getInt("workers.work-radius-blocks", 24);
@@ -1392,6 +1539,12 @@ public final class NpcManager implements Listener {
                         break;
                     }
                 }
+            }
+            case BAKER -> {
+                // §40: conversion only — 3 wheat in, 1 bread out, real stock both
+                // ways (BakerMath). One conversion per work action, like the
+                // miner's one block; the live-worked flag is already set above.
+                bakerConvertLive(r);
             }
             case HAULER -> {
                 Inventory src = BuildEngine.chestInventoryAt(r.chestRef());
@@ -1514,6 +1667,7 @@ public final class NpcManager implements Listener {
         // Role flavor.
         return switch (r.role()) {
             case FARMER -> "Crops don't care about politics. They just need hands.";
+            case BAKER -> "Three wheat, one loaf, no shortcuts. That's the whole religion.";
             case FISHER -> "The big ones are always just past the reeds.";
             case WOODCUTTER -> "Mind the fall line. Timber's honest work.";
             case MINER -> "Deeper's where the good stone sleeps.";
@@ -1819,6 +1973,7 @@ public final class NpcManager implements Listener {
         }
         boolean masterOn = plugin.getConfig().getBoolean("workers.away-work.enabled", true);
         Map<String, AwayLog> logs = new LinkedHashMap<>();
+        List<NpcRecord> starvedBakers = new ArrayList<>(); // §40: eligible bakers who found no wheat in a foodless town
         if (masterOn) {
             double efficiency = plugin.getConfig().getDouble("workers.away-work.efficiency", 0.5);
             int perkCap = Math.max(1, plugin.getConfig().getInt("workers.level-perk-cap", 10));
@@ -1852,6 +2007,47 @@ public final class NpcManager implements Listener {
                     log.simulated++;
                     log.parts.add(r.role().name().toLowerCase() + " " + String.join(", ", parts));
                 }
+            }
+            // --- §40 bakers: simulated CONVERSION — real wheat stock in, real bread out ---
+            int bakerBaseCap = plugin.getConfig().getInt("workers.away-work.baker-bread-per-day", 16);
+            for (NpcRecord r : new ArrayList<>(records.values())) {
+                if (AwayWorkMath.kindForRole(r.role().name()) != AwayWorkMath.SimKind.CONVERSION) continue;
+                boolean moduleOn = r.kind() == NpcKind.WORKER
+                        ? plugin.getConfig().getBoolean("modules.workers.enabled", false)
+                        : plugin.getConfig().getBoolean("modules.citizens.enabled", false);
+                if (AwayWorkMath.exclusion(masterOn, moduleOn, awayWorkAllowed(r), r.state().name(), r.role().name(),
+                        r.ownerType().name(), r.liveWorked(), isChild(r),
+                        inTransit.contains(r.id().toString()), r.isAgent()) != AwayWorkMath.Exclusion.NONE) continue;
+                double lvlMult = AwayWorkMath.levelMult(r.level(), perkCap, levelBonusPct);
+                int cap = BakerMath.dailyCap(bakerBaseCap, efficiency, lvlMult);
+                List<Inventory> sources = bakerSources(r);
+                int wheat = countIn(sources, Material.WHEAT);
+                Inventory food = bakerFoodChest(r);
+                UUID logFid = awayLogFaction(r);
+                String logTown = awayLogTownName(r, logFid);
+                AwayLog log = logs.computeIfAbsent((logFid == null ? "none" : logFid.toString()) + "|" + logTown,
+                        k -> new AwayLog(logFid, logTown));
+                if (food == null) {
+                    // No food chest: the conversion does not happen (bread has
+                    // nowhere to go) — and the log says so, per §40.
+                    log.simulated++;
+                    log.parts.add("baker baked nothing — no food chest designated");
+                    continue;
+                }
+                int bread = BakerMath.conversions(wheat, cap, fittableIn(food, Material.BREAD));
+                if (bread <= 0) {
+                    // Eligible but idle. When the town is ALSO out of food, that is
+                    // a starving town with a idle baker — the Director hears about it.
+                    if (wheat < BakerMath.WHEAT_PER_BREAD && r.ownerType() == OwnerType.FACTION && logFid != null
+                            && foodUnitsOf(logFid) <= 0) starvedBakers.add(r);
+                    continue;
+                }
+                int need = bread * BakerMath.WHEAT_PER_BREAD;
+                if (takeFrom(sources, Material.WHEAT, need) < need) continue; // stock moved mid-pass — bake nothing rather than conjure
+                food.addItem(new ItemStack(Material.BREAD, bread));
+                bakerXp(r);
+                log.simulated++;
+                log.parts.add("baker +" + bread + " BREAD → food chest (" + need + " wheat)");
             }
             // --- builder remote build pass: ACTIVE projects whose builders were all unattended ---
             if (factions.available()) {
@@ -1901,6 +2097,15 @@ public final class NpcManager implements Listener {
             NpcFactionStore.logActivity(entry, town.dayIndex, "AWAY_WORK", 0, log.townName + " — " + line, "", "");
             var npcEntry = phase9.npcFaction(log.factionId.toString());
             if (npcEntry != null) NpcFactionStore.logFaction(npcEntry, town.dayIndex, log.townName + " — " + line);
+        }
+        // --- §40: a starved baker in a foodless town gets a Director log note ---
+        for (NpcRecord r : starvedBakers) {
+            UUID fid = awayLogFaction(r);
+            if (fid == null) continue;
+            var entry = phase9.directorFor(fid.toString());
+            NpcFactionStore.logActivity(entry, town.dayIndex, "BAKER_IDLE", 0,
+                    r.name() + " the baker baked nothing — no wheat found (auto-find " + (r.bakerAutoFind() ? "ON" : "OFF")
+                            + ") while the town has no food.", "", "");
         }
         // --- the flags reset: tomorrow's pool starts empty ---
         for (NpcRecord r : records.values()) r.setLiveWorked(false);
@@ -3630,6 +3835,10 @@ public final class NpcManager implements Listener {
         List<String> want = new ArrayList<>();
         if (dash.foodDays() < plugin.getConfig().getInt("director.food-reserve-days", 5)) { want.add("farmer"); want.add("fisher"); }
         for (String ind : INDUSTRIES) if (!have.contains(ind)) want.add(ind);
+        // §40: a farm without a baker grows wheat nobody eats — once the faction
+        // runs a farmer and has no baker, the bakery is wanted (staffed by the
+        // same RESIDENT re-role discipline as every other industry below).
+        if (have.contains("farmer") && !have.contains("bakery")) want.add("bakery");
         if (warband) want.add(0, "hunter"); // Warband guard-post flavor: hunters hold the posts (raids stay within war law — no offensive war vs players, ever)
         for (NpcRecord r : citizens) {
             if (want.isEmpty()) return;
@@ -6595,7 +6804,7 @@ public final class NpcManager implements Listener {
     // ------------------------------------------------------------ citizen requests
 
     private static final Map<NpcRole, String> WANTS = Map.ofEntries(
-            Map.entry(NpcRole.FARMER, "BREAD"), Map.entry(NpcRole.WOODCUTTER, "IRON_AXE"),
+            Map.entry(NpcRole.FARMER, "BREAD"), Map.entry(NpcRole.BAKER, "WHEAT"), Map.entry(NpcRole.WOODCUTTER, "IRON_AXE"),
             Map.entry(NpcRole.FISHER, "COOKED_COD"), Map.entry(NpcRole.MINER, "TORCH"),
             Map.entry(NpcRole.GUARD, "COOKED_BEEF"), Map.entry(NpcRole.BUILDER, "OAK_PLANKS"),
             Map.entry(NpcRole.BANKER, "PAPER"), Map.entry(NpcRole.BROKER, "BOOK"),

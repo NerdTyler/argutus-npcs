@@ -144,6 +144,14 @@ public final class NpcHub implements Listener {
                     "§7Keeps name, role, level, XP and purse",
                     "§cPERMANENT — one-way (§38)"));
         }
+        // §40: the baker's auto-find wheat toggle — bakers only.
+        if (r.role() == NpcRole.BAKER) {
+            i.setItem(24, item(Material.WHEAT, "§eAuto-find wheat: " + (r.bakerAutoFind() ? "§aON" : "§cOFF"),
+                    "§7ON: he sources wheat from the whole town storage",
+                    "§7(assigned chest, material, food, town stores)",
+                    "§7OFF: only from his assigned chest",
+                    "§7(material chest while he has none) — click to flip"));
+        }
         i.setItem(22, item(Material.LAVA_BUCKET, "§cFire / release", "§7Dismiss this NPC (no fee back)"));
         i.setItem(26, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
@@ -166,6 +174,7 @@ public final class NpcHub implements Listener {
     private static Material materialFor(NpcRole role) {
         return switch (role) {
             case FARMER -> Material.WHEAT;
+            case BAKER -> Material.BREAD;
             case WOODCUTTER -> Material.OAK_LOG;
             case FISHER -> Material.FISHING_ROD;
             case MINER -> Material.IRON_PICKAXE;
@@ -692,6 +701,11 @@ public final class NpcHub implements Listener {
                     openHub(p);
                     return;
                 }
+            } else if (name.contains("Auto-find wheat")) {
+                String err = manager.bakerDirectCheck(p, r);
+                if (err != null) { p.sendMessage("§c" + err); return; }
+                r.setBakerAutoFind(!r.bakerAutoFind());
+                p.sendMessage("§a" + r.name() + " — auto-find wheat now " + (r.bakerAutoFind() ? "ON (searches the town's storage)" : "OFF (his assigned chest only)") + ".");
             } else if (name.contains("Fire")) {
                 manager.fire(p, r);
                 p.sendMessage("§e" + r.name() + " dismissed.");

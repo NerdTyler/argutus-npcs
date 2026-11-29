@@ -5910,3 +5910,133 @@ AtomicFilesTest 3, SubSeamStateTest 4), both variants green.
 Staging: `staged-auditsweep/` + ThinkPad `.new` files beside the
 staged 1.5.3 jars; stage-only, nothing deployed, no server
 restarted.
+
+## 40. The baker — conversion labor, self-sustaining towns (NPCs 1.5.5 / 1.5.5-hybrid1, 2026-11-28, STAGED not deployed)
+
+Tyler's orders (2026-11-28 19:07-19:09 EST): "add a baker so a
+town can be completely self sustaining — and faction" + "have him
+have the option of finding the wheat automatically". Before §40
+the food chain had a hole in the middle: the farmer harvests
+WHEAT, but `foodUnitsOf` counts only EDIBLE items in the food
+chest — raw wheat reads as zero food, and no NPC converted it.
+A town could starve beside a full granary. The baker is the
+conversion step that closes the loop.
+
+### 40.1 The role
+
+BAKER is a worker role (standard rails: `modules.workers` gate,
+hire fee 100, wage 25/day before multipliers). It appears on
+every worker surface: `/npc hire baker`, the hub hire menu
+(BREAD icon), tab completion, help text, the citizen-request
+WANTS map (a baker asks for WHEAT), and a bark line. Villager
+profession: FARMER — no vanilla baker profession exists, and the
+farmer villager is the honest read (straw hat; his own trades
+already sell bread). His held tool is none (conversion is a
+crafting-table act, not a tool act).
+
+### 40.2 The honesty rule — conversion, never creation
+
+The baker's only act: **3 WHEAT -> 1 BREAD**, the true vanilla
+crafting ratio (`BakerMath.WHEAT_PER_BREAD`), drawn from real
+chest stock and deposited as real bread. Bread out never exceeds
+wheat in / 3, live or simulated (pinned by an exhaustive test
+over wheat 0..99). No smelting/cooking in v1: smelted foods
+would need a fuel rule, and this design conjures nothing.
+
+### 40.3 Live work
+
+One conversion per work action (`doWork` case BAKER), at the
+standard worker cadence — the §37 live-worked flag is set by
+`doWork` itself, so a baker watched baking is never also
+simulated. The destination is the town **food chest**
+specifically (the owner's food store, then his §36 town's): bread
+in the material chest feeds nobody, since `drawFood` and
+`foodUnitsOf` both read the food store. When no food chest
+resolves, the standard `outputChest` routing is the fallback.
+The destination is checked BEFORE any wheat moves: when it
+cannot take a loaf, the baker holds off entirely — no wheat
+withdrawn, no bread dropped at his feet. A full food chest is a
+logistics problem, not litter. +1 XP per conversion, the
+`deposit()` precedent.
+
+### 40.4 Auto-find wheat (Tyler's option)
+
+A per-baker toggle, persisted on the record (`baker-auto-find`;
+absent key loads ON), default ON, settable in the baker's hub
+detail panel (slot 24) and by `/npc baker <name> [on|off]`
+(gated: his owner, or a member of his owning faction —
+`bakerDirectCheck`). The search plan is `BakerMath.searchOrder`:
+
+- ON: PERSONAL (his assigned chest) -> MATERIAL -> FOOD -> the
+  §36 town's own MATERIAL -> the town's FOOD, skipping stores
+  that don't resolve or duplicate an earlier one.
+- OFF: PERSONAL only, with MATERIAL_FALLBACK — the material
+  store is consulted only when no personal chest resolves (an
+  unassigned baker still has a town bin).
+
+Wheat is withdrawn strictly in plan order, in both the live and
+simulated paths.
+
+### 40.5 Away-work (§37 simulation)
+
+The baker joins the simulated roster as SimKind.CONVERSION
+(`AwayWorkMath.kindForRole`), judged by the SAME eligibility
+matrix as the production roles (master/module/Director switches,
+state, prisoner/band/transit/child/agent gates, the
+no-double-dipping live-worked rule). His simulated day:
+`bread = min(floor(wheatAvailable / 3), dailyCap, fittableBread)`
+where wheatAvailable is counted across the §40.4 search (or the
+restricted OFF source), `dailyCap = round(base x efficiency x
+levelMult)` with base = `workers.away-work.baker-bread-per-day`
+(default 16 loaves) and the §37 efficiency (default 0.5) and
+live level multiplier (no trait term — the brief's formula).
+Real wheat is withdrawn in plan order; bread lands in the food
+chest; +1 XP per simulated bake (the `simulateDeposit`
+precedent). No food chest -> NO conversion, and the away-work
+Director log says so ("baker baked nothing — no food chest
+designated"). A food chest too full for a loaf likewise bakes
+nothing. An eligible baker who found < 3 wheat while his
+faction's food stock is ZERO gets a `BAKER_IDLE` Director log
+note naming his auto-find state — a starving town's idle baker
+is never silent.
+
+### 40.6 Industry wiring
+
+`roleOfIndustry("bakery")` returns BAKER (pre-1.5.5 it fell
+through to the FARMER default, so a bakery company or town
+silently got a second farmer) and `industryOfRole(BAKER)` is
+"bakery", so `industriesOfFaction` reports a bakery wherever a
+baker works. `directorAssignJobs` gains one want under its
+existing discipline (RESIDENT citizens re-roled, in want order):
+when the faction HAS a farmer and NO baker, "bakery" is wanted —
+a farm without a baker grows wheat nobody eats. The TownPlanner
+already builds the BAKERY shop for the farmer industry
+(`SHOP_FOR_INDUSTRY`); no planner change was needed.
+
+### 40.7 The self-sustaining loop, verified end to end
+
+farmer -> baker -> food chest -> citizens eat:
+(1) the farmer deposits through personal -> material -> food
+(`outputChest`), and every one of those stores is inside the
+baker's auto-find search — wheat cannot strand anywhere the
+baker cannot reach; (2) the baker deposits BREAD into the food
+chest (§40.3); (3) `foodUnitsOf` counts edible items — BREAD is
+edible, so baked stock reads as food the same day; (4) citizens
+and workers draw from that same food store at the daily cycle
+(`drawFood`). With a farmer and a baker staffed, a town (and,
+identically, a faction) feeds itself with no player ever
+standing at a crafting table.
+
+### 40.8 Tests and staging
+
+504 -> **512 per variant** (+8 `BakerMathTest`: the 3:1 floor +
+the exhaustive no-conjuring sweep, conversions binding on wheat
+/ cap / chest room, the daily-cap rounding pinned (16 x 0.5 x
+1.0 = 8; level-1 mult 1.025 -> 8; 0.5 rounds half-up to 1), both
+search plans, the CONVERSION kind + full eligibility matrix for
+the role, and the record toggle's default-ON round-trip incl.
+the pre-1.5.5 absent-key load). Both variants green (vanilla on
+Temurin JDK 25, hybrid on JDK 21; class-major 65 in both jars).
+Staging: `staged-baker/` + ThinkPad `.new` files beside the
+staged 1.5.4 jars; stage-only, nothing deployed, no server
+restarted.

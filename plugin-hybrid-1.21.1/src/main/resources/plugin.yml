@@ -1,5 +1,5 @@
 name: ArgutusNpcs
-version: 1.5.4-hybrid1
+version: 1.5.5-hybrid1
 main: com.argutus.npcs.ArgutusNpcs
 api-version: '1.21'
 author: Gord (for Argutus Gaming)

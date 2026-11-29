@@ -27,6 +27,10 @@ public final class NpcRecord {
     // path (doWork / builder build step); the daily away-work pass simulates only
     // records whose flag is clear, then clears every flag (no double-dipping).
     private boolean liveWorked;
+    // §40 (1.5.5): the baker's auto-find wheat toggle. Default ON (absent key = ON):
+    // the baker sources wheat across his town's storage; OFF restricts him to his
+    // personally assigned chest (material chest when none is assigned).
+    private boolean bakerAutoFind;
 
     public NpcRecord(UUID id, NpcKind kind, NpcRole role, OwnerType ownerType, String ownerId, String name){
         this.id=id; this.kind=kind; this.role=role; this.ownerType=ownerType; this.ownerId=ownerId; this.name=name;
@@ -36,7 +40,7 @@ public final class NpcRecord {
         this.ageDays=20; this.createdDay=-1; this.health=75.0;
         this.faith=""; this.ideology=""; this.parentA=""; this.parentB=""; this.partnerId=""; this.sick=false; this.education=0; this.playerLineage=false; this.ambassadorTo=""; this.marriageRegistered=true; this.registeredLineage=true; this.lineId=""; this.marriedLineId=""; this.fosterHost=""; this.fosterStatus="";
         this.coverHandler=""; this.coverTarget=""; this.coverMission=""; this.coverPlantedDay=-1; this.coverDays=0; this.coverTurned=false;
-        this.townId=""; this.liveWorked=false;
+        this.townId=""; this.liveWorked=false; this.bakerAutoFind=true;
     }
     public Map<String,Object> toMap(){
         Map<String,Object> m=new LinkedHashMap<>();
@@ -50,7 +54,7 @@ public final class NpcRecord {
         m.put("faith",faith); m.put("ideology",ideology); m.put("parent-a",parentA); m.put("parent-b",parentB);
         m.put("partner",partnerId); m.put("sick",sick); m.put("education",education); m.put("playerLineage",playerLineage); m.put("ambassadorTo",ambassadorTo); m.put("marriageRegistered",marriageRegistered); m.put("registeredLineage",registeredLineage); m.put("lineId",lineId); m.put("marriedLineId",marriedLineId); m.put("fosterHost",fosterHost); m.put("fosterStatus",fosterStatus);
         m.put("cover-handler",coverHandler); m.put("cover-target",coverTarget); m.put("cover-mission",coverMission); m.put("cover-planted-day",coverPlantedDay); m.put("cover-days",coverDays); m.put("cover-turned",coverTurned);
-        m.put("town",townId); m.put("live-worked",liveWorked); return m;
+        m.put("town",townId); m.put("live-worked",liveWorked); m.put("baker-auto-find",bakerAutoFind); return m;
     }
     public static NpcRecord fromMap(Map<String,Object> m){
         NpcRecord r=new NpcRecord(UUID.fromString((String)m.get("id")),
@@ -70,7 +74,8 @@ public final class NpcRecord {
         r.parentA=(String)m.getOrDefault("parent-a",""); r.parentB=(String)m.getOrDefault("parent-b","");
         r.partnerId=(String)m.getOrDefault("partner",""); r.sick=Boolean.TRUE.equals(m.get("sick")); r.education=m.get("education") instanceof Number n?n.doubleValue():0; r.playerLineage=Boolean.TRUE.equals(m.get("playerLineage")); r.ambassadorTo=(String)m.getOrDefault("ambassadorTo",""); r.marriageRegistered=!Boolean.FALSE.equals(m.get("marriageRegistered")); r.registeredLineage=!Boolean.FALSE.equals(m.get("registeredLineage")); r.lineId=(String)m.getOrDefault("lineId",""); r.marriedLineId=(String)m.getOrDefault("marriedLineId",""); r.fosterHost=(String)m.getOrDefault("fosterHost",""); r.fosterStatus=(String)m.getOrDefault("fosterStatus","");
         r.coverHandler=(String)m.getOrDefault("cover-handler",""); r.coverTarget=(String)m.getOrDefault("cover-target",""); r.coverMission=(String)m.getOrDefault("cover-mission",""); r.coverPlantedDay=m.get("cover-planted-day") instanceof Number cn?cn.longValue():-1; r.coverDays=m.get("cover-days") instanceof Number cd?cd.intValue():0; r.coverTurned=Boolean.TRUE.equals(m.get("cover-turned"));
-        r.townId=(String)m.getOrDefault("town",""); r.liveWorked=Boolean.TRUE.equals(m.get("live-worked")); return r;
+        r.townId=(String)m.getOrDefault("town",""); r.liveWorked=Boolean.TRUE.equals(m.get("live-worked"));
+        r.bakerAutoFind=!Boolean.FALSE.equals(m.get("baker-auto-find")); return r;
     }
     public UUID id(){return id;} public NpcKind kind(){return kind;} public NpcRole role(){return role;}
     public void setKind(NpcKind v){kind=v;} public void setRole(NpcRole v){role=v;}
@@ -117,6 +122,7 @@ public final class NpcRecord {
     public boolean coverTurned(){return coverTurned;} public void setCoverTurned(boolean v){coverTurned=v;}
     public String townId(){return townId;} public void setTownId(String v){townId=v==null?"":v;}
     public boolean liveWorked(){return liveWorked;} public void setLiveWorked(boolean v){liveWorked=v;}
+    public boolean bakerAutoFind(){return bakerAutoFind;} public void setBakerAutoFind(boolean v){bakerAutoFind=v;}
     /** True while this citizen is a planted agent (cover state live). */
     public boolean isAgent(){return !coverHandler.isBlank() && !coverTarget.isBlank();}
 }

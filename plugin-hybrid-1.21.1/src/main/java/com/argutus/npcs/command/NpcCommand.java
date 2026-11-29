@@ -79,6 +79,28 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                 String err = manager.releaseToTown(p, r);
                 sender.sendMessage(err == null ? "§a" + r.name() + " is now a citizen of the town." : "§c" + err);
             }
+            case "baker" -> {
+                // §40: a baker's auto-find wheat toggle — query with no third arg, set with on|off.
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
+                if (args.length < 2) { sender.sendMessage("Usage: /npc baker <name> [on|off] — the baker's auto-find wheat toggle (§40)."); return true; }
+                String name = args.length >= 3
+                        ? String.join(" ", Arrays.copyOfRange(args, 1, args.length - 1))
+                        : String.join(" ", Arrays.copyOfRange(args, 1, args.length));
+                NpcRecord r = manager.findBakerFor(p, name);
+                if (r == null) { sender.sendMessage("No baker named " + name + " in your household or faction."); return true; }
+                String err = manager.bakerDirectCheck(p, r);
+                if (err != null) { sender.sendMessage("§c" + err); return true; }
+                if (args.length >= 3) {
+                    String v = args[args.length - 1].toLowerCase();
+                    if (!v.equals("on") && !v.equals("off")) { sender.sendMessage("Usage: /npc baker <name> [on|off]"); return true; }
+                    r.setBakerAutoFind(v.equals("on"));
+                    manager.save();
+                }
+                sender.sendMessage("§e" + r.name() + " the baker — auto-find wheat: " + (r.bakerAutoFind() ? "§aON" : "§cOFF"));
+                sender.sendMessage(r.bakerAutoFind()
+                        ? "§7Searches the town's storage for wheat: assigned chest, material, food, town stores."
+                        : "§7Takes wheat ONLY from his assigned chest (material chest while he has none).");
+            }
             case "road" -> {
                 if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
                 if (args.length < 2) { sender.sendMessage("Usage: /npc road a (mark start), /npc road b (build to here)"); return true; }
@@ -610,7 +632,8 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
     private void help(CommandSender s) {
         s.sendMessage("ArgutusNpcs — citizens & workers addon for ArgutusFactions");
         s.sendMessage("/npc — open the GUI hub (hire, payroll, standing, town, stores)");
-        s.sendMessage("/npc hire <role> — hire directly (farmer, woodcutter, fisher, miner, digger, guard, hauler, builder, resident, banker, broker, shopkeeper)");
+        s.sendMessage("/npc hire <role> — hire directly (farmer, baker, woodcutter, fisher, miner, digger, guard, hauler, builder, resident, banker, broker, shopkeeper)");
+        s.sendMessage("/npc baker <name> [on|off] — a baker's auto-find wheat toggle (§40; ON searches the town's storage, OFF = his assigned chest only)");
         s.sendMessage("/npc release <name> — release YOUR worker to YOUR faction as a citizen (§38; two-step confirm; PERMANENT, one-way)");
         s.sendMessage("/npc list — your NPCs at a glance");
         s.sendMessage("/npc transport|prisoners|family|requests|health — the v1.1 panels (also in the hub)");
@@ -635,7 +658,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (args.length == 1) return List.of("help", "hire", "list", "release", "road", "info", "daily", "gazette",
+        if (args.length == 1) return List.of("help", "hire", "list", "release", "baker", "road", "info", "daily", "gazette",
                 "transport", "prisoners", "family", "requests", "health", "season", "director", "factions", "toggle",
                 "standing", "vote", "politics", "ideology", "spy", "merc",
                 "marry", "heir", "ambassador", "transfers", "propose", "accept", "divorce", "dynasty", "foster", "heraldry", "project", "building");
@@ -658,6 +681,18 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
             for (NpcRole r : NpcRole.values()) out.add(r.name().toLowerCase());
             return out;
         }
+        if (args.length == 2 && args[0].equalsIgnoreCase("baker") && sender instanceof Player p) {
+            List<String> out = new ArrayList<>();
+            var bf = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+            for (NpcRecord r : manager.records()) {
+                if (r.role() != com.argutus.npcs.model.NpcRole.BAKER) continue;
+                boolean own = r.ownerType() == com.argutus.npcs.model.OwnerType.PLAYER && r.ownerId().equals(p.getUniqueId().toString());
+                boolean faction = bf != null && r.ownerType() == com.argutus.npcs.model.OwnerType.FACTION && r.ownerId().equals(bf.id().toString());
+                if (own || faction) out.add(r.name());
+            }
+            return out;
+        }
+        if (args.length == 3 && args[0].equalsIgnoreCase("baker")) return List.of("on", "off");
         if (args.length == 2 && args[0].equalsIgnoreCase("release") && sender instanceof Player p) {
             List<String> out = new ArrayList<>();
             for (NpcRecord r : manager.records()) {
