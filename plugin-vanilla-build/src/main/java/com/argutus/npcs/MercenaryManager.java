@@ -337,22 +337,6 @@ public final class MercenaryManager {
         };
     }
 
-    private void hirerDeposit(Hirer h, double amount) {
-        if (amount <= 0) return;
-        switch (h.kind()) {
-            case "FACTION" -> { if (mgr.factions().available()) mgr.factions().treasuryDeposit(UUID.fromString(h.id()), amount); }
-            case "COMPANY" -> { if (mgr.companies().available()) mgr.companies().companyTreasuryDeposit(UUID.fromString(h.id()), amount); }
-            default -> { var eco = mgr.economy(); if (eco != null) eco.depositPlayer(Bukkit.getOfflinePlayer(UUID.fromString(h.id())), amount); }
-        }
-    }
-
-    private double hirerBalance(Hirer h) {
-        return switch (h.kind()) {
-            case "FACTION" -> { var f = mgr.factions().available() ? mgr.factions().byId(UUID.fromString(h.id())) : null; yield f == null ? 0 : f.treasuryBalance(); }
-            case "COMPANY" -> { var c = mgr.companies().available() ? mgr.companies().byId(UUID.fromString(h.id())) : null; yield c == null ? 0 : c.treasury(); }
-            default -> mgr.economy() == null ? 0 : mgr.economy().getBalance(Bukkit.getOfflinePlayer(UUID.fromString(h.id())));
-        };
-    }
 
     /** Hirer's own muster strength + population for capFor: Factions soldiers (hook) + faction citizens; players/companies use enlisted + roster proxies. */
     private double[] hirerStrengthPopulation(Hirer h) {
@@ -794,10 +778,6 @@ public final class MercenaryManager {
         return null;
     }
 
-    private int breachCountOf(UUID player) {
-        var m = store().members.get(player.toString());
-        return m == null ? 0 : m.breachRecords;
-    }
 
     /** Resign: clean between contracts; mid-contract without the captain's release is desertion (§29.6). */
     public String leaveBand(Player p, boolean captainRelease) {

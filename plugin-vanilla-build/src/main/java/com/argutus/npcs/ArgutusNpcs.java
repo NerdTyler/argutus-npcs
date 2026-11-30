@@ -18,7 +18,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import java.util.UUID;
 
 /**
- * ArgutusNpcs 1.0.0 — an OPTIONAL ADDON for ArgutusFactions (SPEC §1.1).
+ * ArgutusNpcs — an OPTIONAL ADDON for ArgutusFactions (SPEC §1.1).
  * Separate jar, softdepends on ArgutusFactions / ArgutusCompanies /
  * ArgutusCore / Vault and degrades gracefully: no Factions -> the
  * faction-dependent systems stay off with a console note; no Companies
@@ -44,6 +44,9 @@ public final class ArgutusNpcs extends JavaPlugin {
         manager.enable();
         NpcHub hub = new NpcHub(manager);
         getServer().getPluginManager().registerEvents(hub, this);
+        // §67 (1.5.25): the chat-prompt listener — GUI doors that need a typed name
+        // (town founding/rename, band founding, project dedications) ride it.
+        getServer().getPluginManager().registerEvents(new com.argutus.npcs.gui.ChatPrompt(this), this);
         NpcCommand cmd = new NpcCommand(hub, manager);
         if (getCommand("npc") != null) {
             getCommand("npc").setExecutor(cmd);
@@ -72,6 +75,52 @@ public final class ArgutusNpcs extends JavaPlugin {
             getCommand("town").setExecutor(townCmd);
             getCommand("town").setTabCompleter(townCmd);
         }
+        // §51 (1.5.15) backup market: player access to the price backup while DivinityEconomy is down.
+        BackupMarketCommands bmCmd = new BackupMarketCommands(manager);
+        if (getCommand("backupmarket") != null) {
+            getCommand("backupmarket").setExecutor(bmCmd);
+            getCommand("backupmarket").setTabCompleter(bmCmd);
+        }
+        // §67 (1.5.25, V-51): the backup market's GUI door — bare /backupmarket opens it,
+        // and the NPC hub carries a button to it.
+        com.argutus.npcs.gui.BackupMarketHub backupHub = new com.argutus.npcs.gui.BackupMarketHub(manager, bmCmd);
+        backupHub.setBackToHub(hub::openHub);
+        getServer().getPluginManager().registerEvents(backupHub, this);
+        bmCmd.setHub(backupHub);
+        hub.setBackupHub(backupHub);
+        // §52 (1.5.15) property & investment: the housing board GUI + /property + /invest text parity.
+        com.argutus.npcs.gui.HousingBoard housingBoard = new com.argutus.npcs.gui.HousingBoard(manager);
+        getServer().getPluginManager().registerEvents(housingBoard, this);
+        // §67 addendum 5 (1.5.30, GUI-flow L-1): the property board joins the hub —
+        // a door in (hub slot 47), and a Back out.
+        housingBoard.setBackToHub(hub::openHub);
+        hub.setHousingBoard(housingBoard);
+        PropertyCommands propCmd = new PropertyCommands(manager, housingBoard);
+        if (getCommand("property") != null) {
+            getCommand("property").setExecutor(propCmd);
+            getCommand("property").setTabCompleter(propCmd);
+        }
+        if (getCommand("invest") != null) {
+            getCommand("invest").setExecutor(propCmd);
+            getCommand("invest").setTabCompleter(propCmd);
+        }
+        if (getCommand("donate") != null) { // §71 (1.5.34): company donations — the /donate text leg
+            getCommand("donate").setExecutor(propCmd);
+            getCommand("donate").setTabCompleter(propCmd);
+        }
+        // §57 (1.5.18) unions: locals, arrears, leader settlement.
+        UnionCommands unionCmd = new UnionCommands(manager);
+        if (getCommand("union") != null) {
+            getCommand("union").setExecutor(unionCmd);
+            getCommand("union").setTabCompleter(unionCmd);
+        }
+        // §67 (1.5.25, V-52/V-53): the unions GUI door — bare /union opens it; the
+        // settle button runs the same leader settlement as /union settle.
+        com.argutus.npcs.gui.UnionHub unionHub = new com.argutus.npcs.gui.UnionHub(manager);
+        unionHub.setBackToHub(hub::openHub);
+        getServer().getPluginManager().registerEvents(unionHub, this);
+        unionCmd.setHub(unionHub);
+        hub.setUnionHub(unionHub);
         getServer().getPluginManager().registerEvents(new Listener() {
             @EventHandler public void onJoin(PlayerJoinEvent e) {
                 getServer().getScheduler().runTaskLater(ArgutusNpcs.this, () -> {

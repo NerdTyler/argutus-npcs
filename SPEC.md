@@ -6838,3 +6838,6265 @@ build; it is a separate fix Tyler has not ordered. GitHub push
 prepared (unique manifest `/tmp/npcs1511-push-paths.nul`) but
 NOT executed — the NPCs pushes must land in order
 1.5.7 -> 1.5.8 -> 1.5.9 -> 1.5.10 -> 1.5.11.
+
+## 47. Auto-plot relaxation + claim-for-plot (NPCs 1.5.12 / 1.5.12-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler's orders (2026-11-29 08:06 EST, about his Argutus capital
+on vanilla, whose growth had stalled on the auto-plot brake):
+"Have it find one even if it has trees, outside my wall" — and
+"Have the director claim if need be." Plus the amendment
+(08:10 EST): "Run the decision now" (§47.6).
+
+### 47.1 The rejected-checks inventory (the code as found)
+
+The pre-§47 auto-plot (NpcManager.ensureDirectorPlot +
+logic/AutoPlotMath, §25.7 amendment) surveyed candidate origins
+on an 11-block grid inside a square of
+`director.autoplot-search-radius-blocks` (default 66) around HQ
+— NEVER the full claim set — and judged each 11×11 footprint
+with AutoPlotMath.rejectionReason over facts sampled from
+`world.getHighestBlockYAt` (the CANOPY-INCLUSIVE top block):
+
+1. OUTSIDE_OWNED_CLAIMS — any of the footprint's 9 sample points
+   not owned by the faction. (Kept — a plot sits inside claims.)
+2. PLAYER_BLOCKS_OR_STRUCTURE — any sampled top block outside
+   the natural-top whitelist (leaves/logs/wood tops exempted).
+   Conflated worked surfaces (farmland, paths, torches, wall
+   blocks) with structures proper.
+3. OVERLAPS_EXISTING_PLOT — overlap with an active project.
+4. TERRAIN_TOO_STEEP — terrainDelta = maxY − minY over the
+   sample points, Y = highest block INCLUDING TREE CANOPIES,
+   over building.max-terrain-delta-blocks (default 3).
+5. CUT_TOO_DEEP — cutDepth = maxY − originY, likewise
+   canopy-inclusive, over building.max-cut-depth-blocks (2).
+6. THE SCOPE BOUND itself: claims outside the 66-block square
+   around HQ were never surveyed at all.
+
+Why his capital failed: the clear flat ground inside his wall
+is built up (checks 2/3), and the open ground is forested
+and/or outside the wall — a tree's canopy inflated checks 4/5
+past their caps (a 7-block canopy over flat ground reads as
+delta 7 > 3), so EVERY forested candidate rejected on slope,
+and claims beyond the 66-block square were invisible (check 6).
+The log said only "no plot inside owned claims passed the
+planner checks (claims/terrain/occupancy)".
+
+### 47.2 The relaxed judge (AutoPlotMath, rewritten)
+
+Candidates now carry GROUND facts sampled with SitePrep's
+(§35) column discipline (build/SiteSurvey.samplePlot: scan down
+through air, logs, leaves and vegetation to the natural
+ground), and the judge is:
+
+- vegetated (trees/vegetation present): NOT a rejection — the
+  fact is carried for the log line only. SitePrep fells trees
+  and levels at project start; that machinery is exactly what
+  the order relies on.
+- SLOPE: the §42 levelling envelope on GROUND heights —
+  groundDelta ≤ 2 × terraform cap (SiteSurveyMath.levelable,
+  director.terraform.max-height-delta, default 3 → range ≤ 6).
+  This REPLACES checks 4/5 (the canopy-height delta/cut pair);
+  the two building.* config keys no longer feed the plot judge.
+- GENUINE REJECTS, unchanged in kind: WATER_OR_LAVA_AT_PLOT
+  (a sampled column's scan reaches water/lava — terraform can
+  never remove liquids), FOREIGN_CLAIM (another faction's claim
+  at the footprint — title, both judges), PLAYER_BLOCKS_OR_
+  STRUCTURE (the scan's GROUND is a worked/built material —
+  planks, farmland, paths, wall blocks, torches; or a log the
+  scan stops at when NO sampled column in the footprint
+  carries a canopy — a log cabin has no leaves, a forest does,
+  so a trunk at a forest's edge still reads as a tree),
+  OVERLAPS_EXISTING_PLOT, and (in-claim judge only)
+  OUTSIDE_OWNED_CLAIMS. Vanilla spawn protection is enforced
+  by the fallback survey (§47.4) via SiteSurvey.
+- Two ownership modes share every other check:
+  rejectionReason (in-claim) and fallbackRejectionReason
+  (unclaimed land). Vegetation and occupancy are SEPARATE
+  facts in the Candidate record — the pre-§47 conflation is
+  gone.
+
+### 47.3 Search scope: the full claim set
+
+Phase A derives candidate origins from EVERY claim chunk the
+faction owns in the HQ world (FactionsHook.claimKeys): origins
+at chunk offsets 0 and 5 (a footprint may straddle into a
+neighbouring owned chunk; the 9-point ownership sample
+decides), sorted nearest-to-HQ first with AutoPlotMath's exact
+ordering (dist², then x, then z — so the first passing
+candidate IS selectNearest's answer), bounded by
+director.autoplot-max-candidates (default 600). His wall is a
+structure, not a boundary: ground outside the wall but inside
+his claims is in scope. Only plots whose chunks are already
+GENERATED are sampled (the §42 discipline — the survey never
+loads the map); ungenerated ones are counted as deferred in
+the log line and defer to a later pass.
+director.autoplot-search-radius-blocks is superseded and
+inert (kept in config.yml, marked as such).
+
+### 47.4 Claim-for-plot fallback ("claim if need be")
+
+When Phase A finds nothing, Phase B surveys UNCLAIMED land
+around HQ with the §42 machinery, reused not forked:
+SiteSurveyMath's spiral over plot centers (the seeding
+step/radius configs), SiteSurveyMath.evaluationOrder
+(generated-first), the shared per-day chunk-generation budget
+(NpcManager.surveyBudget), SiteSurvey.ensurePlotChunks,
+insideSpawnProtection, and the foreign-claim chunk set. The
+first site whose 11×11 footprint (centered on the surveyed
+site) passes fallbackRejectionReason AND whose every footprint
+chunk is authoritatively unowned-or-own (claimOwnerAt per
+chunk) wins. The purchase is then decided by
+logic/PlotClaimMath.plan — PRE-FLIGHT and ATOMIC on the caps:
+
+- Footprint chunks = PlotClaimMath.footprintChunks (1–4
+  chunks). Cost = chunks × npc-faction.claim-cost — the
+  existing per-chunk claim rail, the same price directorBuy-
+  Claim and leader claim approval charge.
+- VICEROY buys outright; STEWARD buys within the same caps;
+  ADVISOR NEVER spends — the plan is QUEUE: one QUEUE_CLAIM
+  proposal per unowned chunk (the approveclaim format), and
+  the plot designates on a later pass once the land is owned.
+  OFF is BLOCKED.
+- Caps bind the WHOLE footprint or nothing: each chunk buy is
+  one action (claim cost ≤ per-action cap), pass spending +
+  full footprint cost ≤ the DAILY cap (the §46 shared ledger —
+  entry.spentToday, charged per chunk bought), and claim
+  count + footprint ≤ the faction claim cap
+  (FactionsHook.claimLimitOf; < 0 = no cap). If the daily cap
+  would run out mid-footprint the plan is BLOCKED in
+  pre-flight and NOTHING is claimed — no partial-footprint
+  claims, no partial designations.
+- Treasury is the runtime rail (the directorBuyClaim pattern):
+  withdraw per chunk, refund that chunk on a claim refusal.
+  If a mid-sequence buy fails (treasury short, a race for the
+  chunk), the sequence stops: chunks already bought STAY the
+  faction's (ordinary claims — stated plainly: this build does
+  not roll back land), the failed chunk is refunded, the plot
+  is NOT designated, and the fallback retries next pass (the
+  in-claim survey may then complete the footprint itself).
+- If the treasury/cap can't cover it, or no suitable unclaimed
+  plot exists within the survey's reach, the specific brake is
+  logged and nothing is claimed or forced.
+- REACHABILITY, stated plainly: the fallback lives inside
+  ensureDirectorPlot, which remains gated by §25.7's
+  autoPlotAllowed (VICEROY + leader opt-in) — so in live play
+  the BUY branch is the one that fires. The STEWARD/ADVISOR
+  rows of PlotClaimMath's table are the standing discipline
+  for the claim buy itself, pinned by unit tests, and take
+  effect the moment any caller runs the fallback at those
+  mandates. This build does NOT widen auto-plot's mandate
+  gate. The fallback as a whole is a scoped exception to
+  §25.7's "auto-plot never claims land" law, carved by
+  Tyler's 2026-11-29 order for build plots only; the global
+  kill switch is director.autoplot-claim-fallback: false.
+
+### 47.5 Logging
+
+The AUTO_PLOT line now says which case happened:
+- in-claims: "Auto-selected build plot at x,z inside owned
+  claims (relaxed ground survey[; trees on the plot will be
+  felled by site prep]; no new land claimed)".
+- via claim: "Claimed N chunk(s) (cost T) to found a build
+  plot at x,z — no plot inside owned claims passed; plot
+  designated on the new land[; trees…]" (kind AUTO_PLOT, cost
+  field = total spent, undo ref = the previous designation,
+  as before — undo restores the designation; bought claims
+  are faction land and stay).
+- QUEUE: a QUEUE_CLAIM activity line (one per run, ref = the
+  first queued entry) plus the outcome note.
+- failure: ONE PAUSED line naming both phases: "Auto-plot: no
+  plot inside owned claims passed the relaxed checks
+  (evaluated N, skipped M in ungenerated chunks, top brake
+  REASON ×k); <fallback note>" — the fallback note states the
+  specific brake (pre-flight cap + numbers, the mid-claim
+  stop + what stayed claimed, the queue outcome, or
+  no-suitable-plot with evaluated/deferred counts).
+
+### 47.6 Amendment: run the decision now (/npc director runpass)
+
+Tyler's order (2026-11-29 08:10 EST): "Run the decision now."
+An admin/console trigger for the §46 decisions-only pass:
+`/npc director runpass [faction]` — permission
+argutusnpcs.admin, console sender allowed (it sits beside
+`status`, before the director handler's players-only gate,
+following the /npc daily precedent). Unnamed: every faction;
+named: that one faction (names may contain spaces). It runs
+the SAME decisions-only entry as the scheduled pass — the
+eligibility decision (DecisionCadenceMath.passEligibility:
+NPC faction / no Director book / mandate OFF / §28 module
+toggle, in the historical order) and the per-faction runner
+are shared by directorDecisionsPass and the manual path, so
+no economy beat is reachable and every gate (mandate, §44
+town switches inside runPlayerDirector, the shared daily
+budget ledger) binds identically.
+
+WATERMARK CHOICE: a manual run stamps NOTHING
+(DecisionCadenceMath.manualRunStampsWatermark() == false).
+lastDecisionsDate belongs to the scheduled 16:00 pass alone;
+after a manual run the due rule still sees the day's
+scheduled pass as not-yet-run and it fires at 16:00 as usual.
+Manual runs are extra looks, never a substitute.
+
+Logging: the trigger and each faction's outcome go to the
+server log; each faction with a Director book also gets a
+MANUAL_PASS line in its Director log ("Manual decisions pass
+by <actor>: <outcome> (decisions only — no economy beats; the
+scheduled 16:00 pass still runs)"). The command replies with
+the per-faction outcome lines. Tab completion offers faction
+names to admins.
+
+### 47.7 Tests and staging
+
+580 -> **601 per variant** (+21 net), both trees green:
+- AutoPlotMathTest REWRITTEN for the §47 judge (15 tests):
+  forested plot within the envelope passes (the order's core
+  case); water/lava, foreign-claim (both judges), structure,
+  overlap rejects; the envelope is the §42 standard (delta 6
+  passes at cap 3, 7 rejects); the fallback judge ignores
+  ownership only; selection determinism kept; the auto-plan
+  tests unchanged. (The pre-§47 tests that pinned the
+  canopy-height TERRAIN_TOO_STEEP/CUT_TOO_DEEP law were
+  replaced — that law is what Tyler's order repealed.)
+- PlotClaimMathTest (13, new): footprint chunks (1/2/4-chunk
+  footprints, negative coordinates); VICEROY buys at the
+  claim cost; STEWARD buys within caps and respects the same
+  daily cap; ADVISOR queues without spending; mandate OFF
+  blocked; DAILY-CAP ATOMICITY (a footprint the daily cap can
+  only partly cover is BLOCKED whole — nothing partial);
+  per-action cap and claim cap bind; negative cap = no cap;
+  a fully-owned footprint buys nothing.
+- DecisionCadenceMathTest (+3 = 15): the manual trigger
+  reaches decisions only (every economy/life-cycle beat
+  unreachable under DECISIONS_ONLY); the shared eligibility
+  decision binds all gates incl. mandate OFF; the watermark
+  choice is pinned through the due rule (manual run leaves
+  the scheduled pass due).
+
+Stage-only like the rest of the train: jars staged as `.new`
+beside the live jars, nothing deployed, no server restarted.
+The known intermittent shutdown-save defect
+(NoClassDefFoundError: AtomicFiles on disable) is
+deliberately NOT touched. GitHub push prepared (unique
+manifest `/tmp/npcs1512-push-paths.nul`) but NOT executed —
+it lands after 1.5.11 (remote main af6584e9).
+
+## 48. Town naming — distinct capitals, required names, themed NPC names (NPCs 1.5.13 / 1.5.13-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler's order (2026-11-29): "Is Argutus capital and other cities
+need a naming system" — answered yes from the code, design
+approved by Tyler the same morning ("Build the naming system"):
+capitals get names distinct from their faction, founding names
+are required and validated, town names are unique server-wide,
+leaders can rename (the capital included), and NPC-founded towns
+draw themed names instead of numbers.
+
+### 48.1 The pre-§48 state, as found
+
+Towns always HAD a name (Town.name, persisted since §36) but
+there was no naming SYSTEM:
+- Capital synthesis (TownManager.ensureCapital) copies the
+  FACTION name into the capital town, fallback literally
+  "Capital" — so "Argutus" was simultaneously faction and
+  capital city, and the hybrid server carried a mystery town
+  called "Capital" belonging to a seeded NPC faction.
+- Player founding (/town found [name]) treated the name as
+  OPTIONAL; a blank name defaulted to "<Faction> Town"
+  (createTown, and again in the party record).
+- NPC founding (npcFoundingPass) auto-named "<Faction> 2",
+  "<Faction> 3" — a position number, not a name.
+- No rename command existed, no validation, and no uniqueness
+  check anywhere — while /town needs resolves town names
+  GLOBALLY (townAnywhere: exact, then partial, across every
+  faction), so a duplicate name in another faction was already
+  an ambiguity waiting to happen.
+- Capital synthesis/migration is UNCHANGED by §48 (capital id
+  IS the faction id; existing capitals keep their current names
+  until the leader renames — no forced migration).
+
+### 48.2 The name law (logic/TownNameMath, pure)
+
+A proposed name is NORMALISED first (trim; internal whitespace
+runs collapse to single spaces — "Ash  Ford" and "Ash Ford" are
+the same name), then judged in order, one verdict per failure
+so commands refuse with the exact reason:
+- TOO_SHORT: under 3 characters after normalisation (a missing
+  name lands here — blank is TOO_SHORT, which is what makes the
+  name REQUIRED without a special case).
+- TOO_LONG: over 32 characters.
+- BAD_CHARS: anything outside letters/digits (any script),
+  space, hyphen, apostrophe, period.
+- NO_LETTER: no letter at all ("123", "...").
+- OK otherwise.
+Uniqueness comparison (sameName/collides) is case-insensitive
+over normalised names.
+
+### 48.3 Uniqueness (server-wide)
+
+A proposed name must not collide with ANY non-dissolved town
+on the server, every faction — because §45's global resolution
+makes names a server-wide namespace. TownManager.townNameError
+is the single judge (validity, then uniqueness, excluding the
+town being renamed); TownManager.allTownNames supplies the
+field from the full town store. Dissolved towns free their
+names for reuse (judgment call: a dissolved town is not
+resolvable anywhere, so holding its name forever would only
+shrink the namespace).
+
+### 48.4 Player founding — name required, judged before money
+
+/town found <name>: the command normalises and judges the name
+BEFORE the two-step confirm is even offered (invalid/duplicate
+= immediate refusal, no pending state). TownManager
+.dispatchFounding judges it again as its FIRST step — ahead of
+foundingError and ahead of BOTH charter charges (immediate
+founding withdraws inside foundTownNow; the exploration-party
+path withdraws at dispatch). No player path can reach a charge
+nameless: createTown keeps its "<Faction> Town" fallback as a
+defensive default for internal callers only (judgment call:
+removing it would make every non-command caller a crash risk
+for zero player-visible gain, and §48.4's gate makes it
+unreachable from /town found).
+
+### 48.5 Rename (/town rename <town> <new name>)
+
+Leader-only (the same isLeader gate as found), two-step confirm
+on the existing pending map ("rename:<townId>:<newName>").
+Works for the CAPITAL — that is the point of the section.
+Parsing judgment call: both the town's current name and the new
+name may contain spaces, so the command splits at the longest
+leading run of arguments that names one of the faction's towns
+(exact match first, then the usual partial townByName
+resolution); the remainder is the new name. Renaming to the
+town's own current name (any case/spacing) is a no-op refusal.
+On confirm (TownManager.renameTown): set name, TOWN_RENAMED to
+the faction's Director book via logDirector, a TOWN_RENAMED
+postEvent in the founding style, save. No cost (judgment call:
+Tyler locked no rename fee and §48 invents none — the charter
+remains the only founding money; a fee would be a locked-number
+change needing its own ruling). Added to /town help, tab
+completion, and the plugin.yml usage line.
+
+### 48.6 Capital display
+
+Chat surfaces mark the capital with ★: the /town list line
+(townLine) and the /town info header (which also gains an
+explicit "capital" tag). The TownHub GUI was NOT churned: it
+already marks the capital distinctly (BEACON icon vs OAK_DOOR,
+plus "(capital)" lore) — the §48 brief's condition for touching
+it (lacking a mark entirely) does not hold.
+
+### 48.7 NPC founding names (logic/NpcTownNameMath, pure)
+
+Themed pools, 10 names each, keyed by the eleven
+ArgutusFactions government ids exactly as the code carries
+them (lowercase: monarchy, republic, warband, theocracy,
+oligarchy, collective, fascist, junta, anarchist, feudal,
+technocracy — lookup is case-insensitive): Fascist stern and
+monumental (Iron Column, Monument Vale, Eternal Watch),
+Monarchy royal (Kingsmere, Crownwatch), Theocracy
+temple/saint (Saint Veral, Martyr's Rest), Collective communal
+(Common Hearth, Grain Commons), Junta martial (Fort Dusk,
+Coupwatch), Anarchist free/irreverent (No Kings, Flagless
+Vale), and so on; unknown ids draw from a generic dark-fantasy
+pool (Duskmere, Thornvale, Ashford…). Every pool name itself
+passes the §48.2 name law (pinned by test).
+
+Selection is DETERMINISTIC — a stable hash of (government,
+faction id, town count, founded day) picks the start index; no
+Random at call time, so a founding is reproducible and the
+choice is unit-testable. Collision handling, in order: walk
+the government pool from the start index for the first free
+name; walk the generic pool; faction-prefixed pool entries
+("<Faction> <pool name>", skipped when they would break the
+32-char law); last resort a Roman-numeral suffix on the
+original pick (II, III, … — roman() covers 2..39, arabic beyond
+that). An NPC town therefore never ends up "<Faction> 2" again:
+the only numerals a name can carry are the last-resort Roman
+suffix on a real pool name. npcFoundingPass feeds the pick
+through dispatchFounding, so the §48.4 gate re-judges it like
+any other founding.
+
+### 48.8 Tests and staging
+
+601 -> **617 per variant** (+16), both trees green:
+- TownNameMathTest (7): normalisation (trim/collapse/null);
+  valid shapes (apostrophe/hyphen/period/digits-with-letter);
+  length boundaries (2 short / 3 ok / 32 ok / 33 long; length
+  binds before characters); BAD_CHARS set; NO_LETTER set;
+  sameName case/whitespace insensitivity; collides.
+- NpcTownNameMathTest (9): all eleven governments have a
+  distinct pool of >= 8 law-abiding names; unknown/null/blank
+  -> generic; case-insensitive lookup; pick determinism; pick
+  membership per government + generic; collision walk stays in
+  pool (incl. differently-cased collisions); exhausted pool ->
+  generic, both pools exhausted -> faction-prefixed (never the
+  numbered placeholder); Roman suffix as last resort and its
+  walk (II taken -> III); roman() values.
+
+Stage-only: jars in ~/workspace/argutus-npcs/staged-names/
+with SHA256SUMS.txt. Nothing deployed, no server restarted,
+no GitHub push. plugin.yml versions are hardcoded (they do
+NOT flow from the pom), so pom and plugin.yml were both
+bumped: 1.5.13 / 1.5.13-hybrid1, verified inside the built jars.
+
+## 49. Annexation — conquer the ground, take the city (NPCs 1.5.14 / 1.5.14-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler's orders (2026-11-29): "Build annexation after naming"
+(10:41 EST, on the question "So you can rename a city you
+conquered?"), amended the same morning (10:44 EST): "Faction
+director can annex — only with human permission if one is
+present." Design locked in ANNEXATION-DESIGN.md: /town annex
+gated on owning the town's CENTER claim, counts toward the
+town cap, no fee; a living faction's capital is never
+annexable, a dead faction's capital is a free city; citizens,
+jobs and stores transfer, the mayor seat falls vacant; and the
+Director may annex under the human-permission split.
+
+### 49.1 The pre-§49 state, as found
+
+§48 made rename follow ownership, but no code path ever
+changed a town's ownership: Town.factionId was written only
+at creation (capital synthesis, createTown). War and
+overclaim in Factions move land CLAIMS; the town — citizens,
+chests, Director book, mayor — stayed with its founding
+faction forever. A conqueror owned the dirt under an enemy
+city and nothing else. §49 is the missing transfer.
+
+### 49.2 The law (logic/AnnexMath — pure, unit-tested)
+
+AnnexMath.judge(Facts) decides eligibility from six live
+facts, in deliberate precedence order:
+
+1. OWN_TOWN — the town is already the annexer's.
+2. LIVING_CAPITAL — the target is a capital AND its faction
+   still exists in Factions. Refuses outright: the center
+   question never arises (§49.5).
+3. CENTER_NOT_OWNED — the annexer's faction does not own the
+   claim under the town's center, read LIVE through the
+   Factions hook (claimOwnerAt at the parsed center) at every
+   check. The ground is the title deed; how it was taken
+   (war, overclaim) is Factions' law, not this plugin's.
+4. AT_CAP — the annexed town counts toward the annexer's
+   town cap, computed exactly as founding computes it
+   (TownMath.townCapFor over the capital tier + towns.*
+   config). NO fee is charged — the war was the price.
+5. PARTY_OUT — the town has an exploration party in flight
+   (§49.7 call 1).
+
+Every surface re-judges fresh — propose, confirm, Director
+evaluation, approval, and annexTown itself — so no stale
+deed, cap change or departing party ever carries a transfer.
+Refusals are exact strings in the founding message family,
+mapped per verdict at the TownManager layer.
+
+### 49.3 The command (/town annex)
+
+Leader-only, two-step confirm (the §48 pending pattern),
+resolving the town GLOBALLY by name (the townAnywhere
+resolution /town needs uses — the target is by definition
+another faction's, or a dead faction's). First run judges
+and quotes the terms ("Its citizens, stores and name come
+with it; its mayor seat falls vacant. No fee — the war was
+the price."); the confirm run re-judges and executes through
+TownManager.annexTown, which re-judges a third time. Player
+leaders never need a Director proposal to annex — the
+command is always theirs.
+
+### 49.4 The transfer set (TownManager.annexTown)
+
+On a passing verdict the whole set moves, then ONE save
+flushes it (a refusal at any gate changes nothing):
+
+- TOWN RECORD: factionId → annexer; capital → false; the
+  NAME is kept (renaming it is the annexer's §48 right);
+  tier, center, chest refs, build plot, mandate cap and the
+  §44 Faction-AI flag travel unchanged (they are Town fields
+  and store values, never recomputed).
+- CITIZENS: every record of the town (citizens + workers,
+  live states) is reassigned to the annexer (ownerId) with
+  jobs, purses and anchors untouched — nobody moves house,
+  the town simply has a new sovereign. townId is rewritten
+  ONLY in the capital case (§49.5).
+- STORE: the town's store map (material/food/plot refs)
+  moves from the old store key to the recomputed one (the
+  key embeds the owning faction), its inner "owner" field
+  updated to match.
+- DIRECTOR BOOK: a non-capital town's own Director book
+  (phase9 townDirectors) travels re-keyed, mandate intact
+  (§49.7 call 8 for the capital case).
+- PROJECTS: build projects pointing at the town get the
+  new town id (capital case) and the new store key.
+- MAYOR: the seat falls VACANT (mayorKind NONE, vacancy
+  clock starts) — a foreign mayor does not keep office
+  under new rule; the annexer's government refills the seat
+  through the normal §36 paths. Any open election is closed
+  and its votes/candidates cleared (the dissolveTown
+  precedent).
+- PLAYERS: the victim faction's members assigned to the
+  town fall back to their own capital (MemberEntry townId
+  cleared). They do NOT change faction — membership is
+  Factions' law; only the town moved.
+- LOGGING: TOWN_ANNEXED in the annexer's Director book,
+  TOWN_LOST in the victim's book when the victim faction
+  still exists, and a TOWN_ANNEXED event post — the same
+  family as TOWN_FOUNDED / TOWN_RENAMED.
+
+### 49.5 The capital rule
+
+A LIVING faction's capital is never annexable — its town
+record id IS its faction id (§36 invariant), and §49 does
+not crack it. Destroy the faction first: once its faction
+no longer exists in Factions, the capital is a free city,
+annexable like any other town — and the transfer then mints
+a NEW town id (AnnexMath.TransferPlan), demotes the record
+to a regular town, and remaps every citizen whose effective
+town was the old capital (blank assignment included — blank
+reads as the owner's capital, and under the annexer that
+would wrongly mean the ANNEXER's capital) to the new id.
+AnnexMath.transferredTownId is the pure form of that remap;
+the annexer's own capital is never touched, so the
+invariant (a faction's capital town id = its faction id)
+holds for every living faction at all times.
+
+### 49.6 The Director annexes (Tyler's 10:44 amendment)
+
+AnnexMath.permission(directorInitiated, hasHumanMember) is
+the pure split: not Director-initiated → NONE (the leader's
+command needs no permission); Director-initiated with NO
+human member → AUTONOMOUS; with ANY human member →
+PROPOSAL. "Human member" is the codebase's established test
+— the Factions member map is non-empty (the same check the
+§25.10 ratification ballot uses); NPC citizens are
+NPCs-plugin records, never Factions members, and never
+count. "Present" means the faction HAS humans — a proposal
+NEVER auto-executes because every human is offline.
+
+Evaluation lives ONLY in decision passes (§46 machinery —
+no economy beat is reachable from annexation; the transfer
+moves records only):
+
+- PLAYER factions: TownManager.directorAnnexPass runs at
+  the end of runDecisionsFor — the 16:00 pass and the
+  manual runpass. Human-member factions get proposals
+  filed; a player faction with no human members left is
+  judged by the same pure rule and its Director acts alone.
+- NPC factions: an annex-only sweep in
+  directorDecisionsPass itself (runDecisionsFor stays
+  player-only by its §46 contract), under the §28 module
+  toggle. Pure NPC factions annex autonomously; NPC
+  factions WITH human members get the proposal treatment
+  of §49.7 call 7.
+- The §44 capital AI switch gates the whole evaluation —
+  a silenced capital silences its Director's conquests.
+- At most ONE autonomous annexation per faction per pass.
+
+PROPOSALS (human-member player factions) mirror the claim
+queue (§47): DirectorEntry.annexQueue holds "townId,day"
+entries (deduped by town, capped at AnnexMath.MAX_QUEUE =
+5), filed with an ANNEX_PROPOSAL activity-log entry, named
+in the Director briefing and the panel's annex queue
+section, with hub buttons (Approve annexation / Deny
+annexation) and text parity (/npc director approveannex |
+denyannex, leader-only). Approval executes the HEAD entry
+through annexTown after re-judging EVERY gate; denial
+drops the head entry with an ANNEX_DENIED log line.
+
+### 49.7 Judgment calls
+
+1. PARTY_OUT binds on ORIGIN parties. The party record
+   names a town only as "from-town" — a party in flight
+   founds a NEW town at a site; no destination-town
+   reference exists in the data model, so the design's
+   "origin or destination" reduces to origin. (A party
+   whose members belong to the target town IS an origin
+   party of it by construction — members are picked from
+   the origin town only.)
+2. Human-member test = the Factions member map (§49.6) —
+   chosen over isNpcFaction deliberately: the amendment's
+   split is about HUMANS, and an NPC faction with human
+   members (Phase 9 joiners) must not be annexed around.
+3. NPC autonomous annexation rides the scheduled 16:00
+   decisions pass only. The manual runpass keeps its
+   existing player-factions-only contract (its outcome
+   strings say so), so it never triggers an NPC annex.
+4. One autonomous annexation per faction per pass — a
+   pass is a second look, not a conquest spree; the cap
+   re-judges after each transfer anyway.
+5. Proposals do not time-expire, because the pattern they
+   mirror doesn't: claimQueue entries live until approval,
+   denial or undo. Annex proposals follow the same law,
+   with staleness enforced at APPROVAL instead — gates
+   re-judged, and a proposal whose gates no longer hold
+   LAPSES (dropped, refusal reported) rather than executing
+   stale or clogging the queue head forever.
+6. Approval/denial act on the queue HEAD (approveclaim
+   parity), not on a named town.
+7. An NPC faction with human members has no DirectorEntry
+   (that book serves player factions), so its Director's
+   proposals ride the FactionEntry log + proposals list
+   ("day|director|ANNEX|…", deduped by town) — visible, and
+   executable only by a human leader's /town annex.
+8. An annexed CAPITAL starts a fresh town Director book
+   under its new key. The dead faction's faction-level
+   Director book is NOT moved: it holds faction state
+   (claim queue, donor ledger, spent ledger) that must not
+   leak into the annexer's books. Non-capital town books
+   travel whole (§49.4).
+9. The victim's assigned players fall back to their own
+   capital (§49.4) rather than being stranded pointing at
+   a town their faction no longer owns (playerTownId would
+   otherwise keep resolving there).
+10. A pending election in the annexed town is closed at
+    transfer (not left for mayorDaily to find): the seat
+    must be vacant from the moment of transfer, and a
+    foreign ballot must not conclude under new rule.
+11. Briefing timing: proposals filed by a decisions pass
+    are named in the briefing from the NEXT pass (briefings
+    are built inside runPlayerDirector; filing happens
+    after it, in runDecisionsFor). The Director panel's
+    annex queue and the activity log show them immediately.
+12. No config keys were added and no locked number moved:
+    the cap is founding's cap, the fee is zero by the
+    design's own word, the queue cap mirrors the claim
+    queue's 5.
+
+### 49.8 Tests and staging
+
+617 -> **630 per variant** (+13), both trees green:
+AnnexMathTest (13) — the full verdict matrix with
+precedence (own-town first; living capital before the deed;
+the deed before the cap; the cap before the party), the
+dead-capital free city (OK on owned ground,
+CENTER_NOT_OWNED without it), the Director permission
+split (autonomous / proposal / none), both transfer plans
+(capital remap + mayor vacating pinned for EVERY
+annexation; non-capital id kept), the citizen townId remap
+(blank and explicit capital assignments → new id; foreign
+towns untouched; non-capital transfers never rewrite), and
+the proposal queue entry round-trip.
+
+Stage-only: jars in ~/workspace/argutus-npcs/staged-annex/
+with SHA256SUMS.txt. Nothing deployed, no server restarted,
+no GitHub push. pom + plugin.yml both bumped (plugin.yml
+is hardcoded): 1.5.14 / 1.5.14-hybrid1, verified inside the
+built jars, AnnexMath classes present in both. Build note:
+the offline Maven route needs
+-Dmaven.repo.local=/home/hatch/.m2/repository (this VM's
+root user.home is /root, whose .m2 is sparse) plus the §48
+manual target/classes clear in place of `clean`.
+
+## 50. Director trade — deadline imports and surplus sales (NPCs 1.5.15 / 1.5.15-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler's order, 2026-11-29 11:40 EST: "Build both: deadline
+imports + surplus sales" — followed the same morning by two
+pricing amendments: 11:45 EST "Reprice §50 from real market
+values", and 11:47 EST "Keep a daily backup of prices just in
+case divinity market goes down ever and make sure the backup
+mimics divinity craft market." (The 11:47 amendment's player
+half is §51; the investment order that followed is §52 — all
+three sections ship in this one 1.5.15 build.)
+
+THE AMENDMENT THIS MAKES: §50 deliberately amends the locked
+2026-11-28 rule "no material spawning (shortfalls = buy
+contracts)" with a priced, deadline-gated, logged exception.
+Materials may now be spawned in exactly one way: a Director
+buy contract that the real market failed to fill by its
+deadline is imported at a price that can never undercut the
+contract it replaces, the money is burned, and the trade is
+written to the Director book. Everything else about the rule
+stands — shortfalls still become buy contracts first, food is
+never imported, and nothing spawns for free.
+
+### 50.1 Pre-state as found
+
+1. Contract posting (§21 machinery, untouched): the Director
+   posts ONE material buy contract per housing pass for the
+   next queued project's first shortfall item —
+   `directorSecureHousing`, description "Director materials
+   for <template> in <faction>", reward =
+   min(director.material-contract-cap 200, qty × 2.0). The
+   BuildEngine's stall path posts its own: qty 64, description
+   "Town project supply: <template>", reward via
+   DeliveryMath.contractPrice(qty × 2.0, 1), tracked on the
+   project as contractPostedFor. Food contracts post BREAD
+   with description "Director food reserve for <faction>" —
+   out of §50's scope by the description filter alone.
+2. Contract completion moves MONEY ONLY: the deliverer's items
+   are consumed, the poster receives no physical goods from
+   Companies. Physical stock reaches builds through citizens
+   stocking the material chests the BuildEngine consumes from.
+   An import therefore lands in a chest (below), never in a
+   Companies-side delivery.
+3. Contract age IS exposed: Companies stamps createdAt /
+   expiresAt (epoch millis) and expires contracts at 72
+   wall-clock hours. §50 reads ContractInfo.createdAt through
+   the hook (which also gained the contract description in
+   this build) — no Director-side ledger was needed. Age is
+   measured on the contract's own wall clock; the Director
+   passes merely evaluate the verdict when they run.
+4. Mandate gating of contract posting: player factions post
+   under SECURE_HOUSING's gate (capital AI on, mandate above
+   ADVISOR) with directorCanSpend's daily + action caps; NPC
+   factions post under the capital-AI gate with the reserve
+   floor as their whole budget law. §50's trade pass is called
+   under the SAME gates at the SAME call sites, after the
+   growth chain, so a contract posted this pass is age 0 and a
+   project started this pass already counts in the reserve.
+5. Sell rail (a) DOES NOT EXIST: a Companies contract's
+   acceptor is a company or a player (acceptorCompany /
+   acceptorPlayer); there is no faction-shaped accept/deliver
+   path in the public rails the NPCs hook layer can reach, and
+   Companies was not modified in this build. Surplus therefore
+   sells ONLY to the system export (rule 3b). Reported here
+   precisely, per the brief's conflict rule.
+
+### 50.2 Deadline imports (buy side)
+
+Evaluated in both Director passes (04:00 full cycle, 16:00
+decisions pass, and the manual runpass — all funnel through
+runPlayerDirector / runNpcFactionDirector) for every OPEN,
+unaccepted, undelivered DELIVERY contract the faction itself
+posted with one of the two Director-family descriptions,
+oldest first:
+
+1. Deadline: TradeMath.deadlineHit — remainder > 0 AND whole
+   wall-clock days since createdAt ≥ director.procure-after-days
+   (default 2, inclusive boundary).
+2. Price: §50.4's floor rule over the §50.4 price layer.
+3. Slice: TradeMath.importQuote — the largest whole-unit qty
+   whose cost fits BOTH the spendable treasury and the
+   per-action cap. Player Directors: spendable = min(daily
+   budget remaining, treasury − reserve floor), action cap =
+   the mandate actionCap, re-verified through directorCanSpend.
+   NPC Directors: spendable = treasury − reserve floor, no
+   action cap (their posting law). A slice of 0 leaves the
+   contract standing for a later pass.
+4. Landing seam: an engine contract's goods go to its own
+   project's store chest (BuildEngine.storeForProject); a
+   Director contract's goods go to the faction material store
+   chest — the exact chests contract deliveries feed and the
+   BuildEngine consumes from. Placement is capacity-limited;
+   any unplaceable share is refunded per-unit.
+5. Settlement order: treasury withdraw (the burn — no
+   counterparty) → cancelOpenContract (so the contract can
+   never also be filled; no double-buy) → escrow refund of the
+   full contract reward back to the treasury (cancelOpenContract
+   leaves refunds to the caller) → goods placed. A failed
+   cancel refunds the burn and leaves everything untouched.
+6. Partial imports cancel the contract too: the unfilled
+   remainder re-enters the normal flow next pass (the housing
+   step re-posts it; an engine project's contractPostedFor flag
+   is cleared so its stall path can re-post). Nothing strands.
+7. Bookkeeping: player Directors get an IMPORT activity entry
+   (cost = the treasury part) + a briefing line — "Imported
+   40× OAK_LOG at 2 ea (contract unfilled 2 days) — 80 from
+   treasury"; NPC Directors get the same line in the faction
+   log. spentToday rises by the import cost (player path).
+
+### 50.3 Surplus sales (sell side)
+
+Same passes, per town of the faction whose §44 town AI switch
+is on, per item in the town's MATERIAL chest only — the food
+chest is never read by this code:
+
+1. Reserve: the §45 Town Needs report for the town —
+   ItemNeed.need() is the FULL remaining bill of each queued +
+   active project (not netted against stock), summed per item.
+   The reserved part NEVER sells.
+2. Surplus = stock − reserved − buffer, buffer =
+   ceil(reserved × director.surplus-buffer-pct / 100)
+   (default 25). Zero-reserved stock is all surplus; stock at
+   or below reserve + buffer sells nothing.
+3. Export: goods are consumed from the chest
+   (BuildEngine.consume, all-or-nothing per item) and the
+   treasury is deposited the sale value at §50.4's export
+   price. Daily sell value per faction is capped at the daily
+   budget cap on a SEPARATE sell ledger (soldToday/soldDay on
+   both Director books, reset on the day index like the spent
+   ledger; NPC factions use the 500 analogue — the
+   DirectorEntry dailyBudgetCap default — since they carry no
+   mandate cap).
+4. Bookkeeping: SURPLUS_SALE activity entry + briefing line
+   per town — "Sold surplus 120× COBBLESTONE from <town> —
+   +28 treasury"; NPC factions log the same line.
+
+### 50.4 Pricing — real market values (Tyler's 11:45 ruling)
+
+"Reprice §50 from real market values." The per-item market
+reference is DivinityEconomy's current price for the material.
+§21 contract posting/pricing, food contracts and NeedsMath
+displays are NOT repriced — §50's imports/exports only.
+
+ACCESS ROUTE (as built): DivinityEconomy's jar is not in the
+build environment and the NPCs tree takes no compile
+dependency on third-party plugins, so no reflective manager
+API could be verified; the seam (hook/MarketPriceHook, a
+RetryableHook) reads DivinityEconomy's OWN data files
+read-only: <plugins>/DivinityEconomy/materials.yml — the live
+V2 (Elasticity) market table it trades from (1531 items at
+the 2026-11-29 boot) — parsed tolerantly (materials under a
+materials/market/items/prices section or root; PRICE /
+QUANTITY / ELASTICITY / ALLOWED matched case-insensitively;
+ALLOWED=false excluded), cached and re-read on mtime change.
+LIVENESS is the plugin's state (present AND enabled), never
+the file's: a disabled DivinityEconomy leaves frozen prices
+in its data folder, and the fallback must engage exactly
+then. Item names canonicalize onto Divinity's table — plain
+WOOL has no entry while WHITE_WOOL does (verified
+2026-11-29), so WOOL → WHITE_WOOL; everything else is the
+upper-cased material name. Sample live prices verified on the
+box 2026-11-29: OAK_LOG 0.74, IRON_INGOT 0.61, GLASS 0.48,
+STONE_BRICKS 0.53, COBBLESTONE 0.47, WHITE_WOOL 0.53.
+
+IMPORT unit price = max(director.import-price-mult × market,
+the contract's own unit price). THE FLOOR IS DELIBERATE
+(Tyler's ruling): an import must NEVER be cheaper than the
+contract it replaces, or the Director would rationally
+abandon the real contract market — at the verified prices,
+1.5 × 0.74 = 1.11 for oak against the 2.0–2.30 contract
+price, so the floor binds at the contract price for oak
+today. With no market reference at all: import-price-mult ×
+contract unit price (the original design).
+
+EXPORT unit price = director.export-price-mult (0.5) ×
+market; unpriced items fall back to 0.5 × the flat reference
+basis (2.0/unit, the Director's §21 contract rate).
+
+FALLBACK ORDER, per item independently: live price → latest
+snapshot's shadow price (§50.5) → flat basis. One item can be
+live-priced while its neighbour falls back — TradeMath takes
+the reference as a nullable input and stays pure.
+
+### 50.5 The price backup + market-mimic fallback (Tyler's 11:47 order)
+
+"Keep a daily backup of prices just in case divinity market
+goes down ever and make sure the backup mimics divinity
+craft market."
+
+1. DAILY SNAPSHOT: in the 04:00 full cycle beside
+   directorDaily (day-guarded), the whole ALLOWED market
+   table — PRICE, QUANTITY, ELASTICITY per material — is
+   copied into NPCs' own persisted store
+   (store/PriceBackupStore, price-backup.yml), day-stamped,
+   rolling retention director.price-backup-days (default 7).
+   Snapshot only when DivinityEconomy is reachable that cycle;
+   a missed day keeps the previous snapshot and logs the miss
+   to the server log — the cycle never fails over prices.
+2. MIMICRY: the fallback does not serve a frozen photo. It
+   keeps a SHADOW QUANTITY per item, seeded from the newest
+   snapshot's QUANTITY, and quotes
+   fallbackPrice = snapshotPrice × (snapshotQty / shadowQty)
+   ^ elasticity (PriceMath) — Divinity's pricing model is
+   "V2 (Elasticity)" per its boot log, and this anchored curve
+   is that family: at shadowQty == snapshotQty the price IS
+   the snapshot price, exactly. (Divinity's jar exposes no
+   price formula to this layer — the access route is its data
+   file — so per the amendment's own fallback clause the
+   anchored curve is the spec.)
+3. SHADOW MOVEMENT: while the fallback serves an item, §50's
+   trades move its shadow — an import draws Q out (floor 1;
+   scarcity, later prices rise), an export adds Q (glut,
+   prices fall). §51's player trades move the SAME shadow
+   (§51.3). The shadow persists with the store.
+4. RESYNC: when DivinityEconomy returns, live prices win
+   immediately (the fallback order checks live first); the
+   next daily snapshot reseeds the shadow from the new
+   QUANTITY wholesale, and snapshots resume.
+5. The snapshot store is available to future price consumers;
+   in this build §50 and §51 are its only readers. No other
+   plugin or NPCs consumer was rewired to it.
+
+### 50.6 Judgment calls
+
+1. Deadline clock: wall-clock days on the contract's own
+   createdAt (Companies' own 72h expiry is wall-clock too), not
+   Director cycle counts — a contract posted at 15:00 is 2 days
+   old at 15:00 two days later regardless of pass timing.
+2. ACCEPTED contracts are never imported: Companies'
+   cancelOpenContract is OPEN-only, and Republic law (locked)
+   forbids a poster cancelling an accepted contract. An
+   accepted-but-undelivered Director contract runs to delivery
+   or expiry untouched.
+3. The Director contract family is identified by the two
+   description prefixes the two posting paths actually use
+   ("Director materials for ", "Town project supply: ") plus
+   poster FACTION == the faction itself. Food and citizen
+   flavor contracts cannot match; player/company contracts
+   are never the faction's own.
+4. Items Bukkit cannot materialize (Material.matchMaterial
+   null — e.g. a literal generic WOOL line) cannot be imported
+   or sold; they are skipped, never substituted.
+5. No new toggle: Tyler ordered the feature live. Config keys
+   (director.*): procure-after-days 2, import-price-mult 1.5,
+   export-price-mult 0.5, surplus-buffer-pct 25,
+   price-backup-days 7.
+6. Town Needs (§45) was NOT rebuilt for an import-pending
+   state — an open contract reads as an open contract there,
+   exactly as before.
+
+### 50.7 Tests
+
+630 → 683 per variant (shared with §§51–52, §52.9): TradeMath
+(16 — deadline day-by-day boundary, remainder, the floor
+binding at today's oak prices and not binding on a hot
+market, market-absent fallback, export off market vs flat,
+per-item independence, slicing under the action cap and under
+spendable, surplus/buffer edges incl. zero-reserved and
+all-reserved) and PriceMath (8 — anchor identity,
+hand-computed import/export price movement, zero elasticity,
+the shadow floor, degenerate snapshots, the live → snapshot →
+null selection order, resync reseeding).
+
+**§50 ruling record — the import markup, considered and reversed
+(2026-11-29).** At 15:10 EST Tyler ordered the §50 import markup
+removed for player factions ("there is a markup? why? remove it for
+player factions") — player-faction Directors would have imported the
+unfilled remainder at 1.0× market. At 15:11 EST he reversed himself
+("well, put it back then nvm"). The amendment was never built. **§50
+stands exactly as designed for everyone, player factions included:
+imports at max(1.5× market, contract unit price), 2-day contract
+priority, treasury-paid, money burned.** The fence's purpose, recorded
+so it stays documented: the 1.5× markup is what makes a filled
+contract strictly better for the treasury than an import, which is
+the producers' price edge for filling Director contracts inside the
+2-day window; at 1.0× the treasury would be price-indifferent and
+the contract rail would compete on the head start alone.
+
+## 51. Backup market — player access (NPCs 1.5.15 / 1.5.15-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler's order, 2026-11-29 11:49 EST: "Let players tap into to
+backup — if divinity is ever down."
+
+### 51.1 The fact that forces the design
+
+DivinityEconomy v4.0.0 IS the Vault economy provider (live
+boot log: "Economy is enabled. Provider:
+org.divinitycraft.divinityeconomy.economy.DivinityEconomy").
+If Divinity is down, Vault has NO economy — real player
+balances are unreachable. Backup trades therefore cannot
+touch real money at all; they settle in a ledger (§51.4),
+and the only money created at settlement is backed by items
+actually sold into the shadow market.
+
+### 51.2 Activation
+
+Player access is OPEN only while DivinityEconomy is
+unavailable — the same availability signal §50's fallback
+uses (MarketPriceHook.marketLive: plugin present AND
+enabled; BackupMarketMath.accessOpen). While Divinity is up,
+every subcommand answers that the real market is live and
+points the player at Divinity's own /market. No parallel
+market competing with the real one — ever.
+
+### 51.3 Commands and pricing
+
+/backupmarket (alias /bmarket), player-only:
+  balance — the caller's ledger balance.
+  info <item> — shadow stock, buy and sell quotes.
+  buy <item> <qty> — real items delivered (overflow drops at
+    the player's feet); bounded by the shadow stock on hand
+    and the per-trade cap (director.backup-market-max-qty,
+    default 640).
+  sell <item> <qty> | sell hand — real items consumed from
+    the inventory; hand = the held stack type.
+Only items with a snapshot entry trade. Prices are the §50
+shadow quotes (PriceMath over the shared shadow book) with
+Divinity's buy/sell scales applied when its config.yml
+carries them (the hook searches the config depth-first for
+buy-scale/sell-scale style keys); when it doesn't, both
+scales are 1.0 — documented gap: the scales live in
+Divinity's config comments/layout, which the file route can
+only find when the keys exist under a recognizable name.
+Player trades move the shadow exactly like Director trades
+(buy = draw down, sell = add) — one shared shadow book for
+§50 + §51.
+
+### 51.4 The ledger and settlement
+
+The ledger lives in the price-backup store: per-player
+balances for the current OUTAGE PERIOD (the period counter
+increments when a new outage's first trade opens it; a period
+with unsettled balances still counts as running, so a second
+dip mid-settlement merges rather than orphaning credit).
+Selling credits it, buying debits it, and it can NEVER go
+negative (BackupMarketMath.canDebit) — a refused buy reports
+the exact shortfall. Players start each period at 0: they can
+only spend what they earned selling into the backup during
+that outage.
+
+SETTLEMENT: when DivinityEconomy becomes available again,
+each positive ledger balance is deposited into that player's
+real Vault balance EXACTLY ONCE — the sweep
+(NpcManager.settleBackupMarket, on the minute tick and on
+every join) pays through the existing Vault seam's OFFLINE
+deposit (Economy.depositPlayer(OfflinePlayer)), so offline
+players settle without joining; a player is marked settled
+only after a successful deposit, the ledger line zeroes, and
+a failed deposit stays unsettled for the next sweep — never
+double-paid (settled flags are per player per period; the
+idempotency is unit-tested). Every settlement is logged to
+the server log and the persisted trade log (a SETTLEMENT
+entry). Real balances are never touched while Divinity is
+down.
+
+### 51.5 Anti-abuse
+
+Per-player daily sell-credit cap:
+director.backup-market-daily-sell-cap, default 400 — chosen
+at the Director's own daily scale (its daily budget cap
+default); sales slice at the cap rather than failing whole.
+Per-trade quantity cap (above). No trading items with no
+snapshot entry. Every trade is written to the persisted
+trade log in the price-backup store (day, player, item, qty,
+unit price, ledger delta, balance after; newest 500 kept).
+
+### 51.6 Tests
+
+BackupMarketMath (6 — activation gating, the never-negative
+ledger with shortfall reporting, settlement due-once,
+daily-cap slicing, buy bounded by shadow stock, scale
+application) and PriceBackupStore (8 — snapshot round-trip
+through the persistence encoding, empty-book load, rolling
+retention, resync reseeding, shadow price movement both
+directions, the full ledger lifecycle settle-exactly-once,
+daily sell-credit day rollover, the bounded trade log).
+
+## 52. Player property & development investment (NPCs 1.5.15 / 1.5.15-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler's orders, 2026-11-29: 11:55 EST "Allow players to buy
+homes and invest in the development of them and other
+industry"; 11:56 EST "Buy them from npcs too if they want to
+sell"; and his tap folding §52 into the current build. The
+numbers below are the approved build defaults, all config.
+
+### 52.1 Home units
+
+A completed CITIZEN_HOUSE or HUT project = home UNITS, one
+per bed the project adds per bedCapacityOf (CITIZEN_HOUSE +2,
+HUT +2). The registry lives in the town/project data family
+(TownStore lists, PropertyData shapes, absent-safe):
+unit = {projectId, unitIndex, townId, ownerType:
+TOWN|CITIZEN|PLAYER, ownerId, tenantCitizenId, listedPrice?}.
+Units are created at the completion seam
+(BuildEngine.completeProject) and backfilled on first load
+for pre-existing completed houses: TOWN-owned, tenants
+matched from citizens' bedRefs where possible. OWNERSHIP
+GRANT: a unit whose tenant citizen was assigned by the
+Director (the bed-assignment seam in hireCitizenForFaction)
+becomes CITIZEN-owned by that tenant on assignment;
+unassigned units stay TOWN-owned. Backfilled tenants do NOT
+auto-grant — they are town-owned until assigned. Tenancy
+NEVER changes on sale (no eviction in v1); bed capacity math
+is untouched by everything in this section.
+
+### 52.2 Sales and appraisal
+
+APPRAISAL = the project's material bill priced through the
+§50 price layer (live → snapshot shadow → flat, per item),
+divided by the project's units (PropertyMath.appraisal) —
+the same for town and citizen units before the citizen
+premium. The housing board is a chest GUI (gui/HousingBoard,
+BOTH-CONTROLS RULE: GUI primary) with full text parity:
+/property list|board|buy|sell|buyback|info|mine.
+
+1. TOWN units list at appraisal (refreshed at the daily
+   property pass).
+2. CITIZEN units list when the citizen is a WILLING SELLER,
+   evaluated at the daily cycle: purse <
+   director.citizen-sell-purse-threshold (default 20) OR
+   (town has spare bed capacity AND the seeded daily roll <
+   director.citizen-sell-chance, default 0.05) → listed at
+   appraisal × director.citizen-sell-premium (default 1.25).
+   Listings clear when the condition lapses.
+3. PLAYER units list only at the owner's self-set price
+   (/property sell <unit> <price>; the board's plain click
+   lists at appraisal, shift-click takes the buyback).
+4. Buy flow (Vault): town unit → faction treasury deposit;
+   citizen unit → citizen purse; player unit → the seller's
+   Vault balance (offline deposit). Atomic: the payee is
+   resolved first, payment failure = no transfer, settlement
+   failure = full refund. Purchase sets the buyer's bed spawn
+   at the unit location (Player.setBedSpawnLocation); selling
+   a unit that is your spawn point clears it (when the seller
+   is online to clear it).
+5. Town buyback: any player unit at appraisal × 0.8, treasury
+   pays — refused cleanly when the treasury cannot cover it;
+   no negative treasury, ever.
+
+### 52.3 Rent — the deliberate change to free town housing
+
+Tyler's order changes the free-town-housing status quo, and
+it is documented as deliberate: an occupied unit's tenant
+citizen pays director.rent-per-day (default 2) from their
+purse at the daily cycle, capped at what the purse holds —
+partial payment, no debt, no eviction engine in v1. Flow by
+owner: PLAYER-owned → the owning player (Vault offline
+deposit; while no economy is live the rent is NOT collected
+at all — never into limbo, the day is rent-free for those
+units). TOWN-owned → the project's ASSET POOL (§52.4).
+CITIZEN-owned with tenant == owner → no rent. CITIZEN-owned
+with tenant ≠ owner → the citizen owner's purse.
+
+### 52.4 Investment
+
+1. TARGETS: every QUEUED project (houses + industry
+   templates; INSTITUTIONS EXCLUDED in v1 — SCHOOL, PRISON,
+   JAIL, TEMPLE, SHRINE, CATHEDRAL, PORT, WAREHOUSE, MARKET,
+   DOCK carry no revenue line) carries a funding target = its
+   remaining material bill priced via §50's layer. /invest
+   <town> <project> <amount> also accepts a project already
+   ACTIVE in that town (its contracts still draw escrow).
+2. ESCROW: contributions leave the player (Vault) into a
+   persisted per-project escrow (town + template keyed;
+   balance vs gross-total tracked separately — draws touch
+   only the balance). Escrow spends FIRST: both contract
+   seams (the Director's housing contract and the BuildEngine
+   stall contract) draw the escrow before any treasury
+   withdrawal, gates judge only the treasury remainder, and a
+   failed post refunds the draw exactly like the treasury
+   refund path. No faucet, no double-spend (unit-tested).
+3. QUEUE PRIORITY: at both project-start seams
+   (checkAutoStart + checkAutoStartScoped), projects are
+   ordered by escrow coverage of their bill before selection —
+   an ordering wrapper (stable sort) over TownPlanner's queue;
+   the planner's own logic is untouched.
+4. POSITIONS: on project completion (formed at the next
+   property pass, targets §50-priced), each contributor holds
+   {playerId, projectId, townId, principal, totalReturned,
+   retired}: fundedFraction = totalEscrow / target;
+   incomeShareTotal = min(fundedFraction,
+   director.invest-max-share, default 0.49); a contributor's
+   share = incomeShareTotal × (their contribution /
+   totalEscrow).
+5. ASSET INCOME — HOUSES: the rent pool from the project's
+   TOWN-owned units splits incomeShareTotal to positions
+   pro-rata (each payout capped at the ROI line), remainder
+   to the treasury. INDUSTRY DIVIDENDS ARE BLOCKED in v1:
+   there is NO attributable industry revenue seam in the
+   daily cycle — companies and citizens move money, but no
+   code path attributes income to a town's industry BUILDING
+   (searched: NpcManager / BuildEngine / TownManager daily
+   machinery carries no revenue, dividend or profit line for
+   an industry asset). Industry escrow, queue priority and
+   position formation all work; industry positions simply
+   have no income line to draw from until such a seam exists.
+   Nothing was invented to fill the gap.
+6. RETIREMENT: a position retires when totalReturned reaches
+   director.invest-roi-cap-mult (default 1.5) × principal;
+   the final payment is capped at the line; retired positions
+   are removed from the active set and logged. Positions are
+   visible via /invest info and the board's text parity.
+
+### 52.5 Town events
+
+ANNEXATION (§49): the annex seam remaps units, escrows and
+positions to the town's new id/faction with everything else
+(PropertyData.remapTown — an annexed capital's new id and a
+plain annexation's faction change both covered, unit-tested).
+DISSOLUTION (the dissolveTown seam + a daily sweep that
+retries whatever the seam could not pay): escrows refund
+pro-rata from the unspent balance; positions in completed
+assets are voided with a refund of unreturned principal as
+far as the dissolving treasury covers, pro-rata, then
+removed; the town's units leave the registry. TOWN RISK is
+disclosed where players commit money: the /invest
+confirmation states it in one line — investments carry town
+risk; escrow refunds are pro-rata and position principal is
+only as safe as the town treasury.
+
+### 52.6 Judgment calls
+
+1. Ownership grant fires only at the live bed-assignment seam
+   (new Director assignments after §52), not retroactively
+   over backfilled tenants — the brief's backfill sentence
+   ("town-owned until assigned") reads exactly that way, and
+   it keeps a durable town-owned rental stock (the §52.4
+   asset pool's income) in play.
+2. Position formation is priced at the daily property pass,
+   not inside BuildEngine.completeProject — so the target
+   snapshot uses the §50 price layer (which lives in
+   NpcManager) rather than a second flat-priced basis inside
+   the engine. Units still mint at the completion seam itself.
+   The queue-priority wrapper, which must run inside the
+   engine, compares coverage on the flat-priced bill — one
+   consistent basis within each sort; displayed targets use
+   the §50 layer.
+3. The Director's housing-contract escrow draw keys on the
+   capital escrow (townId ""), matching where that contract's
+   project will start; the engine's stall contract keys on
+   the project's own town stamp.
+4. Rent to player owners while Vault has no live economy is
+   skipped, not accrued — consistent with §51's rule that
+   real balances are untouchable while Divinity is down, and
+   with v1's no-debt rule.
+5. New config keys (director.*): citizen-sell-purse-threshold
+   20, citizen-sell-premium 1.25, citizen-sell-chance 0.05
+   (the brief's "small daily chance", made explicit),
+   rent-per-day 2, invest-max-share 0.49, invest-roi-cap-mult
+   1.5. No locked number elsewhere moved.
+
+### 52.7 Tests
+
+PropertyMath (10 — unit counts per bedCapacityOf, appraisal
+from a priced bill, the willing-seller threshold boundary
+(strict) and chance arm, the deterministic seeded roll,
+escrow draw bounds, share math under the 49% cap, rent
+payouts capped at the ROI line, the retirement boundary,
+rent capped at the purse, pro-rata splits) and PropertyData
+(5 — idempotent unit creation, escrow draw/refund/no-double-
+spend accounting, position formation, the annexation remap
+of all three books, dissolution refunds pro-rata with a
+second dissolve paying nothing).
+
+### 52.8 Build totals (§§50–52 together)
+
+630 → **683 per variant** (+53), both trees green. Stage-only:
+jars in ~/workspace/argutus-npcs/staged-trade/ with
+SHA256SUMS.txt. Nothing deployed, no server restarted, no
+GitHub push. pom + plugin.yml both bumped (plugin.yml is
+hardcoded): 1.5.15 / 1.5.15-hybrid1, verified inside the
+built jars. Files changed per tree are listed in the staging
+report. Build note: the offline Maven route of §§48–49
+(-Dmaven.repo.local=/home/hatch/.m2/repository, manual
+target/classes clear instead of `clean`).
+
+## 53. Government rent policy (NPCs 1.5.16 / 1.5.16-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler's order, 2026-11-29 12:12 EST: "so will players be able
+to charge rent? yes please — based on gov design". §52 shipped
+rent as a flat director.rent-per-day (2) automatically paid by
+tenants; §53 amends ONLY the rent: it becomes OWNER-SET under a
+per-government landlord policy keyed on the TOWN's government
+(the unit's faction's government id, lowercase as the code
+carries it). Everything else in §52 stands.
+
+### 53.1 The policy table (the design record)
+
+New config family director.rent-policy.<gov-id>.mode|cap|
+tax-percent, plus director.rent-eviction-cycles (3) and
+director.rent-formula-rate (0.02). Defaults are EXACTLY
+Tyler's table; every value is config-driven (RentPolicyMath.
+defaultPolicy is the fallback the config overrides key-by-key,
+never a second law):
+
+  republic:    FREE, sanity cap 10, tax 0
+  fascist:     CAPPED 4, tax 0
+  monarchy:    CAPPED 4, tax 25 (crown tax → town treasury)
+  theocracy:   CAPPED 2, tax 0
+  collective:  SOCIALIZED — owner cannot set; effective rent
+               fixed 1, 100% to the town asset pool route
+               (the owner receives 0)
+  oligarchy:   FREE cap 10, tax 10 (→ treasury)
+  anarchist:   UNENFORCEABLE — effective rent 0, nothing is
+               ever collected (ownership still trades; the
+               rent command and the board say so honestly)
+  warband:     CAPPED 6, tax 0
+  junta:       CAPPED 3, tax 0
+  feudal:      CAPPED 4, tax 25 (liege tax → faction treasury)
+  technocracy: FORMULA — owner cannot set; effective rent =
+               max(1, round(appraisal × 0.02)) recomputed
+               from the unit's current appraisal each cycle
+
+Unknown government ids fall back to §52 behaviour (owner-set
+or the flat default, uncapped, untaxed).
+
+### 53.2 Setting rent
+
+The unit record gains rentPerDay (nullable = unset; unset →
+the §52 flat default, itself clamped by the cap). Owners set
+it via /property rent <unit> <amount|default> and the
+HousingBoard GUI (BOTH-CONTROLS parity: a right-click on your
+own unit cycles the policy ladder unset → cap → half cap → 1
+→ 0 → unset, RentPolicyMath.nextRentStep; the text door names
+any amount). Only PLAYER owners set rent through these doors:
+citizen landlords ride the policy default (no actor speaks
+for them in v1), and town units rent to the pool at the
+resolved policy rent. Setting above the cap clamps and tells
+the owner the cap and why, naming the government; in
+SOCIALIZED / FORMULA / UNENFORCEABLE towns the command
+explains the regime instead of accepting a number. /property
+info and /property mine show the effective rent and whether
+it is owner-set or the default.
+
+### 53.3 Collection
+
+At the §52 daily rent beat, each occupied unit resolves its
+effective rent through RentPolicyMath.effectiveRent (owner-set
+?? default, clamped; regime overrides per 53.1) under its own
+town's policy, and the tenant pays min(effective, purse) as
+before — partial payment, no debt. The policy TAX is skimmed
+from PLAYER-landlord receipts to the town treasury
+(RentPolicyMath.split: tax rounded to cents, owner keeps the
+rest, money conserved exactly). CITIZEN landlords are exempt
+in v1 (judgment call: citizens' purses are the wage economy's
+small change, and no tax machinery reads them anywhere else).
+The §52 asset-pool route for TOWN-owned units is unchanged
+and never taxed — its remainder already lands in the
+treasury. SOCIALIZED rent routes to the pool whatever the
+owner type is (a player landlord in a collective town
+receives 0, per the table). A failed owner deposit refunds
+the tenant in full (no tax skimmed); a failed tax deposit
+returns the skim to the tenant's purse — nothing is invented
+or burned on a rail failure. While no Vault economy is live,
+player-landlord rent is not collected at all (§52's rule) and
+misses do not accrue — the rail is down, not the tenant.
+
+### 53.4 Non-payment teeth
+
+Consecutive zero-payment cycles are counted per tenancy
+(persisted on the unit as rentMissCycles; any payment resets
+the count; cycles where nothing is owed — anarchist regime,
+owner-set 0 — never count). At director.rent-eviction-cycles
+(3) consecutive zeros, the Director REHOMES the tenant into a
+free TOWN-owned unit in the same town when one exists: the
+tenancy moves, the vacated unit's tenant clears, both
+counters restart, and the move is logged to the Director book
+(player factions) / faction book (NPC factions) as REHOMED.
+If no town unit is free, nothing happens — no homelessness
+cascade. Judgment call: rehoming is TENANCY ONLY and never
+passes through the §52 ownership-grant seam — the town does
+not gift a house for non-payment, and the rehomed tenant
+keeps paying rent (to the pool) in public housing. The
+citizen's bedRef is a town-level anchor and does not change
+inside their own town, so bed-capacity math is untouched.
+
+### 53.5 Tests
+
+RentPolicyMath (15): Tyler's table verbatim for all eleven
+governments; case-insensitive ids + the unknown fallback;
+owner-settability by regime; FREE under the sanity cap;
+CAPPED clamping (incl. a default above the cap); the
+unset-default path; SOCIALIZED fixed at 1 whatever the owner
+says; UNENFORCEABLE 0; FORMULA at several appraisals (floor
+at 1, rounding, rate from config, owner-set ignored);
+clampForSetting; tax splits (player-only, citizen-exempt,
+partial payments) with cent-exact conservation; the miss
+counter (consecutive zeros only, payment resets); the
+eviction boundary (2 < 3 ≤ 3, threshold ≤ 0 disables); the
+GUI ladder incl. duplicate-step collapse at small caps.
+
+## 54. VICEROY outright claim purchases (NPCs 1.5.16 / 1.5.16-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler's ruling, 2026-11-29 12:12 EST, his tap on the
+long-open claims question: "Make VICEROY buy claims outright".
+
+PRE-STATE: the Director's GrowthLoop playbook step QUEUE_CLAIM
+is player-factions-only and NEVER purchases — GrowthLoopMath
+stated the law in its own comments ("land is the leader's
+signature", "never bought (tested invariant)"): expansion
+targets queue for one-click leader approval
+(/npc director approveclaim), and only the leader's click (or
+an NPC faction's EXPAND_TERRITORY) ever buys land for a
+Director. THIS SECTION REVERSES THAT LAW FOR THE VICEROY
+MANDATE ONLY — the "NEVER a purchase" rule stands for every
+other mandate, and GrowthLoopMath's comments now say so. The
+plan shape is unchanged: decide() still emits QUEUE_CLAIM
+under the same brakes (pressing, fed, no unemployment brake,
+posture GROW); §54 changes what EXECUTION does with the step.
+
+### 54.1 The purchase
+
+When a VICEROY-mandate player faction's Director reaches the
+claim step (ClaimPurchaseMath.verdict: VICEROY → BUY, every
+other mandate → QUEUE), it purchases the target outright:
+
+1. TARGET — the same target the queue would have proposed:
+   FactionsHook.nextExpansionLocation, the existing selection
+   logic. No second expansion strategy exists.
+2. GATES, in the hand-claim order — ClaimVeto → ownership →
+   claim cap. The veto is read FIRST through Factions' public
+   activeClaimVeto (the claimer player is the faction's
+   leader: the Director acts for the faction, and a charter
+   the leader personally holds reads as the holder claiming
+   its own find, exactly as the leader's hand claim would).
+   Ownership and cap bind inside claimForFaction's claimGate,
+   the cap being Factions' own claimLimit — the same rails a
+   hand claim and a leader-approved claim ride.
+3. PRICE — Factions' TIERED claim cost (25/40/50 by current
+   claim count at the defaults), read LIVE from Factions' own
+   config through the hook (land.claim-cost-tier1/2/3, with
+   land.claim-cost as the tier-3 fallback default — the exact
+   reads FactionManager.claimChunk makes), plus Factions'
+   founding exemption (holding 0 chunks → free).
+   ClaimPurchaseMath mirrors ClaimCost's tier boundaries
+   (10/20) and exemption — structure, not prices: there is no
+   second price table, and a Factions price retune flows
+   through untouched. If the cost cannot be read, the Director
+   does NOT guess: the purchase is skipped with a PAUSED book
+   line naming the reason.
+4. SPEND LAW — §50's mandate gating exactly: the Director
+   budget caps (action cap + daily cap, directorCanSpend /
+   FactionDirectorMath.withinBudget) AND the reserve floor
+   binding the slice (treasury − cost ≥ floor), composed in
+   ClaimPurchaseMath.canAfford. Payment is a treasury
+   withdrawal before the claim, refunded in full on any
+   claim-gate refusal — the directorBuyClaim pattern.
+5. BOOK — each purchase logs CLAIM_PURCHASED with the tiered
+   cost and the resulting claim count, and charges
+   entry.spentToday. Each refusal logs PAUSED with the reason
+   (veto / budget caps / reserve floor / claim gate result /
+   treasury refusal), like every other Director refusal.
+
+### 54.2 Fallbacks and non-changes
+
+A purchase refused on BUDGET or RESERVE-FLOOR grounds falls
+back to the approval queue (the pre-§54 path, extracted
+unchanged as queueClaimForApproval) so the expansion is not
+lost — the leader's signature can still buy it. Veto and
+claim-gate refusals do NOT queue: a later pass re-offers the
+same target once the veto window lapses. Non-VICEROY player
+factions are unchanged (queue for approval; decide() never
+emitted the step for them in the first place — the verdict is
+the law stated where execution happens). NPC factions are
+unchanged (EXPAND_TERRITORY already buys, under the handicap
+law and the flat npc-faction.claim-cost — §54 does not touch
+it). The §47 auto-plot claim fallback is unchanged (its own
+mandate table and carve-out). approveQueuedClaim is unchanged
+— a leader approving a queued claim still pays the flat
+npc-faction.claim-cost it always paid; repricing the approval
+path is a separate question §54 does not reach. Claim gates
+themselves (ClaimVeto, ownership, cap) are Factions law and
+were not modified — §54 only reads them from the NPCs side.
+
+### 54.3 Tests
+
+ClaimPurchaseMath (9): the mandate verdict (VICEROY buys,
+STEWARD/ADVISOR/OFF queue); tier boundaries mirroring
+Factions' ClaimCost at the default prices (0–9 → 25, 10–19 →
+40, 20+ → 50); the founding exemption; tier prices as inputs
+(a retuned table flows through; negative reads as free); the
+spend gate's three arms (action cap, daily cap with the
+day's spent, reserve floor with the exact-boundary hold) and
+the free-claim pass; refusal reasons naming the binding gate
+in §50's order (budget before floor). Target selection is
+integration (nextExpansionLocation is reused, not
+re-implemented) and is covered by the existing §43 hook
+tests, not re-tested here.
+
+### 54.4 Build totals (§§53–54 together)
+
+683 → **707 per variant** (+24: RentPolicyMath 15,
+ClaimPurchaseMath 9), both trees green. Stage-only: jars in
+~/workspace/argutus-npcs/staged-govrent/ with SHA256SUMS.txt.
+Nothing deployed, no server restarted, no GitHub push, no
+other plugin touched (ArgutusFactions was READ for its claim
+law and prices — never modified). pom + plugin.yml bumped in
+both trees (plugin.yml is hardcoded): 1.5.16 /
+1.5.16-hybrid1, verified inside the built jars. Files changed
+per tree: NEW logic/RentPolicyMath.java,
+logic/ClaimPurchaseMath.java, and their tests; MODIFIED
+NpcManager.java (§53 rent beat + rehoming + set-rent
+transactions, §54 VICEROY purchase + queue extraction),
+PropertyCommands.java (/property rent + rent display),
+gui/HousingBoard.java (rent lore + right-click ladder),
+hook/FactionsHook.java (ClaimVeto read + live tier-cost
+read), store/PropertyData.java (rentPerDay / rentMissCycles
+accessors), logic/GrowthLoopMath.java (comments recording
+the §54 reversal), config.yml (+director.rent-policy.*,
+rent-eviction-cycles, rent-formula-rate), pom.xml,
+plugin.yml (version + /property usage).
+
+## 55. Director decision cadence — decisions every 6 hours (NPCs 1.5.17 / 1.5.17-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler's ruling, 2026-11-29 12:34 EST, his tap on the
+cadence question: "Decisions every 6 hours." The framing he
+ratified: decisions-only passes at 10:00 / 16:00 / 22:00
+Detroit, the 04:00 pass remaining the full daily cycle and
+carrying the day's fourth decisions family itself — decision
+latency drops from up to 12 hours to up to 6, while the
+daily budget caps still bind the day as a whole (more passes
+never meant more money: §55.4).
+
+PRE-STATE (verified in code): §46 (1.5.11) ran ONE extra
+decisions slot — 16:00 Detroit, watermarked by the single
+date string TownStore.lastDecisionsDate, due rule
+DecisionCadenceMath.secondPassDue. The 04:00 full cycle
+(runDaily) and the manual trigger (/npc director runpass,
+§47 amendment) framed it. The full cycle's beat list is
+unchanged by this section and is not restated here; the
+16:00 pass's beat list — the thing §55 generalizes — is
+enumerated in §55.2.
+
+### 55.1 The new cadence and the slot guard
+
+Decisions-only passes now fire at the configured Detroit
+hours `director.decision-pass-hours` (default [10, 16, 22]),
+read through DecisionCadenceMath.decisionPassHours:
+entries outside 0–23 and the full-cycle hour (4 — a slot
+there would double the cycle's own decisions family) are
+dropped, duplicates collapse, the list sorts ascending, and
+a null/empty/all-invalid list falls back to the default —
+an absent key (every pre-§55 config) means "unset", never
+"no decisions passes". Each slot fires ONCE per Detroit
+day under a persisted per-slot guard in TownStore
+(decisionSlotsDate + decisionSlotsFired, saved in town.yml
+as decision-slots-date / decision-slots-fired, absent-safe
+on old saves): the scheduler tick rolls the date and clears
+the fired set when the Detroit date changes, stamps a slot
+only AFTER its pass body succeeds (the §39
+stamp-after-success discipline — a failed pass retries on
+the next tick), and still stamps the §46 lastDecisionsDate
+watermark whenever any scheduled slot fires. The 04:00
+full cycle is untouched: same hour rule, same beat list,
+same order.
+
+### 55.2 The beat list, as found — generalized, not reassembled
+
+The scheduler calls the SAME directorDecisionsPass body the
+16:00 slot called (now parameterised by the slot hour for
+its log line). Its complete reach, as found:
+
+1. Per PLAYER faction passing the one eligibility decision
+   (player faction, Director book present, mandate not OFF,
+   §28 module on — DecisionCadenceMath.passEligibility):
+   a. the shared spent-ledger day check (a no-op mid-day —
+      §55.4);
+   b. runPlayerDirector — the Director machinery: the
+      growth chain (SECURE_FOOD → SECURE_HOUSING, incl.
+      BuildEngine.checkAutoStart / the §47 auto-plot →
+      GROW_POPULATION → ASSIGN_JOBS → FOUND_STATE_COMPANY →
+      QUEUE_CLAIM, §54's VICEROY outright purchase included
+      → QUEUE_INSTITUTION) with §46 chain compression
+      (≤ MAX_CHAIN_ROUNDS evaluations, no-progress exit),
+      and, inside it under the capital-AI + mandate gates,
+      the §50 Director trade (deadline imports + surplus
+      sales);
+   c. the §49 annex evaluation for the faction
+      (TownManager.directorAnnexPass — proposals only where
+      the faction has any human member).
+2. Per NPC faction (§28 toggle only): the §49 annex sweep —
+      the §49 exception, the ONLY beat NPC factions receive
+      in a decisions pass. NPC Directors do not run here;
+      their cadence and handicap block are untouched.
+3. save().
+
+Nothing was added to or removed from that list. What the
+pass does NOT reach is the §46 contract, unchanged: wages,
+pensions, food consumption, admin fees, weekly tax, aging,
+births/family, away-work, the politics wave, flavor
+contracts, NPC company directors, roads/routes, health &
+plague, prisoners, crime, requests, festivals, caravans,
+the §50 price snapshot, directorDaily (NPC Directors +
+seeding), propertyDaily (§52/§53 listings, rent, rehoming,
+position payouts, dissolution), dailyTowns, espionage,
+projects, traditions, the mercenary cycle, citizen
+investing. §51 backup-market settlement rides the minute
+tick itself, not any pass, and is likewise unchanged.
+
+### 55.3 Missed-slot semantics
+
+Identical to the 16:00 slot's rule, per slot
+(DecisionCadenceMath.nextDueSlot — and with a single [16]
+slot list the rule reduces exactly to secondPassDue, swept
+over all input combinations in the tests): a slot whose
+hour has arrived fires ONCE on the next scheduler tick — a
+missed slot (server down at 10:00, up at 10:20) catches up
+rather than being skipped, and the stamp prevents any
+double-fire. Decisions never precede the day's full cycle
+(lastDailyDate must be today), and a tick that itself ran
+a catch-up full cycle defers slots to the next tick: one
+pass per tick. If several slots are due at once (down
+across two of them), the EARLIEST fires and the rest drain
+one per following tick — delayed by minutes, never lost,
+never stacked into a single tick.
+
+### 55.4 Double-fire audit + budget integrity (verified)
+
+Every beat the generalized pass reaches was audited for
+4×/day safety; the findings:
+
+- ECONOMY / LIFE-CYCLE beats: unreachable from the pass
+  body (the §46 beat table routes DECISIONS_ONLY to
+  DIRECTOR_DECISIONS + PROJECT_AUTOSTART only). The §46
+  no-double-pay proof is extended in the tests to the
+  four-pass day: every economy and life-cycle beat fires
+  EXACTLY ONCE, decision beats four times.
+- §52/§53 RENT (and listings, position payouts, rehoming,
+  dissolution): propertyDaily is called from runDaily
+  only — never from the decisions body. Rent still charges
+  once a day.
+- §50 PRICE SNAPSHOT: priceBackupDaily is called from
+  runDaily only, AND is secretly day-guarded a second way
+  (it returns at once when the latest snapshot's day is
+  already town.dayIndex). It stays 04:00-only — Tyler's
+  "daily backup" stays daily.
+- §50 TRADE (already inside the pass since 1.5.15, so
+  already firing at 16:00 under §46): both ledgers are
+  keyed to town.dayIndex, which moves exactly once, at
+  04:00. Imports draw on dailyBudgetCap − spentToday and
+  the reserve floor through directorCanSpend; surplus
+  sales accumulate soldToday against the same per-day cap
+  (NPC factions: the flat 500 analogue). Neither ledger
+  resets per pass, so the caps bind across all four passes
+  combined — verified in directorTrade / directorSurplus-
+  Sales source and pinned by the §46 shared-cap test.
+- CONTRACT POSTING inside runPlayerDirector (food and
+  material buy contracts): state-gated (shortfall /
+  reserve targets), not day-gated, escrowed under the
+  same caps — it already ran at two passes a day under
+  §46; four changes frequency of evaluation, never the
+  amounts.
+- Nothing else in the pass body was found to be secretly
+  day-guarded in a way 4×/day breaks: the remaining beats
+  are decision evaluations whose own state (beds, stock,
+  queues, caps) gates repetition.
+
+### 55.5 §50 / §49 interactions (verified)
+
+- IMPORT DEADLINES: TradeMath.deadlineHit compares whole
+  WALL-CLOCK days from the contract's createdAt against
+  director.procure-after-days — more passes only EVALUATE
+  sooner after the deadline instant passes; the 2-day
+  rule itself is not accelerated, and an imported
+  contract is cancelled, so no contract can import twice.
+- SURPLUS SALES: the per-day sell cap binds across all
+  passes (§55.4) — four passes sell at most one day-cap
+  of surplus per day, exactly as two passes did.
+- ANNEXATION (§49): the evaluation lives in the decisions
+  body itself (player proposals in runDecisionsFor, the
+  NPC sweep at the pass tail), so it inherits the new
+  slots automatically — no §49 code changed.
+- PRICE SNAPSHOT: stays 04:00-only (§55.4).
+
+### 55.6 Manual trigger
+
+Unchanged contract (DecisionCadenceMath.manualRunStamps-
+Watermark): /npc director runpass reaches the same body
+through the same eligibility, and stamps NOTHING — no
+daily watermark and, now, no slot stamp either — so every
+scheduled slot still fires after a manual run. Player-
+facing help text now says "the scheduled passes still run"
+(the old text named the 16:00 pass).
+
+### 55.7 Tests + build totals
+
+707 → **715 per variant** (+8, all in DecisionCadence-
+MathTest's §55 section): the config sanitizer (defaults,
+sorting/dedup, junk tolerance, hour-4 exclusion,
+all-invalid fallback); slot-due across the day (before /
+at / between / after, same-day refire refusal); missed-
+slot catch-up earliest-first, one per tick; the full-cycle
+precondition + same-tick deferral; the fresh-guard new
+day; the §46-equivalence sweep (single [16] slot ≡
+secondPassDue over all 24×2×2×2 inputs); the manual-run
+leaves-every-slot-due pin; and the four-pass no-double-pay
+proof. One test-side slip was caught and fixed during the
+build (an expectation of 16 where catch-up correctly
+yields the earliest due slot, 10); no production code
+failed a test. Both trees green. Stage-only: jars in
+~/workspace/argutus-npcs/staged-cadence/ with
+SHA256SUMS.txt. Nothing deployed, no server restarted, no
+GitHub push, no other plugin touched. pom + plugin.yml
+bumped in both trees (plugin.yml is hardcoded): 1.5.17 /
+1.5.17-hybrid1, verified inside the built jars. Files
+changed per tree: MODIFIED logic/DecisionCadenceMath.java
+(§55 slot API + addenda), store/TownStore.java (slot guard
+fields + persistence), NpcManager.java (slot scheduler,
+directorDecisionsPass(slotHour), manual-trigger wording),
+command/NpcCommand.java (runpass help/comment wording),
+config.yml (+director.decision-pass-hours), pom.xml,
+plugin.yml (version); TESTS DecisionCadenceMathTest.java
+(+8). The trees' src/ differ only by the plugin.yml
+version line, as before.
+
+## 56. Industry engine — staffed industries produce, sell into Divinity, pay dividends (NPCs 1.5.18 / 1.5.18-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler's orders (2026-11-29 EST): 12:38 — "Develop an
+industry thing / Tie it in with companies too / Allow
+unions to form if gov type allows" · 12:40 — "The industry
+makes money by selling to divinity? And adjusting" ·
+12:41 — "Dont let them zero out / Let them contribute in a
+healthy manner" · 12:43 — per-government guardrails
+adopted ("So its less responsible but more realistic").
+Amendment (12:54, "fun to the max") loosened the
+guardrails — see §56.3; it supersedes the 12:43 table.
+
+### 56.0 Pre-state as found (verified in-tree)
+
+- INDUSTRIES: NpcManager.INDUSTRIES = miner, woodcutter,
+  digger, farmer, fisher, hunter, plus "bakery" via the
+  BAKER role; industryOfRole maps MINER/WOODCUTTER/DIGGER/
+  FARMER/BAKER/FISHER/GUARD roles onto them. Output items
+  had NO general mapping (only the §40 baker chain exists),
+  so §56 defines one in config (56.1).
+- BUILD TOTALS ARE STRICTLY PHYSICAL: BuildEngine reads
+  real chest inventories (chestInventoryAt/chestTotals);
+  there is no abstract totals seam. §56 therefore feeds
+  production into the chests physically and keeps only the
+  overflow in the ledger (56.1).
+- CONTRACT FULFILMENT RAIL (the §50 wall, re-verified):
+  CompaniesHook.npcCompleteDelivery pays the live reward
+  into the ACCEPTOR COMPANY's treasury and the acceptor is
+  always a company; there is no faction-shaped accept/
+  deliver rail. A faction's industry stock therefore
+  CANNOT deliver into open contracts in v1 — the Divinity
+  market (live or §51 shadow) is the only cash rail, and
+  the revenue ledger's contractIncome stays 0 until a
+  faction rail exists. Nothing was faked: the seam simply
+  is not there, exactly as §50 found for surplus.
+- COMPANY-INDUSTRY MODEL: NPC companies ARE chartered with
+  an industry identity (town.npcCompanies {company-id,
+  faction-id, industry, ceo, state}) and already run their
+  own abstract-storage production + contract fulfilment
+  through runNpcCompanyDirectors. They are the company
+  industry model that exists — but they run their own
+  director, not the town engine, and carry no per-town id.
+  §56 scopes the new engine to TOWN industries; state
+  companies keep their existing loop (gap reported, not
+  papered over). Citizens are never company-employed, so
+  §57 unions have no company employers either.
+- DIVINITY TRANSACTION SIDE (verified by javap on the
+  v4.0.0 reference jar): DEPlugin.getMarkMan() →
+  MarketManager.getItem(name) → MarketableMaterial;
+  MarketManager.getSellValue(ItemStack[]) →
+  MaterialValueResponse (getValue()/isSuccess()) is
+  Divinity's own sell valuation, sell scale included;
+  TokenManager.editQuantityOnTransaction(token, +qty)
+  registers the quantity (V2's PricingModel.
+  updatesQuantityOnTransaction() default is true, and
+  Divinity's own Sell command performs exactly this
+  sequence: getItem → getAllowed → getSellValue →
+  addCash → editQuantityOnTransaction).
+
+### 56.1 Production + the stock ledger + exactly-once
+
+At the daily cycle (industryDaily, right after
+propertyDaily), every AI town's staffed industry produces
+director.industry-output-per-worker (default 8) units per
+staffed worker of its configured output item (config
+director.industry-output.<industry>: farmer WHEAT,
+bakery BREAD, fisher COD, hunter BEEF, miner COBBLESTONE,
+woodcutter OAK_LOG, digger GRAVEL), scaled by the §57
+production multiplier (0 while striking, 1.1 while
+contented). Production lands in a persisted per-town+
+industry STOCK ledger (store/IndustryData, town.yml
+industry-stock: produced / fed / sold / qty counters).
+
+Feeding (the town's own consumption): at the same beat,
+stock feeds the town's EXISTING chest flows — food
+industries (farmer, bakery, fisher, hunter) deposit into
+the food chest in full up to physical capacity; material
+industries deposit into the material chest only up to the
+town's reserved project bills (townNeedsReport) plus the
+§50 surplus buffer band — beyond that the units are
+EXPORT stock, not chest goods, so §50's chest-surplus
+export can never double-sell them. Deposits are real
+ItemStack moves with leftover accounting; units that do
+not fit stay in the ledger.
+
+INVARIANT (written here, tested in IndustryDataTest):
+every produced unit is accounted exactly once — in stock
+(qty), fed into a chest (fed), or sold (sold):
+qty + fed + sold == produced, always. §50 never touches
+the ledger; the ledger never sells chest goods.
+
+### 56.2 Sales (each decisions pass, tranches)
+
+industrySalesPass runs beside directorTrade under the
+same capital-AI gates (NPC factions at the daily cycle;
+player factions at the daily cycle AND every §59
+decisions slot). Order per the brief: (a) CONTRACTS —
+absent for factions (56.0); documented, skipped, not
+faked. (b) DIVINITY LIVE via hook/DivinityTradeHook
+(fully reflective, no compile-time Divinity dependency):
+plugin manager → DEPlugin instance → getMarkMan →
+getItem → getAllowed → build ItemStacks of the token's
+own material (split at max stack size) →
+MarketManager.getSellValue → on success,
+editQuantityOnTransaction(token, +qty) registers the
+sale so the REAL market quantity and price adjust
+(Tyler 12:40: "selling to divinity? And adjusting" —
+the adjustment is Divinity's own, not a mirror). The
+faction treasury is credited getValue() (factions have
+no Vault account; this mirrors Divinity's player sell
+payout). (c) DIVINITY DOWN → §51 shadow export: proceeds
+= §50 shadow mimic price × director.export-price-mult
+(0.5, the §50 export price), shadowExport moves the
+shadow supply so the mimic price falls. No market at all
+→ stock holds.
+
+Sales credit the §56.4 revenue ledger's divinity line
+(shadow sales included) and the market-day sold counters
+(56.3) in the same step.
+
+### 56.3 Market-health guardrails (logic/MarketPolicyMath)
+
+Per item, persisted SERVER-WIDE daily state (town.yml
+market-day): day-start price + quantity + elasticity
+captured at the first sale attempt of the day (live
+token quote, else the §51 shadow anchor), units sold
+today by ALL NPC industry, per-faction and per-town
+sold. A tranche is allowed only while: post-sale
+modelled price (V2 anchor: startPrice × (startQty /
+(startQty + soldTotal))^elasticity) ≥ the seller's
+government floor; the seller's daily sold ≤ its cap;
+global sold ≤ the global ceiling (director.
+market-global-cap-pct, default 15% of day-start
+quantity). Tranche size ≤ 25% of the seller's REMAINING
+daily cap per pass (geometric pacing: more §59 passes,
+finer tranches, same daily totals).
+
+REVISED POLICY TABLE (Amendment 1, Tyler 2026-11-29
+12:54 EST — "fun to the max"): the anti-flatline
+principle survives but the floors dropped and the
+spread widened — a loose government can drive an item
+to 25% of its day-start price in a single day (a 75%
+crash), and because the floor re-anchors to each new
+day-start price, sustained glut compounds downward day
+after day: a siege, not an execution. Recovery is the
+market's own (buying the dip pulls quantity down and
+price back up). This table SUPERSEDES the 12:43 table
+(fascist 70/2 · collective 70/2 · technocracy 65/DYNAMIC
+· junta 60/3 · monarchy 60/3 · theocracy 60/3 · feudal
+60/4 · republic 50/5 · warband 50/6 · oligarchy 50/8 ·
+anarchist 50/5):
+
+    fascist 70/2 · collective 70/2 (unchanged)
+    technocracy 60/DYNAMIC (cap = round(2 + 6×elasticity), clamp 3–8)
+    junta 50/4 · monarchy 50/4 · theocracy 50/4
+    feudal 40/5 · republic 30/8
+    warband 25/8 (+ burst pacing: sells ONLY at 04:00 and 16:00)
+    oligarchy 25/12 · anarchist 25/8 (cap applied PER TOWN)
+
+UNIVERSAL FLOOR CLAMP: 25 — config floor values below
+25 are read as 25. Tyler's 12:41 "dont let them zero
+out" survives as: never below a quarter of day-start,
+and the anchor resets daily. It is not configurable
+away. Unsold stock simply holds.
+
+### 56.4 Revenue ledger + dividends (unblocks §52.4(5))
+
+Persisted per town+industry asset, per day (town.yml
+industry-revenue): contractIncome (0 in v1 — 56.0),
+divinityIncome (live + shadow), wagesPaid (the wages
+ACTUALLY paid in that cycle to the citizens staffing
+that industry in that town, accumulated in the wage
+beat), net = incomes − wages, plus carried dividend
+arrears and a settled flag. Profitable-days history
+feeds the §57 technocracy COUNCIL premium.
+
+At the daily cycle (past days only — a day's wages land
+in the same cycle its sales may still be running), an
+unsettled day with poolDue = arrears + max(0, net) > 0
+pays the §52 positions on that industry asset: the
+asset's COMPLETE projects in that town (template via
+NpcManager.SHOP_FOR_INDUSTRY + bakery), pool split
+pro-rata by project target, then the §52 machinery
+verbatim — PropertyMath.incomeShareTotal (49%
+collective cap), positionShare, rentPayouts (1.5× ROI
+retirement). Payment is ONE treasury withdrawal of
+min(priced total, spendable above the reserve floor);
+each position is paid via payPosition (PLAYER → Vault
+offline deposit; COMPANY → CompaniesHook treasury
+deposit — 56.5a); unspent remainder returns to the
+treasury; the unpaid remainder carries as arrears into
+the next positive day. Director book entries: INDUSTRY
+(revenue day) and DIVIDEND (payouts). House-asset rent
+behaviour is unchanged.
+
+### 56.5 Companies tie-ins
+
+(a) §52 positions gain investorType COMPANY (PropertyData
+investorType/investorId; legacy entries default PLAYER):
+a company funds a town project through the same §52
+escrow flow from its treasury (CompaniesHook
+companyTreasuryWithdraw/Deposit — the surface existed;
+NO Companies change was needed or made). Escrow
+contributions key "COMPANY:<companyId>"; positions form
+with investorType COMPANY and pay back to the company
+treasury through every §52 payout path (rent pools,
+industry dividends, dissolution settlements, escrow
+refunds — all branched through payPosition /
+the company key). Player surface: /invest company
+<company> <town> <project> <amount> for players who
+lead companies (CEO = owner of record), /invest info
+shows company escrows + positions, and the housing
+board gained an Investments page (slot 53) that SHOWS
+personal + company escrows and positions — the GUI
+shows what text can do. (b) Contract fulfilment prefers
+company-posted contracts naturally — moot in v1 (56.0).
+(c) State companies: see 56.0 — scoped to town
+industries; NPC companies keep their own director.
+
+### 56.6 Judgment calls
+
+- Feeding band for materials uses the town's §50
+  surplus-buffer pct (director.surplus-buffer-pct) over
+  reserved bills; food deposits in full (food stock in a
+  chest is exactly how chest food already counts — no
+  reserve double-count is possible because ledger units
+  leave the ledger when deposited).
+- The §58 town asset pools (§52's compensation account)
+  drain through the §52 pool protocol inside
+  industryDaily (townPoolDaily): positions on the town's
+  completed projects share pro-rata, remainder to the
+  faction treasury — propertyDaily itself is untouched.
+- Dividend settlement runs for PAST days only, so a
+  day's wages (paid in the same cycle) are complete
+  before its net is judged.
+- Market-day anchor: the first capture of the day wins;
+  Divinity returning mid-day does not re-anchor.
+- §52's propertyRent gate widened from eco != null to
+  (eco != null || companies.available()) so COMPANY
+  positions pay even with Vault absent; player payouts
+  still require Vault via payPosition's own check.
+
+Config keys (all under director.): industry-output-per-
+worker (8), industry-output.<industry>, market-global-
+cap-pct (15), market-policy.<gov>.{floor-pct,cap-pct}
+(table above). Pure logic: logic/IndustryMath,
+logic/MarketPolicyMath; store: store/IndustryData;
+hook: hook/DivinityTradeHook.
+
+## 57. Labour unions (NPCs 1.5.18 / 1.5.18-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler's order (2026-11-29 12:38 EST): "Allow unions to
+form if gov type allows." Naming note: logic/UnionMath
+already exists and is §28.13 PERSONAL (dynastic) unions
+— the labour math is logic/LaborUnionMath, deliberately
+distinct (as is logic/StrikeMath, the unpaid-wage
+citizen strike track; §57 strikes are industry-level).
+
+### 57.1 Model + formation
+
+A local = {townId, industry, memberCitizenIds, fund,
+formedDay, state ACTIVE|STRIKING|SETTLED-cooldown,
+arrearsDays, arrearsAmount, contentDays} persisted in
+town.yml union-locals (absent-safe). Formation is
+evaluated at the daily cycle per town+industry with ≥
+director.union-min-workers (3) staffed citizens, the
+government matrix permitting (57.2), and a
+dissatisfaction trigger: wage arrears in the last cycle
+OR average member purse < director.union-purse-
+threshold (15) OR the deterministic seeded chance
+director.union-form-chance (0.1). One local per
+town+industry; membership refreshes to the currently
+staffed set each cycle.
+
+### 57.2 Government matrix (config director.union-policy.<gov>.{mode,premium-pct})
+
+    republic    FULL      25 — independent local, strike allowed
+    anarchist   FULL      35 — voluntary flavour: the premium is
+                              still booked as arrears when unpaid
+                              and arrears still strike-trigger
+    collective  STATE     15 — premium split half to wages, half
+                              retained by the treasury as the town
+                              pool's share; NO strike (grievances
+                              are the Director's wage orders by
+                              construction of the wage beat)
+    technocracy COUNCIL   dynamic — premium = 10 + 20 × (the
+                              industry's profitable days in the
+                              last 7 / 7), integer-rounded,
+                              recomputed each cycle; strike allowed
+    theocracy   GUILD     15 — NO strike: arrears flag the local
+                              (UNION_ARREARS book line) for
+                              Director-priority settlement, and
+                              the local gains a faith tithe of
+                              1/day from the treasury while the
+                              treasury stays above its reserve
+                              floor (the seam was clean — kept)
+    monarchy    CHARTERED 20 — strike allowed
+    feudal      CHARTERED 20 — charter: formation needs ≥
+                              director.union-charter-min-workers
+                              (5) AND a one-time director.union-
+                              charter-fee (50) paid from the
+                              founding members' purses pro-rata to
+                              the treasury; can't cover → waits
+    oligarchy   WEAK      10 — strike allowed
+    fascist     SYNDICATE — no local ever forms; instead a
+                              standing wage floor: staffed-industry
+                              citizens in fascist towns are paid
+                              base × 1.10 in the wage beat. No
+                              org, no fund, no strike.
+    junta       BANNED    — formation refused; a SUPPRESSED
+                              marker is logged in the faction book
+                              at most once per 7 days per
+                              town+industry. No org.
+    warband     NONE      — nothing forms, nothing logged.
+
+### 57.3 Mechanics
+
+DUES: director.union-dues-pct (5) of each member's
+daily wage routes to the local's fund instead of the
+purse — a split of the wage actually paid, never a
+raise, never more than the purse holds after payment.
+PREMIUM: the faction treasury pays each member
+premium-pct on top of base wage daily (STATE mode: only
+the wages half is paid out — see 57.2); a miss books
+the member-facing amount into the local's arrears.
+STRIKE: arrears reaching director.union-strike-days
+(2) consecutive days (where the law allows striking) →
+STRIKING: the industry's §56 production multiplier is
+0, members draw a 50%-of-base-wage stipend from the
+fund per strike day while it lasts. UNION_FORMED /
+UNION_STRIKE / UNION_SETTLED Director book entries +
+FACTION_EVENTs (union_formed / union_strike) for player
+factions. SETTLEMENT: arrears paid in full ends the
+strike (state SETTLED → ACTIVE next cycle): Director
+employers auto-settle at the next decisions pass when
+the treasury covers above the reserve floor; faction
+leaders settle manually with /union settle (same law).
+There is NO company settle path — citizens are never
+company-employed (56.0), so no local has a company
+employer; /union settle tells company owners exactly
+that instead of faking a rail. CONTENTMENT: 7
+consecutive non-strike days with the premium fully paid
+→ +10% production multiplier (the §56 beat reads it);
+a missed premium resets the counter. Base wage amounts
+are NOT retuned anywhere — premium and dues are splits
+and additions, per the brief.
+
+Player surface: /union [info|list|settle] (text; info =
+your faction's locals, list = server-wide). No fitting
+existing GUI panel hosts union state, so v1 is
+text-first and says so — the §56 Investments page covers
+the /invest GUI-parity requirement, which was the one
+the brief named.
+
+Config keys (director.): union-min-workers (3),
+union-purse-threshold (15), union-form-chance (0.1),
+union-dues-pct (5), union-strike-days (2), union-
+charter-fee (50), union-charter-min-workers (5),
+union-policy.<gov>.{mode,premium-pct}.
+
+## 58. Inter-town requisition — sister towns pull, the treasury compensates (NPCs 1.5.18 / 1.5.18-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler's ruling (2026-11-29 13:06 EST): "they can pull
+from the other cities if needed and the cities get
+compensated." Amendment 3 (13:08 EST): "depending on
+the faction type" — the terms vary by government (58.2).
+
+Pre-state (verified, not re-derived): the ONLY
+cross-store draw was the §40 baker wheat search (own
+town + faction/owner stores, same faction, NO
+compensation, no per-town accounting); builds drew only
+from their project's storeKey; §52's per-town asset
+pool is the compensation account.
+
+### 58.1 Trigger, source, movement
+
+townRequisitionPass runs beside §56 sales under the
+same Director gates (daily cycle + every §59 decisions
+slot), config director.requisition-enabled (default
+true). A town with an unmet need after its own stores
+AND the faction store, in order: (a) BUILD MATERIALS —
+an active/queued project's bill shortfall (town
+needs report minus town chest and faction store
+holdings); (b) FOOD — food-days on hand below
+director.requisition-food-days (default 3). Source: a
+sister town of the SAME faction (never cross-faction)
+whose stock exceeds its protected buffer (58.2);
+deterministic pick, largest surplus first (ties by
+town key). Both chests must be designated and
+resolvable — real items move chest-to-chest; an
+unresolvable end skips silently. No spawning, no
+ledger-only goods.
+
+Compensation: the faction treasury pays the SUPPLYING
+town's §52 asset pool (town.yml town-pools, drained
+through the §52 pool protocol — §56.6) the §50
+price-layer value (live Divinity → snapshot shadow →
+flat 2.0) × the government's comp-pct per unit moved.
+Budget caps (the player-faction Director's spentToday
+across all passes, §55/§59) and the reserve floor bind;
+when comp-pct > 0 and the treasury cannot pay in full,
+only what it can pay for moves (whole units). Director
+book entries on BOTH towns (REQUISITION_OUT /
+REQUISITION_IN) + a FACTION_EVENT (requisition) for
+player factions.
+
+The §40 baker search is UNCHANGED: it is a search
+order, not a requisition — no goods change town
+ownership there. This implementation does NOT unify
+them.
+
+### 58.2 Per-government terms (config director.requisition-policy.<gov>.{mode,comp-pct,buffer-pct})
+
+    collective  FREE_FLOW  comp 0    buffer 10 — socialized:
+                              goods are the collective's; both
+                              books still log; no payment
+    fascist     COMMANDED  comp 0    buffer 10 — duty to the state
+    junta       COMMANDED  comp 0    buffer 10
+    warband     COMMANDED  comp 0    buffer 0  — the strong camp
+                              strips the weak bare
+    feudal      COMMANDED  comp 25   buffer 25 — a token render
+    monarchy    COMMANDED  comp 50   buffer 25 — the crown pays half
+    theocracy   COMMANDED  comp 0    buffer 25 — tithe: the temple
+                              does not pay itself
+    republic    MARKET     comp 100  buffer 40 — property rights:
+                              full price, strongest protection
+    oligarchy   MARKET     comp 100  buffer 30
+    technocracy MARKET     comp 100  buffer DYNAMIC 15 — forecast
+                              allocation (mirrors its §56 dynamic
+                              style): buffer-pct 15 over the
+                              supplier's own bills
+    anarchist   NONE       —           requisition does not exist:
+                              towns are sovereign (consistent with
+                              §53 unenforceable rent and §56
+                              per-town anarchy). No transfers, no
+                              log spam — the Director simply never
+                              requisitions in an anarchist faction.
+                              Voluntary mutual aid is a documented
+                              NON-FEATURE in this version.
+
+Mechanics: comp-pct scales the §50 price-layer unit
+value (0% = no payment, transfer still executes under
+COMMANDED/FREE_FLOW; the pay-what-you-can rule applies
+only when comp-pct > 0). Buffer-pct replaces the flat
+25 in the surplus computation per the SUPPLIER's
+government. Clamps: comp 0–100, buffer 0–90. The
+Amendment-2 defaults (buffer 25, comp 100%) survive as
+the unknown-government MARKET fallback. Food suppliers
+protect their own citizens × requisition-food-days of
+food (the food analogue of the bills+buffer rule).
+Pure logic: logic/RequisitionMath (surplus-after-buffer
+— asserted equal to §50's TradeMath.surplusQty —
+payable quantity, deterministic supplier order, the
+policy table + clamps + the ANARCHIST short-circuit).
+
+## 59. Director cadence II — decisions hourly (NPCs 1.5.18 / 1.5.18-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler's ruling (2026-11-29 13:10 EST): "let the npc
+director make more decisions more often." §55's
+every-6-hours decisions cadence (live as 1.5.17 for
+less than an hour) is SUPERSEDED: the default of
+director.decision-pass-hours is now every hour except
+4 — [0,1,2,3,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,
+20,21,22,23] (the existing sanitizer already excludes
+hour 4, where the full daily cycle runs; a config can
+still dial any server back to a sparser list).
+
+Everything else about §55 stands: the persisted slot
+guard, missed slots catching up once earliest-first
+one per tick, the manual runpass consuming no slot,
+and the double-fire audit conclusions — daily beats
+(wages, food, taxes, aging, rent/property, price
+snapshot) remain 04:00-only; spentToday/soldToday
+reset only when dayIndex increments, so the daily
+budget caps now bind across all 24 passes combined.
+That is the intended brake: the Director may act
+hourly but may not SPEND more per day than already
+allowed. §56 tranche pacing (≤25% of remaining daily
+cap per pass) composes naturally — more passes, finer
+tranches, same daily totals. The §55-era tests that
+asserted the [10,16,22] default now assert the hourly
+default (23 slots, 4 excluded); the sparse-list
+behaviour tests run on an explicit [10,16,22] list.
+
+### 56–59 build totals + files
+
+715 → **758 per variant** (+43: MarketPolicyMathTest 9,
+IndustryMathTest 5, LaborUnionMathTest 12,
+RequisitionMathTest 9, IndustryDataTest 7 — incl. the
+stock exactly-once invariant and the §51 shadow-export
+fallback — DecisionCadenceMathTest +1 hourly-default).
+Both trees green. ArgutusCompanies NOT touched (every
+rail §56 named already existed in CompaniesHook).
+Stage-only: jars in ~/workspace/argutus-npcs/
+staged-industry/ with SHA256SUMS.txt. Nothing deployed,
+no server restarted, no GitHub push. pom + plugin.yml
+bumped in both trees: 1.5.18 / 1.5.18-hybrid1.
+
+Files changed per tree (src/ identical except the
+plugin.yml version line): NEW logic/MarketPolicyMath.
+java, logic/IndustryMath.java, logic/LaborUnionMath.
+java, logic/RequisitionMath.java, store/IndustryData.
+java, hook/DivinityTradeHook.java, UnionCommands.java;
+MODIFIED logic/DecisionCadenceMath.java (§59 default),
+store/TownStore.java (industry-stock / industry-
+revenue / union-locals / market-day / town-pools
+persistence), store/PropertyData.java (COMPANY
+investor keys + formPositions investor fields),
+NpcManager.java (the §56/§57/§58 engine: wage-beat
+union hooks, industryDaily, industrySalesPass,
+townRequisitionPass, dividend settlement, pool drain,
+payPosition, investCompany, unionSettleFor; requisition
++ sales call sites at both Director surfaces; annex/
+dissolve remaps), PropertyCommands.java (/invest
+company path + info), ArgutusNpcs.java (/union
+registration), gui/HousingBoard.java (Investments
+page), config.yml (§56/§57/§58 keys + §59 cadence),
+pom.xml, plugin.yml (version + union command); TESTS
+MarketPolicyMathTest, IndustryMathTest,
+LaborUnionMathTest, RequisitionMathTest,
+IndustryDataTest (new), DecisionCadenceMathTest (§59).
+
+## 60. Citizen maintenance — building repair (NPCs 1.5.19 / 1.5.19-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler's orders (2026-11-29 EST): 13:14 "will the npcs
+maintain the claimed chunks" → clarified: citizens do
+the work, for citizen towns and player-led faction
+towns alike → 13:16 "go" + "wait to do a big deploy"
+(the combined 1.5.18 + 1.5.19 deploy is the one big
+deploy; this build is stage-only).
+
+PRE-STATE (verified in code before building): claimed
+land was already maintained FINANCIALLY — Factions'
+progressive daily claim upkeep, oldest claims dropping
+when a treasury stays unpaid — and ROADS already had
+§20.3 daily maintenance + decay. What did not exist
+anywhere: repair of damaged BUILDINGS. §60 is exactly
+that gap, nothing more.
+
+SCOPE. Completed BUILDING projects in TownStore —
+the kinds whose placed blocks the build system
+persists as a recorded layout on the project record
+(planner-built citizen houses and huts, institutions,
+industry buildings; capitals and §36 towns alike) —
+belonging to a town of a faction that has citizens.
+Player-led factions are included on the same terms
+(Tyler's capital qualifies: his BUILDER citizen is
+exactly the crew). EXCLUDED, by construction, and
+named here per the build order: §30 Great Projects
+(ProjectStore persists an anchor + stage progress,
+NO placed-block map — their builds are abstract);
+player-designated buildings (state COMPLETE but no
+blocks record — and player builds are untouchable
+anyway); roads/bridges/tunnels/ships (not buildings;
+roads already carry §20.3 maintenance + decay).
+A faction with zero citizens gets no maintenance —
+there is no crew — and a town with citizens but no
+working crew member keeps its repair bill and waits.
+
+DAMAGE MODEL. The project's recorded block map is the
+design truth. Detection (BuildEngine.scanProjectDamage
++ logic/MaintenanceMath, pure) compares recorded
+positions against the live world: a recorded position
+whose current block differs is damage — MISSING when
+what stands there is replaceable (air/vegetation, the
+build engine's own placement set: restorable, billed
+at the recorded material) or ALTERED when a different
+solid block stands there (counted as damage, NEVER
+billed, NEVER restored — replacing it could tear out
+a player's own block). A recorded air entry is a
+design gap, never damage. THE INVARIANT, pinned by
+test: a position absent from the record is invisible
+to maintenance — never billed, never restored, never
+touched, whatever the world shows there.
+
+THE LOADED-CHUNK HONESTY RULE. Detection and repair
+run on the existing Director surfaces — the daily
+cycle and every §59 decisions pass, beside §58, under
+the same gates (capital AI switch, mandate above
+ADVISOR for player factions, §44 per-town AI switches)
+— but ONLY for buildings whose chunks are loaded.
+The scan checks isChunkLoaded before reading any
+block and never loads a chunk; an unobserved position
+is unknown, not damage. Repair re-verifies chunk +
+current block at the moment of each placement. The
+§37 away-work simulation is deliberately NOT extended
+to repairs: no fictional repairs of unverifiable
+world. Scan volume is bounded by
+director.maintenance-scan-cap (default 2048 recorded
+blocks per building per pass) with a round-robin
+cursor, so large buildings are swept over successive
+passes. Config master switch:
+director.maintenance-enabled (default true).
+
+REPAIR. Outstanding damage persists on the project
+record itself ("repair-blocks"), folded forward each
+pass: newly missing entries join, entries observed
+intact or altered leave. The town's crew — a working
+BUILDER citizen of the town first, else any employed
+(worker-role) citizen of it — restores blocks
+progressively at build pace (building.blocks-per-hour
+per pass), one block at a time under the build
+engine's placement discipline, consuming materials
+from the project's own store chest (storeForProject:
+the TOWN's material chest under §36/§58 store rules).
+If the chest lacks a material, the step restores what
+stock covers, stops, and posts the shortfall on the
+EXISTING §21/§50 machinery — it fit project-shaped
+demand with no new rails: the same delivery contract
+(qty 64, §52 escrow-first, treasury remainder),
+deduped per material under its own
+"repairContractPostedFor" key so a completed project's
+build-phase key never mutes its repair contracts.
+The stall is logged (MAINTENANCE_STALLED, with the
+shortfall) once per stall episode. No money cost
+beyond materials — citizens are already waged.
+
+ACCOUNTING. Book entries ride industryLog (Director
+book / NPC faction book) under MAINTENANCE: a bill
+raised (building, count, bill), each pass's work
+(building, blocks restored, materials consumed, crew
+name), completion noted on the final entry; a
+FACTION_EVENT (NpcEvents "maintenance") fires for
+player factions when a repair completes.
+
+### 60 build totals + files
+
+758 → **768 per variant** (+10: MaintenanceMathTest —
+intact/missing/altered diffs, the unrecorded-position
+invariant, unobserved-is-not-damage, recorded-air,
+bill aggregation, entry parsing, round-robin window).
+Both trees green. Stage-only: jars in
+~/workspace/argutus-npcs/staged-maintenance/ with
+SHA256SUMS.txt. Nothing deployed, no server
+restarted, no GitHub push. pom + plugin.yml bumped
+in both trees: 1.5.19 / 1.5.19-hybrid1.
+
+Files changed per tree (src/ identical except the
+plugin.yml version line): NEW logic/MaintenanceMath.
+java; MODIFIED build/BuildEngine.java (§60 scan +
+repair step; the shortfall-contract rail generalised
+to a per-phase dedupe key, build-phase behaviour
+unchanged), NpcManager.java (townMaintenancePass +
+crew pick + book/event lines; call sites beside §58
+at both Director surfaces), config.yml
+(director.maintenance-enabled / maintenance-scan-cap),
+pom.xml, plugin.yml; TEST MaintenanceMathTest (new).
+
+## 61. Planned-build reserve — surplus never eats the next build (NPCs 1.5.20 / 1.5.20-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler's order, 2026-11-29 14:13 EST (tap on the fix
+option, after the diagnosis was put to him verbatim):
+"Build the fix — reserve planned-build materials
+from surplus sales."
+
+THE LIVE INCIDENT (2026-11-29 ~14:06 EST, vanilla,
+proven from the faction's own Director book). Tyler
+stocked his capital's material chest with a full
+citizen-house bill — 40× STONE_BRICKS, 20× OAK_LOG,
+4× GLASS, 6× WHITE_WOOL — on Gord's instruction to
+"keep the material chest stocked" so the Director
+would queue the house. Within a pass, the §50
+surplus exporter sold ALL of it: book lines read
+"Sold surplus 40× STONE_BRICKS from Capital — +11
+treasury", "20× OAK_LOG — +8", "6× WHITE_WOOL — +2",
+"4× GLASS — +1" (+22 treasury total, at the 0.5×
+export rate). The §59 post-restart catch-up was
+firing decisions passes every minute that hour, so
+the stock sold almost immediately after it landed.
+
+THE MECHANISM. directorSurplusSales computed
+per-town surplus as chest stock − reserved bills of
+QUEUED + ACTIVE projects (townNeedsReport(t).
+allProjects()) − the buffer over the reserve
+(TradeMath.surplusQty: stock − reserved −
+ceil(reserved × bufferPct)). No project was queued,
+so reserved = 0, the buffer over zero is zero, and
+the ENTIRE chest counted as surplus. The growth
+step runs before trade in the same pass, but a
+not-yet-started build reserves nothing: the planner
+knew the house was next, the exporter never asked
+the planner. Stock gathered FOR a build was
+indistinguishable from surplus.
+
+THE FIX. The reserve in directorSurplusSales now
+ALSO includes the FULL bill (per item, full
+quantities — never the shortfall) of the town's
+NEXT planned project, via the new pure helper
+TownPlanner.plannedReserve(queue, completedCount):
+the completed-template multiset subtraction mirrors
+checkAutoStart/checkAutoStartScoped line for line,
+and the first project that survives it contributes
+its bill. The queue is built with the same inputs
+the town-scoped §36 auto-start uses — towns.
+townTier(t), the faction's governmentId/doctrineId,
+towns.industriesOfTown(t), and this chest's totals —
+and completed counts come from the same source,
+build.completedCountForTown(t.id, template). The
+planned reserve MERGES into the existing reserved
+map (adds to queued/active reservations for the
+same item); the buffer then applies over the
+combined reserve, as before. Empty queue, NONE
+tier, or anarchist ⇒ no planned reserve — exactly
+the pre-§61 behaviour. NOTHING else moved: export
+pricing, the daily sell cap, buffer math, the
+queued/active reservation, and §52's
+escrow-funded-first start ordering are all
+untouched.
+
+DELIBERATE SCOPE. Only the NEXT project's bill is
+reserved — not the whole queue. Deeper planned
+builds stay sellable above the combined reserve
+until their own turn comes to the head; reserving
+the entire queue would freeze a town's whole chest
+against a plan that may take days to reach, and
+surplus export is a real income rail (§50). One
+build of headroom is the promise: whatever a
+player stocks for the town's next build is safe.
+
+### 61 build totals + files
+
+768 → **776 per variant** (+8: TownPlannerTest §61
+cases — first-project full bill, helper against the
+real planner head, stock-exactly-the-bill sells
+nothing (the incident bill, at the live 25%
+buffer), only the excess above the bill is surplus,
+items outside the bill unaffected, planned reserve
+adds to queued reservations, completed head falls
+to the next project, empty queue reserves nothing).
+Both trees green. Stage-only: jars in
+~/workspace/argutus-npcs/staged-planned-reserve/
+with SHA256SUMS.txt. Nothing deployed, no server
+restarted, no GitHub push. pom + plugin.yml bumped
+in both trees: 1.5.20 / 1.5.20-hybrid1.
+
+Files changed per tree (src/ identical except the
+plugin.yml version line): MODIFIED logic/TownPlanner
+.java (plannedReserve), NpcManager.java (§61 merge
+in directorSurplusSales + §50 doc line), pom.xml,
+plugin.yml; TEST TownPlannerTest (§61 cases
+appended).
+
+## 62. Founding autonomy — nothing to a city with no player (NPCs 1.5.20 / 1.5.20-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler's orders, 2026-11-29: 14:17 EST (tap + text)
+"code fix, make it be able to raise the starting
+houses on its own"; refined 14:19 EST: "should go
+from nothing to a city without any player
+involvement"; scope addition 14:20 EST: "so as long
+as it gets startup money its fine, but it will have
+to start mining and stuff to get money coming in
+consistently." Target state: a Director town in
+Tyler's vanilla capital's exact condition —
+citizens exist (3), beds 0, tier NONE, no projects
+ever, treasury funded, plot + stores designated,
+VICEROY mandate, capital AI on — must progress
+NONE → HAMLET → TOWN → CITY with ZERO player
+actions. The player may accelerate (stocking a
+chest); the player is never a required step. §62
+rides the same 1.5.20 jar as §61 (not yet deployed
+when §62 was built).
+
+THE PROVEN LOCK. TownPlanner.buildQueue returned
+an empty list at tier NONE, and
+BuildEngine.checkAutoStart / checkAutoStartScoped
+returned early at NONE. The faction tier is
+recomputed only in the daily cycle
+(NpcManager.recalcTier) from QUALIFYING citizens —
+housed (bedRef set) + fed + paid — against the
+locked thresholds (hamlet-at 5, town-at 10,
+city-at 20). Tyler's capital: 3 citizens, 0 beds ⇒
+qualifying 0 ⇒ tier NONE ⇒ empty queue ⇒ no house
+ever starts ⇒ nobody is ever housed. A perfect
+bootstrap deadlock, while §47's auto-plot and the
+growth plan (SECURE_HOUSING first) ignored the
+tier and made everything look armed. The audit
+then walked the whole chain — bootstrap,
+assignment, recruitment, materials, execution,
+income — and closed every player-dependency it
+found. Per-link verdicts:
+
+LINK 1 — BOOTSTRAP HOUSES: FIXED. buildQueue
+gained a 7-arg form threaded with the citizen
+count and the HOUSED count (citizens holding a
+bed assignment); the 5-arg form delegates with
+0/0 and every HAMLET+ queue is byte-identical
+with or without the counts (pinned by test). At
+NONE — and only at NONE — the queue is
+bootstrapHouses(citizens, housed) CITIZEN_HOUSE
+projects: the unhoused deficit at 2 covered
+citizens per house, rounded up (3 citizens /
+0 housed ⇒ 2 houses; 5/4 ⇒ 1; housed ≥ citizens
+or 0 citizens ⇒ none). Houses ONLY at NONE — no
+shops, no doctrine overlays, no signature
+building; anarchist still plans nothing at any
+tier. checkAutoStart / checkAutoStartScoped no
+longer early-return at NONE — the queue decides
+(null tier still returns). The counts are
+threaded at EVERY queue consumer so the
+semantics are identical everywhere the planner
+is read: both auto-start paths, §61's planned
+reserve, directorSecureHousing's shortfall
+contracts, the town needs report, queuedBill,
+the AUTO-PLAN auto-approval, the town build
+pass, the mayor's start-next-project, and the
+hub's post-designation wake. NETTING LAW (the
+one subtle call): the threaded count is the
+HOUSED count, not bedCapacityOf. A completed
+house is already removed from this queue by the
+callers' completed-template multiset subtraction
+(checkAutoStart, plannedReserve); bedCapacityOf
+adds a further +2 per completed house, so
+threading it would subtract every finished house
+TWICE and stall the second bootstrap house
+forever. §61 AMENDMENT: §61's "NONE tier ⇒ no
+planned reserve" now reads — at NONE, a town
+with unhoused citizens reserves its bootstrap
+head's full bill; NONE with nobody unhoused
+still reserves nothing.
+
+LINK 2 — HOUSING ASSIGNMENT: FIXED. A completed
+house mints untenanted TOWN-owned units
+(PropertyData.createUnits, 2 per house), but the
+only hands that ever set a citizen's bedRef were
+a player's (the /npc hub "Assign bed" button),
+the Phase-9 seeder's, and the hire path's
+(NpcManager ~7092, fires only at hire time). A
+Director town's FOUNDING citizens would have
+stayed unhoused forever even with houses standing
+— qualifying stuck at 0, ladder locked. New
+NpcManager.directorAssignBeds runs inside
+directorSecureHousing (both Director loops,
+every decisions pass) immediately after the
+auto-start, BEFORE the Companies-availability
+gate — housing assignment never depends on the
+contract rail being up. It matches untenanted
+TOWN units of the faction to unhoused citizens
+of the same town (a unit's blank town-id is the
+capital; scope compared via
+TownManager.effectiveTownId), skips §44 AI-OFF
+towns' citizens, sets the bedRef to the unit's
+project origin (fallback: the citizen's anchor),
+and calls propertyOnBedAssigned — §52's own
+grant — so tenancy/ownership land exactly as
+they do for a fresh hire. §52's grant matches on
+the raw town-id: in the capital case (blank =
+blank) and the stamped-town case (town = town)
+it fires in full; the ladder itself needs only
+the bedRef, which is set unconditionally.
+Director book line: HOUSE_CITIZENS.
+
+LINK 3 — RECRUITMENT: ALREADY WORKED, verified,
+not rebuilt. GrowthLoopMath.decide offers
+GROW_POPULATION only when foodOk (foodDays ≥
+reserve target, no deficit) AND freeBeds > 0 AND
+the population target is unreached; execution is
+hireCitizenForFaction in BOTH Director loops
+(fee 50, directorCanSpend budget gate; the
+leader-online pause triggers only above
+director.online-pause-threshold 100, so the 50
+fee never pauses on an offline leader).
+processMigrationArrivals lands PENDING_ARRIVAL
+migrants automatically — the leader message is a
+notification, not an approval. The §62 fixes
+feed it: once bootstrap houses complete and
+Link 2 houses the founders, freeBeds > citizens
+opens the gate and hiring runs hourly (§59)
+with no player anywhere in the loop.
+
+LINK 4 — MATERIALS AT NONE: FIXED TRANSITIVELY.
+With the bootstrap queue visible (Link 1), the
+existing rails reach it unchanged:
+directorSecureHousing posts a shortfall buy
+contract for the queue head (§21 pricing, §52
+escrow-first, directorCanSpend caps); BuildEngine
+stepping posts its own per-item shortfall
+contracts as a project consumes stock; §50's
+directorDeadlineImports fills unfilled Director
+material contracts after director.
+procure-after-days (2) at max(1.5× market,
+contract price), treasury-paid, money burned,
+goods into the material chest; §58 requisition
+can pull from sibling towns of the faction.
+No player chest-stocking is required at any
+point — stocking only accelerates, which is
+Tyler's stated model.
+
+LINK 5 — ZERO-CITIZEN SPARK: PARTIAL, with a
+NAMED GAP. Houses-standing + citizens-gone
+re-sparks on its own: beds > citizens makes
+GrowthLoopMath.decide's bedsOk true, GROW_
+POPULATION fires, hiring resumes — no hook was
+needed. The HARD-ZERO state (0 citizens AND 0
+houses) has no spark: decide() pauses
+recruitment at beds ≤ citizens, the bootstrap
+queues nothing for 0 citizens (by design — the
+bootstrap never builds ahead of people who
+exist), and the only citizen-seeding in the
+codebase is the Phase-9 NPC-faction seeder at
+enable time. No natural hook exists in the
+arrival system, so NO migration system was
+invented: a Director town that loses its last
+citizen while owning no completed house stays
+dormant until a player hires or releases a
+citizen into it. Named gap, accepted scope —
+Tyler's target state starts from citizens who
+exist.
+
+LINK 6 — BUILD EXECUTION: FIXED. Projects
+advance via live stepping (a spawned BUILDER
+entity, or a nearby player) and §37's
+awayWorkDaily (daily cycle, builder budget
+workers.away-work.builder-blocks-per-day 200) —
+but BOTH run exclusively through citizens
+holding NpcRole.BUILDER, and directorAssignJobs
+NEVER assigned it: INDUSTRIES is miner /
+woodcutter / digger / farmer / fisher / hunter
+and roleOfIndustry has no builder case. A
+founding faction whose citizens were born
+RESIDENTs could start a house and never place a
+block — fixable only by a player hiring or
+releasing a builder, or standing at the site.
+(Tyler's capital is NOT in this state — Aerie
+is a born BUILDER — but the autonomy promise
+could not depend on the birth lottery.) The
+Director now keeps a builder on the roster:
+inside directorAssignJobs, when no ACTIVE
+non-child BUILDER citizen exists AND (a project
+stands active OR freeBeds ≤ 0), a "builder" want
+is queued behind food security and ahead of the
+general industries, and the assignment loop maps
+it to NpcRole.BUILDER via the existing
+setRoleInternal path (§44 per-town AI filter
+applies as for every other role).
+
+LINK 7 — INCOME (Tyler's 14:20 scope addition):
+ALREADY WORKED, verified link by link; the seed
+→ production hand-off is mechanical. (a) JOBS:
+directorAssignJobs (ASSIGN_JOBS growth step,
+both Director loops) re-roles RESIDENT citizens
+into every missing industry — farmer/fisher
+first when food is under the reserve, bakery
+once farming exists — with no player in the
+path; Link 6 completes the roster with BUILDER.
+(b) PRODUCTION: §56's industryProduction is
+purely role-based — staffedCitizens counts
+ACTIVE non-child citizens of the town holding
+the industry role; NO industry building is
+required. Output (config director.
+industry-output.<industry>): farmer → WHEAT,
+bakery → BREAD, fisher → COD, hunter → BEEF,
+miner → COBBLESTONE, woodcutter → OAK_LOG,
+digger → GRAVEL, at director.
+industry-output-per-worker (default 8) per
+worker per day; food output deposits to the
+food chest in full, materials to the material
+chest within the reserved band, overflow waits
+in the persisted stock ledger. §37 away-work
+also yields real items into output chests daily.
+(c) SALES: §56's industrySalesPass runs on
+Director surfaces and sells ledger stock into
+DivinityEconomy live (real market quantity
+adjusts, treasury credited, §56 guardrails —
+government floor/cap, 25%-of-day-start floor
+clamp, 15% global ceiling) with the §51 shadow
+market as the Divinity-down fallback; §50's
+surplus exports cover physical chest surplus.
+(d) STATE COMPANIES: FOUND_STATE_COMPANY
+auto-founds for founding governments
+(FactionDirectorMath.governmentFoundsState
+Companies: fascist / collective / junta /
+theocracy / monarchy / feudal / technocracy)
+under VICEROY + budget caps. (e) THE HAND-OFF:
+wages draw from the treasury on the daily beat
+while sales land on the hourly decisions passes
+— the town lives off its startup fund only
+until its first staffed industry produces, and
+from then on income is recurring. The reserve
+floor remains the designed stall: a town that
+cannot sell above its costs drains to the floor
+and pauses spending. That is the economy
+working, not a gap — Tyler's model is explicit
+that startup money is the seed, not the income.
+
+LADDER INTEGRITY. Tier thresholds (5 / 10 / 20)
+are Tyler's locked numbers — untouched.
+HAMLET / TOWN / CITY queues are byte-identical
+to pre-§62 (pinned). The daily cycle still owns
+tier recomputation; §62 changes what the queue
+offers at NONE and who gets housed, nothing
+about how tiers are earned: housed + fed + paid,
+counted daily, exactly as before.
+
+### 62 build totals + files
+
+776 → **784 per variant** (+8: TownPlannerTest
+§62 cases — NONE + 3 citizens / 0 housed ⇒ 2
+CITIZEN_HOUSE and only houses, head bill = the
+government's real bill; NONE housed ⇒ empty;
+NONE + 0 citizens ⇒ empty; deficit rounding
+(5/0 ⇒ 3, 5/4 ⇒ 1); anarchist NONE ⇒ empty;
+HAMLET + CITY queues byte-identical threaded vs
+unthreaded; §61 reserve covers the bootstrap
+bills in order (first house, then second, then
+nothing); the incident bill fully protected
+under the threaded NONE queue). Both trees
+green. Stage-only: jars RE-staged over
+~/workspace/argutus-npcs/staged-planned-reserve/
+(replacing the §61-only jars) with a fresh
+SHA256SUMS.txt. Nothing deployed, no server
+restarted, no GitHub push. Version NOT bumped:
+1.5.20 / 1.5.20-hybrid1 — §61 + §62 ride one jar.
+
+Files changed per tree (src/ identical except
+the plugin.yml version line): MODIFIED logic/
+TownPlanner.java (7-arg buildQueue +
+bootstrapHouses + §62 javadoc), build/
+BuildEngine.java (checkAutoStart /
+checkAutoStartScoped threaded forms; NONE
+early-returns removed), NpcManager.java
+(housedOf / townHoused / autoStartFor helpers,
+directorAssignBeds, directorSecureHousing
+threading + assignment call, §61 reserve /
+needs report / queuedBill / AUTO-PLAN queue
+threading, directorAssignJobs builder want),
+TownManager.java (townBuildPass + startNext
+Project threading), gui/NpcHub.java (post-
+designation wake threaded); TEST
+TownPlannerTest (§62 cases appended).
+
+## 63. Secular tourism — citizens travel to spend (NPCs 1.5.21 / 1.5.21-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler's orders, verbatim with times: 2026-11-29 14:20 EST — tourism
+"for rp and also npcs to spend money"; 14:22 EST — returning tourists
+should "sometimes mention where they visited and how it went";
+14:21 EST tap + 14:23 EST — "Build secular tourism (§63) after
+1.5.20 lands" / "build it". Built on the 1.5.20 (§61+§62) trees as
+1.5.21; deploys only after 1.5.20 is live.
+
+### 63.1 Foundations — what already existed (verified in code, not rebuilt)
+- **The §16 money loop is the rail.** §16's spend was always
+  HOME-town spending (PurseMath.route: services → owner, food →
+  food store, goods → faction treasury). Faith §F13.5's "§16
+  visitor tag" names the pattern: a visitor in a town spends from
+  their purse into THAT town's economy. Pilgrims (Faith §F13) and
+  cure-seekers (Races) already travel and spend on it; §63 adds the
+  missing secular TRIP SOURCE, not a new money rail.
+- **Honest travel**: exploration parties already price distance as
+  time (ExplorationMath.travelDays over towns.exploration.
+  blocks-per-day); caravans and parties already SIMULATE off-screen
+  progress at the daily cycle (§37's stated pattern — no
+  force-loaded chunks). §63 trips ride both.
+- **Barks** (§24.2) are state-keyed local speech; the gazette
+  (§24.1) is the faction event log. §63's RP layer is one new bark
+  branch + one new event type on those systems.
+- **The §52 town pool** (IndustryData pools, §58) is where a
+  destination town's visitor income lands — the same account
+  requisition compensation uses.
+- Faith §F13.9 already calls other-faith temple visitors
+  "tourists" whose purses feed the visitor loop. §63 is the
+  secular twin: no faith required, no rite offered or faked.
+
+### 63.2 The trip (logic/TourismMath + TourismManager, tested)
+- **Generation** (daily pass; `tourism.enabled` default true):
+  a FACTION-owned CITIZEN departs when ALL hold — purse ≥
+  `tourism.min-purse` (40); state ACTIVE or IDLE (never ON_STRIKE,
+  never PRISONER); adult; no active trip; cooldown served
+  (`tourism.cooldown-days` 14, through its last day); home faction
+  NOT in crisis (at war with anyone, or an active plague — a
+  faction in crisis keeps its people home); seeded
+  `tourism.daily-chance` (0.05). Standing exclusions from the
+  codebase's own precedents: planted agents don't vacation,
+  ambassadors hold their post, and a town's NPC mayor stays and
+  governs (the exploration-party rule). Player-owned and
+  company/band records never tour — a trip needs a home town.
+- **Destinations** — towns with a DRAW, weighted (TourismMath.Draw):
+  GREAT_PROJECT 4 (§30 GREAT_WORK/CATHEDRAL completed, attributed
+  to the host-faction town nearest the project anchor — §30
+  records are faction-level, so nearest-center is the honest
+  attribution), CAPITAL 3, HOLY_SITE 3 (a completed TEMPLE town
+  build, or a completed §30 CATHEDRAL anchored in the town),
+  TOURNAMENT 3 (weight defined; see the gap below), MARKET 2
+  (completed MARKET_HALL or MARKET_STALL), CITY 2 (CITY tier).
+  Weights SUM across a town's draws; the headline draw (strongest
+  single) is what the tourist talks about. Never the home town,
+  never a town whose faction is at war with the tourist's, never
+  a town of a faction in crisis, never a dissolved town or one
+  with no known center. No eligible destination → no trip.
+- **Phases** (persisted on the record; day-grained): OUT —
+  travelDays by LocRef distance on the ExplorationMath rails
+  (different world / unknown ground = no honest road, trip never
+  starts); the citizen DESPAWNS at departure and the chunk-load
+  respawn guard skips touring records, so they are actually gone.
+  STAY — `tourism.stay-days-min/max` (1–2, seeded); each stay day
+  spends TourismMath.dailySpend = min(purse, daily cap
+  `tourism.daily-spend-cap` 15, purse ×
+  `tourism.spend-fraction-of-purse` 0.25) out of the purse INTO
+  the destination town's §52 pool — lodging, food and shopping in
+  one §16-pattern transfer. A purse that can no longer cover a
+  token spend (plan < 1) ends the stay early. If the destination
+  dissolved mid-stay, the spend falls back to its faction
+  treasury (the §16 goods-channel fallback) rather than
+  vanishing. RETURN — the same travel days home; on arrival the
+  citizen respawns at home, the cooldown starts, and the story
+  layer fires (63.3).
+- **The away beat (documented, not invented)**: the wage is
+  UNCHANGED — same amount, same payer, union floor and dues as
+  any day. The existing beat has no absence rule for ACTIVE
+  citizens; only PRISONER and migration-transit (DISABLED)
+  records leave the payroll, and a tourist is neither. What
+  pauses while away is everything HOME-shaped: no food drawn
+  from the home stores, no home §16 spending (the destination
+  spend replaces both — the stay-day spend IS their food and
+  lodging budget), no population-tier credit (they are not home
+  to count), no strike progression (a failed wage waits for
+  their return), and no away-work simulation (tourists join the
+  IN_TRANSIT set, the §37 exclusion). The citizen admin fee
+  still applies — they remain a citizen of the town.
+- **Cadence**: the pass is invoked from runDaily AND from every
+  Director decisions pass (§59), guarded by a dayIndex watermark
+  in TownStore — it acts exactly once per day whichever surface
+  calls first. Trips are day-grained like migration transit and
+  parties; hourly passes never double-move a tourist.
+
+### 63.3 The story (Tyler 14:22, explicit)
+- **Trip-report barks**: on return, with `tourism.bark-chance`
+  (0.4) the tourist gains a report line, fresh for
+  `tourism.report-days` (3), which outranks role flavor in
+  barkLine (grievance lines — unpaid wages — still outrank it).
+  The verdict is keyed to the ACTUAL trip (TourismMath.
+  verdictLine): the destination by name, the headline draw,
+  nights stayed, the spend band (BARGAIN ≤ 40% of cap per day /
+  FAIR / PRICEY ≥ 80%), and the road when it was hard (≥ 3
+  travel days each way). Three phrasings rotate by seeded
+  variant. A tourist mid-trip has no entity, so no bark can fire
+  from the road.
+- **Gazette**: one line per RETURNED trip at faction scope
+  (NpcEvents type "tourism"; the detail carries citizen, home
+  town, faction and destination names, so it lands in the home
+  faction's gazette), capped at `tourism.gazette-max-per-day`
+  (3) per day against spam. Departures and returns are also
+  written to the home town's Director activity book (TOURISM).
+- **Visibility**: arrivals increment a persisted per-town
+  lifetime visitor count (TownStore.townVisitors), shown in the
+  Town Needs GUI header and the /town needs text ("Visitors
+  drawn so far: N") — a town can SEE that it draws tourists,
+  mirroring Faith's per-temple traffic count.
+
+### 63.4 Money integrity
+Transfers only, end to end: purse → destination §52 pool (or the
+dissolution fallback to its faction treasury). Spend is planned
+against the live purse and clamped by cap and balance; the purse
+can never go negative and no debt exists anywhere on the path.
+The §16 audit was re-walked for the new call: TourismManager
+credits exactly what it debits, to the cent, on every branch.
+
+### 63.5 Documented gaps (named, nothing faked)
+- **Tournament draw has no data source in this plugin.** The
+  Tournaments sibling exposes purse-deposit seams to NPCs, not a
+  host-town registry, so the TOURNAMENT weight (3) currently
+  contributes 0 everywhere. The moment a hook exposes tournament
+  hosts, the weight lights up with no further design work.
+- **Holy-site facts are NPCs-side proxies.** The Faith registry
+  (which temples are holy sites) is not exposed through
+  FaithHook; §63 reads NPCs' own building records instead —
+  completed TEMPLE builds and §30 CATHEDRALs. A player-designated
+  temple that Faith registered but NPCs never built will not
+  draw tourists until it also exists as a building record.
+- **Individual road tolls are not charged.** In this stack,
+  §24.6 tolls are levied on CARAVANS and routes, not on lone
+  travelers; tourists travel the roads like any citizen. The
+  "road trouble" verdict input is therefore distance (travel
+  days), not tolls paid — if per-traveler tolls ever land, the
+  verdict takes them as a second input.
+- **The stay is simulated, not staged.** Consistent with
+  caravans and exploration parties, the tourist is not spawned
+  into the destination town (its chunks may be unloaded; §37
+  refuses force-loading on principle). They are gone from home,
+  their money arrives, the town's visitor count rises — the
+  visit itself happens off-screen.
+
+### 63.6 Files (per tree; src identical except the plugin.yml version line)
+NEW logic/TourismMath.java (draws, eligibility, weighted pick,
+spend plan, spend band, verdict + gazette wording), NEW
+TourismManager.java (watermark pass, generation, phase
+progression, pool crediting, story firing), NEW TEST
+logic/TourismMathTest.java (15 cases). MODIFIED model/
+NpcRecord.java (tour-* fields, pre-1.5.21 records read as home),
+store/TownStore.java (townVisitors, tourism watermark + gazette
+cap counters), NpcManager.java (manager field/accessor, the
+away beat branch, daily + decisions-pass calls, away-work
+IN_TRANSIT, chunk-load guard, bark report branch), gui/
+TownHub.java + command/TownCommand.java (visitor count in the
+needs views), resources/config.yml (tourism: section),
+pom.xml + plugin.yml (1.5.21 / 1.5.21-hybrid1). Tests: 799/799
+per variant (784 baseline + 15 new), both trees. Staged to
+staged-tourism/ with SHA256SUMS.txt. Nothing deployed, no
+server restarted, no GitHub push.
+
+## 64. Village founding + village polities (NPCs 1.5.22 / 1.5.22-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler's orders, verbatim with times: 2026-11-29 14:36 EST —
+"Allow npc factions to start from villager villages." Amendment,
+14:38 EST — "Start all villager villages as a town tier type of
+some kind that can be annexed, but not every village is part of a
+faction but they can be annexed through money, force, religion,
+food, etc other things i cant think of." Amendment 2, 14:41 EST —
+"the city-state village builds their buildings around a culture
+type which is determined by past or nearby faction types."
+Correction to Amendment 2, 14:41 EST — "they copy and spread
+culture, they arent a centre of culture." Church addition,
+approved 14:45 EST — "make it so". Blank-building refinement,
+approved 14:45 EST (a culturally blank village builds in vanilla
+vernacular). Census fold-in, 14:45 EST — "fold in the rest of the
+building types to fit into the npc director." Built on the 1.5.21
+(§63) trees. Full design: VILLAGE-FOUNDING-DESIGN.md.
+
+### 64.1 The villagers decision (a decision, not a gap)
+
+Vanilla villagers are NEVER converted into plugin citizens,
+deleted, conscripted, or paid. They are the village's people in
+the fiction and its scenery in the mechanics. Everything §64
+builds works around them: plugin citizens may live in the
+village, hold its church, and be counted — villagers never are.
+
+### 64.2 Formation: villages are preferred founding sites
+
+The §42 formation survey (SiteSurvey.surveyCapital — deterministic
+spiral, persisted cursor, daily generation budget, unchanged)
+now also scans each candidate for a village (SiteSurvey.
+scanVillage: bell + beds from chunk tile entities over a 3×3-chunk
+footprint). The survey remembers the first suitable RAW site and
+walks its window to the end; a suitable VILLAGE candidate wins
+immediately (VillageMath.preferredSite, test-pinned). No second
+search system, no second budget. A village whose footprint
+intersects another faction's claims is blocked by the survey's
+existing foreign-claim respect. FOUNDING-CLAIM PRICING, named as
+the brief required: the capital's home chunk is the founding
+claim — free under Factions' founding-claim law, exactly as a raw
+founding; the remaining footprint chunks are claimed through
+FactionsHook.claimForFaction on the normal rails (live tier
+prices 25/40/50, claim caps bind), foreign-owned chunks are never
+taken by a founding, and chunks past the claim cap simply stay
+unclaimed wilderness around the town.
+
+The founding union: when seeding lands on a village, the
+village's stock record (beds, houses, bed refs), census and
+church ride onto the capital's town record (villageOrigin =
+true), the seeded purse folds into the treasury at face value and
+the seeded food at the live BREAD price, and the event is written
+to the Director book + gazette ("founded at the village of …").
+No leaning is required — being born there is the union. The only
+gift is geography: treasury, wages, Director and upkeep are
+standard from day one; village loot chests are untouched and are
+NOT faction stores unless the existing designation rails pick one.
+
+### 64.3 The village polity substrate (Amendment, 14:38)
+
+EVERY village registers as an independent VILLAGE-tier town on
+discovery — by the formation survey or by a player walking in
+(VillageManager.discoverNearPlayers, once per player per day).
+The town record carries factionId "" (no allegiance), a
+deterministic seeded name (§48 pool machinery), the bell as its
+center, and a village-stock record: beds, houses, bed refs, the
+building census, a modest purse (seeded 40–100) and food store
+(seeded 20–50, capped by beds). The VILLAGE tier sits OUTSIDE the
+population ladder (NONE/HAMLET/TOWN/CITY counts plugin citizens;
+a free village's people are vanilla villagers). The purse refills
+slowly from the village's own farm-surplus exports priced on the
+§50 rail and capped daily (villages.export-cap-value) — abstracted
+goods on the normal price rail, not a mint (VillageMath.
+dailyRefill, computed from the actual census per §64.7). An
+unannexed village stays free indefinitely: nothing decays it into
+anyone's hands, and a daily rescan (loaded chunks only; unloaded
+keeps the last count) only ever corrects its stock — destroyed
+beds drop capacity on the next rescan.
+
+Head start: village beds count as standing housing stock from
+day one (NpcManager.bedCapacityOf adds the FREE village beds —
+beds a citizen already holds as bedRef are never double-counted),
+and §62's directorAssignBeds hands standing village beds to
+unhoused citizens of the town directly. Village houses are NOT
+§52 property units (no block map, no appraisal — the same named
+exclusion as player-designated buildings): not sellable, not
+§60-maintained.
+
+### 64.4 Annexation vectors — per-vector verdicts
+
+All leaning lives in one persisted ledger per village (per
+faction, per vector), fed ONLY by real flows (VillageMath +
+VillageManager; caps per vector in config):
+
+- MONEY — BUILT. /town give <village> <amount> (leader-only)
+  moves real treasury into the village purse; points scale with
+  the gift against the village's stock appraisal (§52-style:
+  beds × 25 + houses × 60, × villages.buyout-multiple): gifts
+  totalling the full buyout price earn the full threshold.
+- FOOD — BUILT. /town givefood <village> [count] delivers the
+  edible stack in the giver's main hand into the village food
+  store. Gratitude DECAYS daily (× villages.food-decay-per-day,
+  default 0.90) — a single dump fades; sustained giving holds.
+- RELIGION — BUILT on the NPCs side (see §64.6): while a
+  faction's STATE FAITH holds the village church, that faction
+  accrues daily. NAMED GAP: the church's inscription in the
+  Faith registry as that faith's temple — and with it the §F11.1
+  holy-site consequence and §F13 pilgrimage-destination status —
+  does not exist, because neither FaithHook nor the ArgutusFaith
+  plugin's public API exposes temple registration or a
+  temple-by-location query. The church is tracked, judged and
+  displayed entirely on the NPCs side until that hook exists.
+- PROTECTION — NAMED GAP. The math exists (a capped vector in
+  the ledger), but no shipped rail reports "a defense was
+  resolved at this village" to the village layer: raid/siege
+  resolutions surface in the war machinery per-faction, not
+  per-village-place. No accrual is wired rather than a fake one.
+- TRADE — NAMED GAP. The math exists; no caravan/market rail
+  transacts with a village purse (the free-village export refill
+  is the village trading with the world abstractly, and crediting
+  it to a courting faction would be fiction). No accrual wired.
+- BUILDING — BUILT. Completed BUILDING projects inside the
+  village footprint are credited once each (persisted), valued at
+  the §21 flat reference, points scaled by the needs modifier.
+- KINSHIP — BUILT. Recomputed daily from residents: faction
+  citizens whose bedRef is a village bed; children count double.
+  The slowest, smallest vector by design.
+- PROXIMITY — BUILT. Recomputed daily from the nearest town of
+  each faction within villages.proximity-range-blocks (measured
+  from the bell), linear falloff, CAPPED at villages.
+  proximity-cap (default 30) — strictly below the annexation
+  threshold (100): geography alone can never annex (test-pinned).
+- FORCE — BUILT. Daily tracking of claim ownership over the
+  footprint: a faction holding the CENTER claim plus a strict
+  majority of footprint chunks for villages.force-days
+  consecutive days earns the seizure right, re-judged live at
+  execution.
+
+Acceptance: peaceful union needs total leaning ≥ villages.
+annex-threshold AND a lead of ≥ villages.annex-margin over every
+rival (VillageMath.peacefulLeader, test-pinned) → §49 machinery
+with the consent flag: no unrest, stock intact, annals record a
+union. Forced annexation (force conditions met, any leaning) →
+unrest for villages.unrest-days, an annals SEIZURE record, and
+the seizer's peaceful leaning is ZEROED and peace-barred
+permanently (VillageMath.zeroPeaceful + the peaceBarred list —
+a barred faction is skipped by the peaceful judge entirely).
+Execution runs through the existing §49 machinery: TownManager.
+annexError/annexTown branch to the village path BEFORE any §49
+judge reads the blank factionId (several §49 sites parse the
+victim's factionId as a UUID — a free village would throw; the
+branch is the fix, and TownStore's loader was patched to keep
+factionless village towns at all). NPC factions act through
+Director rails under §49's permission law exactly: pure-NPC
+factions autonomous (max one village annexation per pass),
+factions with ANY human member get a persisted PROPOSAL (the
+§49 queue, cap 5, /npc approveannex / denyannex) and never
+auto-execute. /town annex on a village shows the leaning state
+FIRST (printVillage: stock, census, culture, church holder,
+per-faction leaning with per-vector breakdown, force holder,
+unrest) and the confirm step names union vs seizure honestly.
+An annexed village becomes a town of the annexing faction via
+the §49/§52 remapping: stock intact, purse + food fold into the
+treasury at the live BREAD price, mayor seat vacated, tier
+recomputed on the normal ladder — §62's bootstrap sees the
+standing beds. Unrest enforcement surface, stated plainly: the
+unrest flag is consulted by §63 tourism (an unrest village is a
+crisis destination, never picked) and displayed on every village
+surface; no Director relocation/recruitment gate was wired to it
+in v1.
+
+### 64.5 Culture — copied and relayed, never originated (Amendment 2 + correction)
+
+Tyler's correction governs: "they copy and spread culture, they
+arent a centre of culture." A village NEVER originates culture:
+there is no seeded/native birth culture (the Amendment-2 draft's
+deterministic seeded pick is REMOVED); a newly registered village
+with no holder history and no nearby faction starts culturally
+BLANK. Culture lives on the town record as per-government scores
+fed by exactly two sources (VillageMath, VillageManager.
+cultureBeat, daily):
+- Heritage (past): while a faction holds the village, its
+  government accrues villages.culture-heritage-per-day. After
+  the holding ends, heritage decays very slowly toward a
+  permanent remnant floor stamped by any holding of ≥ villages.
+  culture-floor-days (floor = fraction of the holding's peak).
+- Pressure (nearby): faction towns within range contribute daily
+  proximity pressure (the proximity scan, feeding culture scores
+  instead of leaning). A held village church adds pressure
+  denominated in the HOLDING faction's government type (never
+  the faith's, never the village's). The leaning leader bleeds a
+  small contribution of its government.
+- Relay (the spread half of the correction): a village carrying
+  culture X contributes X-pressure to NEIGHBORING FREE VILLAGES
+  at × villages.culture-relay-factor — weaker than a faction
+  town, carrier not centre — and exerts NO pressure on faction
+  towns. Influence originates at factions; villages relay.
+Determination = argmax(heritage + pressure) at the daily cycle;
+ties go to heritage (the past outranks the present). The flip
+rule: pressure displaces an incumbent culture only when the
+challenger's pressure ALONE exceeds the incumbent's
+heritage-inclusive score × villages.culture-flip-margin
+(default 1.5) sustained villages.culture-flip-days (default 7)
+consecutive days; a flip never zeroes the old culture's scores —
+it becomes heritage (archaeology). Annexation does NOT wipe
+culture: allegiance changes only, the new holder's government
+starts accruing heritage from day one, and a founding/annexing
+faction inherits the copied culture as the town's local culture,
+still denominated as the original faction's government type.
+Style resolution is PER-TOWN (BuildEngine.styleResolutionFor):
+a village-scope project builds in the town's culture government;
+ordinary faction towns carry culture = founder's government
+(blank culture field → commissioner resolution), so their
+behavior is unchanged. All rates are config (villages.
+culture-*).
+
+### 64.6 The village church (approved 14:45 EST, "make it so")
+
+The vanilla church (detected by its brewing stand) is the
+village's standing religious site, UNCLAIMED at registration
+(holder = none on the town record). Presence population =
+plugin citizens RESIDENT in the village (bedRef there); vanilla
+villagers never convert and never count — with no resident
+citizens, the pulpit waits for a congregation and no faith can
+hold the church. A faith earns the church at adherent share ≥
+Faith's presence threshold (villages.church-presence-percent,
+default 10 — the §F9 yardstick), adherents arriving only via
+shipped rails (resident citizens' faith, read from NpcRecord /
+FaithHook). Displacement: a challenger must meet the threshold
+AND strictly exceed the incumbent's share → a CONTESTED
+rededication interval (villages.church-contested-days, default
+2) with presence accrual paused for both sides → the challenger
+holds. A seizing faction rededicates by force toward its own
+state faith (the §F4 trophy practice, carried inside the
+seizure's contested interval). The church drives the RELIGION
+annexation vector ONLY for faction(s) whose state faith is the
+holding faith; if none, it drives no vector (it is still a
+tourism draw, §64.8). Culture ruling: the church is never a
+culture source — its architecture stays the village's, and any
+pressure from it is denominated in the holding faction's
+government type; an unclaimed church exerts and accrues nothing
+(test-pinned). Parity: /town village, /town needs and the /town
+annex display all show the church holder (faith name + the
+state-faith faction if any, contested state included) via
+VillageManager.churchHolderFactionLine. The Faith-registry
+inscription gap is named at §64.4 RELIGION.
+
+### 64.7 The building census (fold-in, 14:45 EST)
+
+"No building stays scenery": at registration (and each loaded
+rescan) the village's buildings are inventoried into the census
+on the stock record. Detection basis, stated honestly: tile
+entities carry the bell (civic anchor = the town center
+reference — planning, leaning and culture ranges measure from
+it), beds, the church (brewing stand) and the library (lectern);
+a bounded block scan over the footprint's ground band counts the
+workstations (smithing table / blast furnace / grindstone →
+smithy, loom → shepherd, barrel → fisherman, smoker → butcher,
+cauldron → tannery, fletching table → fletcher, stonecutter →
+mason, cartography table → cartographer, composter → farms) and
+farmland (farm plots = max(composters, ceil(farmland / 40)));
+houses are bed clusters; animal pens are approximated from
+livestock counts (≥ 4 animals → pens). Each type has its role on
+existing rails: farm plots → food production + farmer workplace
++ Director food security; pens → livestock trickle + workplace;
+shepherd → wool; fisherman → fish; butcher → food supply at
+better yield; tannery → leather; fletcher → arrows; mason →
+building material + vernacular repairs; library → §63 minor
+draw + institution credit; cartographer → exploration credit +
+minor draw; the bell → civic anchor. Two earn registry-level
+status beyond a role, and only two besides the church: the
+SMITHY registers as the town's smithing industry site (its
+mechanical teeth are planning credit + the export refill — §56
+industries are role-based, so a staffed smith citizen produces
+whether or not a project built the smithy), and the BELL is the
+town center reference. DIRECTOR PLANNING RULE: in an annexed or
+founded-upon village the Director counts what already stands
+BEFORE queueing — BuildEngine.completedCountForTown adds census
+credit (smithy ≥ 1 counts as a standing SMITHY, library ≥ 1 as
+a standing LIBRARY), so a village with a smithy never gets a
+duplicate smithy project queued ahead of real needs. Village
+buildings remain functional roles, NOT §52 property units. The
+free-village refill is computed from the actual census (farms +
+smithy refill faster than three houses and a well), and the
+census shapes COURTSHIP: the needs modifier (villages.
+needs-modifier, default 1.5) multiplies accrual of vectors
+supplying what the village lacks — FOOD into a farmless village,
+BUILDING/TRADE into a smithless one (VillageMath.needsModifier,
+test-pinned).
+
+### 64.8 Blank villages build in vanilla vernacular (refinement, 14:45 EST)
+
+A culturally blank village resolves to VERNACULAR: builds use
+the village center's biome palette (desert/badlands → sandstone,
+snow/frozen → spruce + snow, taiga → spruce + cobble, savanna →
+acacia, jungle → jungle + mossy cobble, default plains oak +
+cobble — VillageMath.vernacularPalette). No §19 layout is
+imposed and NO signature landmark is ever started in a blank
+village (landmarks are cultural statements; BuildEngine refuses
+the signature template outright, and the queue's bills are
+vernacularized so contracts ask for the palette primary the
+build actually consumes; a started project carries a vernacular
+stamp so §52 appraisals price the palette too). This is
+deliberately NOT a §19 table row: blank is the absence of
+influence, not a designed culture. The moment a culture is
+copied, the NEXT project builds in that culture's §19 row;
+existing vanilla buildings are never restyled retroactively.
+NAMED LIMIT: placement reuses the template geometry with the
+palette substituted over it (walls/floors in palette materials,
+structural stones in the palette secondary) — free-form organic
+vernacular extension is not implemented. A held church adds the
+scaled-down VILLAGE_SIGHT draw (weight 1) to §63 tourism for the
+village, as do a standing library or cartographer's; tourist
+spend at a free village lands in the village purse.
+
+### 64.9 Files (per tree; src identical except the plugin.yml version line)
+
+NEW logic/VillageMath.java (names/stock/leaning/acceptance/
+seizure/church/culture/style — all pure), NEW VillageManager.java
+(registration, discovery, daily beat, church + culture beats,
+founding union, village annexation, Director village pass, gift
+rails, leaning display), NEW TEST logic/VillageMathTest.java
+(30 cases). MODIFIED model/Town.java (§64 fields, round-trip,
+pre-1.5.22 maps load clean), store/TownStore.java (village day
+watermark; loader keeps factionless village towns), build/
+SiteSurvey.java (VillageScan + survey village preference),
+build/BuildEngine.java (per-town style resolution, queue gov +
+vernacularized bills, census planning credit, billForProject),
+NpcManager.java (manager field/accessor, survey village capture,
+founding-union call, bed capacity + village bed assignment,
+§61 reserve + housing queues priced in the town's build gov,
+daily + decisions-pass village calls), TownManager.java (§49
+village branches + skip, holder-change hook), TourismManager.java
++ logic/TourismMath.java (VILLAGE_SIGHT draw, free-village
+destinations, purse credit), command/TownCommand.java (village
+briefing, give/givefood, annex village flow, list/needs guards),
+resources/config.yml (villages: section), pom.xml + plugin.yml
+(1.5.22 / 1.5.22-hybrid1). Tests: 830/830 per variant (799
+baseline + 31 new), both trees. Staged to staged-villages/ with
+SHA256SUMS.txt. Nothing deployed, no server restarted, no
+GitHub push.
+
+## 65. Sustainability (NPCs 1.5.23 / 1.5.23-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler's orders (main chat): 2026-11-29 15:19 EST — "just make
+it sustainable actually"; emphasis 2026-11-29 15:20 EST — "make
+the cities sustainable so they can exist over time." Design
+brief: SUSTAINABILITY-DESIGN.md. The target: at CITY scale (20
+citizens) a competently run town breaks even or better on
+OPERATING account — and not just in a good week: the emphasis
+raises the bar to INDEFINITE persistence. The well-run reference
+city carries a modest positive operating margin (+5–15%), and a
+30-day bad-month stress ledger (named shocks) must end with the
+city intact. Sustainability is EARNED: a badly run town still
+drains and stalls at the reserve floor. No conjuring — every
+income credit traces to real goods, real sales, real taxes,
+rent, citizen spend, or tourism.
+
+### 65.1 The audit (why the gap was smaller than the projection)
+
+The capital growth projection priced the wage at its face:
+20 citizens × 25/day = 500 out, against industry sales of ~26 —
+a ≈ −450/day operating gap. The code audit found the projection
+missed the §16 loop: a paid, fed faction citizen spends 80% of
+income daily (`purse.spend-fraction-of-income: 0.80`; food 40 /
+goods 35 / services 25), and PurseMath.route lands ALL of it in
+the faction treasury the same day. The wage is therefore not a
+25/day leak: the true per-citizen loop cost is the retained 20%
+(citizen savings — by design; partially recovered later via rent,
+the weekly purse tax, and death estates) plus the burned admin
+fee (1/day). The honest pre-§65 city gap was ≈ −195/day, driven
+by claim upkeep (~140/day, ArgutusFactions — EXTERNAL to this
+plugin, carried as an external ledger line), the admin sink, the
+retention drag, and thin industry income: at output 8/worker a
+staffed worker grossed ≈ 4.4/day. §65 closes the gap from the
+production side, per the brief's lever order. The 25/day wage is
+NOT moved (§65.4).
+
+Sell-through audit: the §56.3 caps are per item per faction per
+day. At the fascist/collective 2% cap, a mid-size market
+(day-start quantity ≈ 3,000) passes 60 units/item/day — LESS
+than one day of tuned production — so the two most disciplined
+governments could not sell what they honestly produced; backlog
+accumulates in the stock ledger permanently. That is the one
+locked table §65 moves (§65.4).
+
+### 65.2 The reference ledgers (logic/SustainabilityMath, proven by SustainabilityMathTest)
+
+Reference town: a FASCIST capital at CITY scale — 20 citizens,
+19 staffing industries (material: 4 miners, 6 woodcutters,
+3 diggers; food: 3 farmers, 1 baker, 1 fisher, 1 hunter),
+1 civic hand (builder). Prices are the 2026-11-29 live Divinity
+reads (cobblestone 0.47, oak log 0.74) with gravel at a
+conservative assumed 0.35. Food industries feed the food chest
+in full (resilience, not income — food surplus sales ≈ 0 in
+practice). Claim upkeep 140/day is the external ArgutusFactions
+line. Rent: town units priced at the §53 fascist cap (4) via
+§65.3 lever 4. Tourism at shipped §63 rates (≈ +5/day for a
+capital city — counted, not inflated).
+
+GOOD DAY, healthy market (day-start quantity ≈ 6,000; the §65
+4% cap passes 240 units/item):
+
+  OUT  wages 547.5 (19 staff × 27.5 — the §57 fascist floor ×1.10
+       — + 1 × 25) · admin sink 20 · claim upkeep 140 (external)
+       · bought food 0                                    = 707.5
+  IN   §16 spend-back 438.0 (0.80 × wages) · industry sales
+       226.2 (cobble 123 × 0.47 = 57.8 · oak logs 184 × 0.74 =
+       136.2 · gravel 92 × 0.35 = 32.2 — every line under its
+       guardrail cap) · rent 80 (20 × 4) · tourism 5       = 749.2
+  NET  +41.7/day — margin +5.9% of spend, inside the +5–15% band.
+
+THIN-MARKET SENSITIVITY (quantity ≈ 3,000; cap 120/item): sales
+177.4, NET −7.1/day (−1.0% of spend). Thin markets compress the
+margin to ≈ break-even; the treasury buffer and the §65.5
+runway rule carry those stretches. Named honestly: the margin
+is market-dependent, by design.
+
+BADLY RUN (same 20 citizens, Director AI off — industries
+unstaffed, food bought on contract at 80/day, rents drifting at
+the §52 default 2, no visitors): OUT 740 (wages 500 flat, admin
+20, upkeep 140, bought food 80) · IN 440 (spend-back 400, rent
+40, industry 0, tourism 0) · NET −300/day. From a 2,500 treasury
+it hits the reserve floor in ~6 days and stalls in consolidation
+/ strike-quit pressure exactly as before. Sustainability is
+earned, not granted.
+
+BAD MONTH (30 days on the good-day base, start treasury 2,500;
+SustainabilityMath.stressMonth): named shocks — days 4–10 the
+main output's (oak logs) price drops 40% (−381); days 9–15 the
+food industries fail (the town's food reserve covers days 9–11;
+§21/§50 contract food bought days 12–15 at 80/day, −320); day 12
+a citizen dies and day 20 one quits (each a 3-day vacancy at
+−9/day net — lost sales net of the saved wage-loop cost — plus
+one 50 hire fee; replacements land days 15 and 23; population
+and the qualifying count dip to 19 during vacancies, so CITY
+flickers to TOWN mid-month and recovers — "recovering or held"
+per the brief); days 22–28 a disrupted week halves industry
+income (−792). Total shocks ≈ −1,647 against +1,251 of base
+margin: month net ≈ −397, closing treasury ≈ 2,103 — above the
+reserve floor (≈ 526 at the closing balance), minimum treasury
+≈ 2,020, population and qualifying back at 20. The city ends
+the bad month intact. The same month on the badly-run base ends
+below the flat floor (pinned by test).
+
+### 65.3 The levers (in the brief's order)
+
+1. PRODUCTION VALUE — `director.industry-output-per-worker`
+   8 → 28 (config default; §65.4). A staffed worker now produces
+   a full NPC workday of goods (≈ 15/day gross at staple prices,
+   before the §16 recovery) — still far below a player's
+   gathering rate.
+2. GOVERNMENT PRODUCTION CHARACTER — SustainabilityMath.
+   govOutputMult, applied in industryProduction on the same
+   multiplier seam as the §57 union state: fascist 1.10
+   (production discipline), technocracy 1.10 (efficiency),
+   junta 1.05 (drilled labor), collective 0.95 (equalized pace —
+   its road is the low burn, §65.6), warband 0.90 (raider
+   economy), all others 1.00.
+3. SELL-THROUGH — fascist/collective market cap-pct 2 → 4
+   (§65.4). 4% keeps them the tightest sellers in the §56.3
+   table (oligarchy 12); the 70% floors, the universal 25%
+   floor, and the 15% global ceiling are UNTOUCHED — the
+   anti-crash law stands.
+4. RENT AT CAP, ACTUALLY COLLECTED — RentPolicyMath.townRent:
+   a TOWN-owned unit with NO owner-set rent, in a town whose
+   Director AI is enabled, under a CAPPED §53 regime, is priced
+   at the government's cap (the town acting as landlord under
+   its own law — a Director behavior, gated on the town AI).
+   Owner-set rents, FREE, SOCIALIZED, FORMULA and
+   UNENFORCEABLE regimes resolve exactly as before.
+5. RECOVERY RAILS — MEASURED, DELIBERATELY NOT TUNED. The §16
+   spend fraction and splits are audit-locked (A-4); they
+   already recover 80% of wages same-day. Named in this section
+   as measured-and-untouched.
+6. TOURISM — counted at shipped §63 rates (≈ +5/day for a
+   capital city). Not inflated, not tuned.
+7. THE WAGE — NOT MOVED. The gap closes without it (healthy
+   +5.9%, thin ≈ break-even behind the runway guard).
+
+### 65.4 Locked numbers moved (named, per the brief — silence would mean none)
+
+- `director.industry-output-per-worker`: 8 → 28 (config
+  default). Why: 8 was tuned when industry was a 1.5.18
+  side-loop; at ~0.55/unit a worker grossed ≈ 4.4/day against a
+  25/day wage, making the production road arithmetically
+  impossible. 28 is the production-side fix the brief ordered
+  first.
+- §56.3 market cap-pct, fascist and collective: 2 → 4
+  (MarketPolicyMath.defaultPolicy + config.yml market-policy).
+  Tyler's 12:54 "fun to the max" table is the locked source.
+  Why: at 2% a disciplined government cannot sell one day's
+  honest production of its staple in a mid-size market —
+  discipline read as poverty, not prudence (§65.1). Floors,
+  the universal floor clamp and the global ceiling from the
+  same table are unchanged.
+NOT moved: the 25/day base wage; the §16 spend fraction/splits;
+the §53 rent caps; the §56 floors and global ceiling; every
+other government's cap.
+
+### 65.5 Resilience — the runway rule (a Director priority rule, not new money)
+
+SustainabilityMath.dailyNetBurn = citizens × (wage × (1 −
+spendFraction) + adminFee) − yesterday's MEASURED industry
+income (the §56 revenue books, day = dayIndex − 1, Divinity +
+contract fields). runwayDays = treasury ÷ burn (burn ≤ 0 →
+unbounded). GrowthLoopMath.decide gains the runway gate (config
+`director.sustainability-runway-days`, default 30; 0 disables):
+when the Dashboard's runway is below the threshold — and the
+town is not already in consolidation/advisor mode — the plan
+keeps SECURE_FOOD, SECURE_HOUSING, ASSIGN_JOBS and (VICEROY)
+FOUND_STATE_COMPANY, and pauses GROW_POPULATION,
+EXPAND_TERRITORY/QUEUE_CLAIM and QUEUE_INSTITUTION with a pause
+reason naming the runway days, until the buffer rebuilds. Plan
+gains a runwayMode flag; Dashboard gains the runwayDays input
+(computed in NpcManager.dashboardFor). Turnover absorption is
+the shipped housing slack + recruitment chain, modeled in the
+stress ledger as a 3-day replacement lag. Price-swing
+absorption is BOTH named mechanisms: the treasury buffer (this
+rule) AND a diversified production mix at city scale (the
+reference town sells three staples under three separate caps —
+a one-good price shock costs it a third of sales, not all).
+
+### 65.6 Per-government roads (SustainabilityMath.roadOf — asserted complete for all 11)
+
+  fascist     production discipline — output ×1.10, a 70% price
+              floor, volume sold carefully under a tight cap
+  collective  the low burn — equalized wages, food ×0.90,
+              socialized rent to the town pool, output ×0.95
+  technocracy efficiency — output ×1.10, dynamic market caps,
+              formula rents it cannot fudge
+  oligarchy   trade margins — the widest cap (12%), free rents
+              to 10, the landlord skim (easiest road)
+  republic    rents + visitors — free rent to the 10 cap, an 8%
+              cap, open visitor trade
+  monarchy    tenant dues — capped rent plus the 25%
+              player-landlord skim to the crown
+  feudal      the monarchy's dues at a manor's pace — food
+              ×0.95, liege skim
+  theocracy   pilgrims — temple tourism, food ×0.90, guild
+              stability (no strikes)
+  junta       command economy — §58 requisition at 0%
+              compensation cuts its food/material bills; unions
+              banned; output ×1.05
+  warband     minimal overhead — cheap hires (0.85), no purse
+              tax, burst selling two passes a day, output ×0.90,
+              food ×1.10 (hardest of the treasury governments)
+  anarchist   no treasury to drain — faction-owned citizens do
+              not exist; sustainability is personal, purse by
+              purse (named honestly: no town loop to sustain)
+
+### 65.7 Files (per tree; src identical except the plugin.yml version line)
+
+NEW logic/SustainabilityMath.java (gov output multipliers +
+roads, burn/runway, the operating Ledger + GoodLine, the
+stress-month simulator), NEW TEST logic/SustainabilityMathTest.
+java (8 cases: both ledgers, the thin-market sensitivity,
+no-income-from-nothing, the bad month intact, the badly-run
+month dead, runway math, government character). MODIFIED logic/
+GrowthLoopMath.java (Dashboard + runwayDays, Plan + runwayMode,
+the runway gate in decide), logic/MarketPolicyMath.java (the
+§65.4 cap move), logic/RentPolicyMath.java (townRent), NpcManager.
+java (dashboardFor runway from yesterday's measured industry
+income, both decide call sites pass the threshold,
+industryProduction gov multiplier, propertyRent town-as-landlord
+pricing), resources/config.yml (output 28, runway key, cap
+defaults), pom.xml + plugin.yml (1.5.23 / 1.5.23-hybrid1).
+Tests updated for the named moves: MarketPolicyMathTest (table
++ worked caps), GrowthLoopMathTest (+3 runway cases),
+DecisionCadenceMathTest + GrowthLoopMathTest (Dashboard
+constructors), RentPolicyMathTest (+1 townRent case). Tests:
+842/842 per variant (830 baseline + 12 new), both trees. Staged
+to staged-sustainability/ with SHA256SUMS.txt. Nothing deployed,
+no server restarted, no GitHub push — the batch waits for
+Tyler's word, and the two §65.4 moves ride in it named.
+## 66. Injury, healing & taverns (NPCs 1.5.24 / 1.5.24-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler's orders (main chat): 2026-11-29 15:33 EST — "let npcs get
+injured and taken to a hospital/healing station to get healed";
+2026-11-29 15:33 EST — "let them die after a couple times getting
+injured." Recovery law settled 2026-11-29 15:34 EST — "they can
+heal slowly on their own, hospital/healing station speeds it up."
+Industry addition 2026-11-29 15:35 EST — "add it into industry as
+well, so companies and individuals can setup hospitals to make
+money" and "based on gov type." Tavern addition 2026-11-29 15:36
+EST — "add taverns to industry as well"; clarification 2026-11-29
+15:38 EST — "i meant, taverns get a bonus just like hospitals
+speed up healing." Design brief: INJURY-DESIGN.md.
+
+### 66.1 Injury — real dangers, no death dice
+
+Each working citizen's day carries an injury chance set by the
+danger of the work itself (logic/InjuryMath.dangerFor), times an
+exposure multiplier from town facts (a force-held town ×1.5; a
+faction at war ×1.5 for guards, ×1.15 for everyone else):
+
+  HOT  0.018/day  MINER, DIGGER (underground industry)
+       0.016/day  GUARD (arms; the hunter industry)
+  WARM 0.010/day  WOODCUTTER, FISHER, BUILDER, HAULER
+  MID  0.006/day  FARMER, BAKER
+  COOL 0.002/day  SHOPKEEPER, BANKER, BROKER, TEACHER, HEALER,
+                  PRIEST, AMBASSADOR
+  —    0          RESIDENT (not working — never rolls)
+
+Children, prisoners, the already-injured and citizens away on
+§63 trips do not roll. Severity off one roll: MINOR 60% /
+SERIOUS 30% / GRIEVOUS 10%. At §65's reference-city trade mix
+(≈8 hot, 8 warm, 4 mid/cool of 20 citizens) the town sees ≈0.25
+injuries/day — about 7 a month, nearly all temporary. There are
+no random death dice anywhere in §66: death comes only through
+§66.4's rule, judged on facts.
+
+### 66.2 The injured state
+
+Injury rides the citizen record (§63's field pattern, not the
+NpcState enum — a citizen can be both ON_STRIKE-track and hurt,
+and the record keeps the two apart): injCount (the permanent
+mark), injDays (days of recovery left), severity, the care path
+actually received, the care town and the serving station. While
+injured a citizen does no work: excluded from §56 staffing, from
+§37 away-work, from §63 departures. Their role is kept — they
+return to it. The wage/food rule, NAMED (the brief demanded it be
+named, not silently invented): the SICK-PAY RULE — the injured
+EAT as usual (food draw unchanged); the wage pauses and a
+half-wage sick stipend (`injury.stipend-fraction` 0.5, §57's
+strike-stipend precedent) is paid by the usual payer; injury
+days are EXCUSED — they never accrue unpaid days, never progress
+a strike, never risk a quit. A stipended, fed, bedded injured
+citizen still counts toward the tier ladder (housed + fed +
+paid, §62's rule, with the stipend as the pay).
+
+### 66.3 The healing station
+
+A healing station is a completed HOSPITAL project — Director-
+buildable (the planner queues one per town at TOWN/CITY tier,
+§66 files) or player-designatable (`/npc` hub → Designate:
+HOSPITAL; capacity = the build's counted beds). A built hospital
+carries `injury.hospital-beds` (4) beds. A station is STAFFED
+when the town has an ACTIVE, uninjured HEALER citizen; unstaffed
+it still shelters (better than home, worse than treatment).
+Transport is the §37 pattern: nobody teleports — a sister town's
+staffed hospital is an OPTION on the same-faction road (§58's
+kinship), priced at +1 road day in the recovery total, never a
+requirement. Routing order: the government's preferred door
+(§66.9), staffed home station, temple, unstaffed home station,
+sister-town staffed station, home. The temple door: a completed
+temple-family building (or a §64 village church) plus a PRIEST
+in residence, NPCs-side exactly like §64's church (no Faith-
+plugin surgery; the registry is untouched). The temple serves
+the faithful — a citizen with a faith, and in a theocracy every
+citizen of the state. Where each door is better: the hospital is
+throughput and trauma (the fastest mend, the third-strike
+gamble); the temple is the faith town's system (slower than a
+staffed ward, faster than an unstaffed one, and the only door
+some governments route first). A town may hold both; the §66.9
+table decides which is tried first.
+
+### 66.4 The mark — the third strike
+
+The injury count is persistent and never decreases. Frailty:
+each prior injury multiplies the next recovery by ×(1 + 0.5 ×
+prior). THE DEATH RULE, in plain words: a citizen walks away
+from two injuries. The THIRD injury kills them — unless a
+staffed hospital or a temple takes them in, and even then
+survival is a gamble: 0.25 + 0.5 × the government's care quality
+(HealthMath's table, reused — §66 does not fork it) + the
+government's triage bonus (Technocracy +0.10; fascist ≈0.60,
+technocracy ≈0.80, warband ≈0.43). A hospital building WITHOUT
+a healer does not carry the gamble — shelter is not treatment.
+A FOURTH injury always kills; no building and no roll saves
+them. The station's effect on the fatal odds is therefore
+explicit: staffed care (hospital or temple) is the ONLY thing
+that turns a third strike from certain death into a gamble, and
+the gamble's odds are the care-quality formula above. Death
+itself is the existing machinery — dieNaturally: the death
+waterfall, the memorial ledger, succession and the annals. No
+new death code was written.
+
+### 66.5 Recovery — the settled law
+
+Tyler's 15:34 law is the section's spine: baseline recovery is
+natural and slow EVERYWHERE — no building, healer or transport
+is required, and nobody stays injured forever. Care is an
+accelerator, never a gate. Recovery days = severity base
+(MINOR 2 / SERIOUS 5 / GRIEVOUS 10) × frailty × care multiplier
+× government quality factor (1.2 − 0.4 × quality), +1 road day
+when care is in another town:
+
+  care path          day multiplier   SERIOUS, no prior, fascist (q .70)
+  home               ×1.00            5 days
+  station, unstaffed ×0.70            4 days
+  temple             ×0.55            3 days
+  station, staffed   ×0.35            2 days
+
+A no-hospital town is therefore VIABLE — its people mend at
+home, at the temple, or down the road — but slower and more
+fragile: longer absences, and a third strike at home is death
+where a hospital town rolls the gamble. Town healing capacity
+is a Director/Town Needs fact (§66.7), planned like food and
+housing, never a hidden gate.
+
+### 66.6 Transport — nobody teleports
+
+Care away from home rides the §37 clock, the same simulation
+that carries tourists and exploration parties: the injured
+citizen is simply elsewhere until they return, and the road
+costs +1 day in the recovery total (§66.5). There is no carrier
+entity and no chunk is ever force-loaded to move one — the
+§37/§60 rule holds. Inter-town transport exists ONLY as the
+§66.3 routing option (same faction, receiving station staffed,
+a bed free); it is never a requirement, because §66.5's law
+guarantees the home road always exists. A citizen injured while
+their town has no care at all heals at home at the home rate —
+slower, and (on a third strike) deadlier, but never stuck.
+
+### 66.7 Surfaces — parity
+
+Citizen panels (NpcHub roster + detail) and `/npc list` print
+the SAME injury line (HealingManager.injuryLine): current
+injury, severity, days left, care path, and the persistent
+count; a healed citizen with a mark shows "Injuries survived:
+N". Town Needs (TownHub panel + `/town needs`) gains a Care
+section from the same NeedsMath.CareNeed record: hospital beds
+standing/free, healer staffed or not, temple door open or
+closed, citizens abed now, and the tavern's presence/state/
+operator. Care is REPORTED, never gated: NeedsMath's allMet
+verdict ignores it (pinned by test) — under §66.5 a hospital-
+less town is not an unmet need, it is a slower town.
+
+### 66.8 Healing as an industry
+
+A station's operator is read off the §52 books: the largest
+live investment position on the HOSPITAL project operates it
+(companies and players invest through the existing /invest
+rails — HOSPITAL and TAVERN join the planner queue, so they are
+investable like any queued build); a designated station is its
+designator's business; an unfunded public build is the TOWN's,
+operated publicly. Citizens operate through the NPC companies
+they run (§56.5) — §52 honestly has no personal citizen
+position rail, so none is invented here. Fees are REAL transfers
+on one rail, charged once per treatment: severity base (MINOR
+10 / SERIOUS 25 / GRIEVOUS 50 — §65's prices, a serious injury
+is a day's wage) × the government's fee posture. The payer is
+the §66.9 split: patient purse and/or faction treasury, and
+under anarchist mutual aid the town pool covers a broke
+patient's remainder. A payer who cannot pay goes into NO debt —
+the provider absorbs the shortfall; no debt machinery is
+invented for a hospital bill. Home care charges nothing (there
+is no provider). Fee destinations: the operator's own rail
+(company treasury / player wallet), or the §52 town pool for a
+public station and for the temple (the faith's upkeep fund),
+where the §52 protocol pays the project's investors their
+shares and the remainder reaches the treasury — operator income
+and payer cost are the same coins from two sides, as §65
+requires. Three doors, one recovery law: public station, private
+clinic and temple all feed the same §66.5 recovery math; they
+differ in speed (§66.5 table), in who is paid, and in which the
+government routes first (§66.9) — never in the law itself.
+
+### 66.9 The per-government healthcare table
+
+Consistent with §53 rent, §56 guardrails, §57 unions and §58
+requisition — the same governments, the same characters.
+(Operate / patient share of fee / fee posture / temple routed):
+
+  fascist      STATE ONLY / 0% / ×1.0 / no — state hospitals,
+               treasury pays, private practice banned (private
+               stations stand but are never routed a patient)
+  collective   STATE ONLY / 0% / ×1.0 / yes, after the ward —
+               state wards, free at the point of care, tax-funded
+  technocracy  STATE ONLY / 25% / ×0.8 / no — state-run,
+               efficiency-priced, data-triaged (+0.10 survival)
+  junta        STATE ONLY / soldiers 0%, civilians 100% / ×1.0 /
+               no — military triage: guards take beds first
+  theocracy    FAITH FIRST / adherents 0%, non-adherents 100%
+               at a secular station / ×1.0 / yes, first — the
+               temple IS the system; offerings/tithe carry the
+               faithful (state-borne on NPCs' rails)
+  monarchy     MIXED / 50% / ×1.0 / yes — crown-chartered
+               provision, the crown's charity covers half
+  republic     MIXED / 50% / ×1.0 / yes — mixed provision,
+               split payer, regulated fees
+  feudal       MIXED / 50% / ×1.0 / yes — manor and church
+               provision; dues already paid cover half the coin
+  oligarchy    PRIVATE FREE / 100% / ×1.25 / yes — private
+               clinics, patient pays, market prices
+  warband      ANY / 100% / ×1.0 / yes — a camp surgeon if
+               anyone bothers; coin or kind, no system
+  anarchist    ANY / 100% / ×1.0 / yes — voluntary and mutual;
+               the town pool covers a broke neighbour's share
+
+### 66.10 Taverns — the parallel accelerator
+
+Tyler 15:36: "add taverns to industry as well." Tyler 15:38:
+"i meant, taverns get a bonus just like hospitals speed up
+healing." A tavern is an ACCELERATOR building, parallel to the
+hospital: the hospital speeds the body's recovery; the tavern
+speeds the town's social economy. A TAVERN is a §56 industry
+type on the hospital's rails: Director-built (planner, HAMLET
+up, one per town — the ascetic doctrine removes it with the
+market row, temperance being that doctrine's point) or player-
+designated (capacity = counted seats); operated per the §52
+books exactly like a hospital (§66.8's derivation). Staff: the
+barkeep is a SHOPKEEPER citizen — the honest equivalent in the
+existing role set; no new role is invented. Stock: a built
+tavern draws `tavern.stock-food-per-day` (2) food units from the
+town's real food chest daily — farm and baker supply, nothing
+conjured; a dry chest or no barkeep means a CLOSED tavern and
+no bonus that day. A §64 census tavern (brewing stand read per
+§66.12's heuristic) keeps its own hours on the village's own
+stock. THE BONUS, with its rates named:
+
+  channel   no tavern                tavern open
+  spending  §16 fraction 0.80        0.90 (bonus +0.10, cap 0.95),
+            of income                  and the services share lands
+                                         in the tavern till, not the
+                                         generic services channel
+  tourism   stay 1–2 days,           stay +1 day, stay-day cap
+            cap 15/day                 ×1.5 (22.5); TAVERN is a §63
+                                         draw (weight 2, level with
+                                         MARKET); the spend lands in
+                                         the till / village purse
+  arrivals  growth chain ≤ 3         +1 chain round per pass, and
+            rounds/pass                one bonus hire in the main
+                                         pass — same fee, same gates
+
+Trip-report barks: the tavern is a §63 headline draw ("the
+tavern"), so returning tourists talk about it on the EXISTING
+bark rails — flavor, not a new system.
+
+### 66.11 §65 reconciliation
+
+§66 was priced against §65's shipped economy and does not move
+any of its numbers. (1) Injury volume at the reference mix
+(§66.1) is ≈7 injuries/month in a 20-citizen city, of which
+third-strike deaths are ≈0–1/month in the first year (counts
+accumulate at ≈0.35/citizen/month; the gamble then saves most
+of the rest in a hospital town) — inside §65's bad-month
+envelope of 2–3 total losses/month, which already prices
+deaths and quits from all causes. (2) Absence cost: ≈28
+worker-days/month unassisted (≈1 worker out on a given day,
+≈5% of production) against §65's +5.9% good-day margin — the
+margin absorbs it in a no-hospital town and a staffed hospital
+halves it (care table, §66.5); the runway rule (§65) already
+pauses expansion when the buffer thins, whatever thinned it.
+(3) Fees move money, they do not mint it: a treated injury
+redistributes 10–62.5 (purse/treasury → operator/pool) inside
+the same economy §65 audited; public-station fees land in the
+§52 pool and return to the treasury net of investor shares.
+(4) The tavern's spending channel raises the §16 return from
+0.80 to 0.90 of wages in a tavern town, but the services share
+(25% of spend) then lands with the tavern OPERATOR: a private
+tavern is an honest leak from the treasury's loop (the
+operator's business income — §65's no-tavern ledger stands as
+the baseline), a public tavern keeps the coin in the pool. No
+§65 figure is restated; tavern towns trade treasury margin for
+arrivals and tourism exactly as §66.10's table prices it.
+
+### 66.12 Government posture for taverns — the named decision
+
+DECISION: taverns run UNIFORM — no per-government tavern table.
+Named, not an oversight: (a) the healthcare table exists
+because governments genuinely differ on who may heal and who
+pays for care; no order Tyler gave differentiates governments
+on drink, and inventing eleven temperance postures would be
+§66 writing law Tyler never made. (b) The one doctrine that
+speaks to it — ascetic — already acts (the planner removes the
+tavern with the market row, §66.10). (c) Every government keeps
+its character through the rails that already exist: who may
+OPERATE follows §66.8's §52 derivation everywhere, and a
+government that wants no private taverns has the §53/§56 tools
+it already has. If Tyler later wants temperance law, it slots
+in as a GovCare-shaped table beside §66.9 without touching the
+accelerator math. Census note (Tyler 15:36): a free village's
+tavern earns its purse on the §63 rail (tourist spend, with the
+tavern bonus, lands in the village purse), and the §64 census
+credits a standing tavern to the Director like the smithy —
+completedCountForTown grants the TAVERN credit to village-
+origin towns, so no duplicate is ever queued. The census reads
+a tavern as: a second brewing stand in the village, or a
+brewing stand among ≥3 barrels (the first brewing stand is the
+cleric's — the church). Named heuristic, stated here: the
+census never credits a building it cannot point at.
+
+### 66.13 Files (per tree; src identical except the plugin.yml version line)
+
+NEW logic/InjuryMath.java (danger table, exposure, severity,
+recovery math, the third-strike rule, fees, the 11-government
+GovCare table), logic/TavernMath.java (the three accelerator
+channels), HealingManager.java (stations from completed
+projects + §52 operator derivation, the daily pass — recovery,
+tavern stock, injury routing, fees — and the parity summaries),
+TEST logic/Section66Test.java (20 cases) + NeedsMathTest care
+case. MODIFIED model/NpcRecord.java (injury fields, absent-safe),
+store/TownStore.java (lastHealingDay watermark), logic/
+Templates.java (HOSPITAL 9×7×4 + ward beds, TAVERN 7×5×3 +
+barrels/brewing stand), logic/BuildMaterials.java (both bills),
+logic/TownPlanner.java (TAVERN HAMLET+, HOSPITAL TOWN/CITY),
+logic/BuildingValidator.java (designated capacity: beds/seats),
+logic/TourismMath.java (TAVERN draw + DestFacts.tavern),
+TourismManager.java (injured don't travel; tavern stay/spend;
+till routing), logic/NeedsMath.java (CareNeed + Report.care),
+NpcManager.java (healing manager + daily/decision calls, the
+sick-pay wage branch, §66.10 spend channel in the wage loop,
+staffed/away-work exclusions, growth-chain tavern round + bonus
+hire, designate builder-id, needs report care), build/
+SiteSurvey.java (tavern census heuristic), build/BuildEngine.
+java (TAVERN census credit), gui/NpcHub.java (citizen injury
+lines; HOSPITAL/TAVERN designatable), gui/TownHub.java (Care &
+Tavern needs row), command/TownCommand.java (Care section),
+command/NpcCommand.java (/npc list injury line), resources/
+config.yml (injury + tavern sections), pom.xml + plugin.yml
+(1.5.24 / 1.5.24-hybrid1). Tests: 863/863 per variant (842
+baseline + 21 new), both trees. Staged to staged-injury/ with
+SHA256SUMS.txt. Nothing deployed, no server restarted, no
+GitHub push — staging only, per batch discipline; §66 rides
+the next cumulative train with §65 (1.5.23) on Tyler's word.
+
+## 67. Interface parity — one law, both doors (NPCs 1.5.25 / 1.5.25-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler's order (main chat, 2026-11-29 16:06 EST): "Fix them all."
+The full interface-parity audit of 2026-11-29 (parity-audit-
+20261129.md; per-plugin evidence parity-audit-parts/npcs.md)
+found 54 violations in NPCs (V-01…V-54) plus three twin-tree
+divergences (D-1…D-3). §67 closes all 54: every surface now
+exists on both legs — GUI panel and text command — running the
+SAME manager calls, the same data, and the same gates. No rule
+changed anywhere; where the legs disagreed on strictness, the
+stricter or audit-canonical rule won and is named below. New
+GUI surfaces that need a typed name ride a chat prompt
+(gui/ChatPrompt.java: the next chat message is the answer,
+"cancel" abandons, the callback runs on the main thread).
+Where a GUI cannot take a free number, it steps a fixed ladder
+printed on the button (logic/GuiSteps.java — the house
+constrained-parameter pattern; the constraint is disclosed,
+never hidden).
+
+/npc core. V-01: the hire row iterates NpcRole.values()
+filtered !isWorkerRole() — HEALER and PRIEST citizens are
+hireable in the GUI, as they always were by text. V-02: /npc
+list prints the GUI roster (NpcHub.visibleTo — yours, alive),
+not every record on the server. V-03: /npc standing prints
+the Standing panel's data (NpcManager.standingPanelLines —
+infamy, outlaw, debt, bounties, faction Dread/tier/pull); the
+contribution math's one home is now /npc politics on BOTH
+legs (the GUI Politics panel already led with standingLines
+for NPC-faction members; bare /npc politics prints the same
+stack), and the politics record message points there. V-04:
+the citizen detail actions exist as text — /npc bed|zone|
+chest|recall|fire <name>, resolving among the same visibleTo
+set the GUI shows. V-05: /npc payroll prints the Payroll
+panel's lines (NpcHub.payrollLines). V-06: /npc town prints
+the Town & Roads summary; cancelproject / approvecompany
+<industry> / memorials / departures run the panel's calls.
+V-13: the Marry panel's eligibility widened to the MANAGER
+rule — Tyler's settled Q1 law (2026-11-27: ANY adult NPC, any
+role, any faction) — CITIZEN or WORKER, partner blank, not
+child/elder, not DEAD/QUIT; the narrower GUI filter was the
+bug, so here the audit-canonical rule beat the stricter leg.
+V-14: the Family panel gains an Heir picker (player-lineage
+records → designateHeir). V-15: Ambassadors and Support/
+Stance panels (appoint/expel by faction picker; support
+amounts step the GuiSteps ladder; civil-war stance buttons).
+V-16: pending marriage transfers are listed and approved in
+the Family panel. V-17: Courtship panel — propose (online
+players), accept, divorce. V-18: foster out (child → host
+faction picker) and foster approve, in-panel. V-19: the
+Family panel shows the line's arms and a Claim shield button;
+the painting code moved to NpcManager.paintArmsShield, which
+/npc heraldry shield also calls. V-20: the Dynasty button is
+reachable (kept at slot 49; Back moved to 53; transfers,
+heir, courtship took 50–52) and prints the dynasty line.
+V-21: /npc requests list shows citizen + shadow postings and
+the infrastructure queue WITH ids; deliver <id> runs
+claimRequest on whichever board holds the id. V-22: the
+Requests panel gains a Pilgrimage button (citizen picker →
+site prompt → filePilgrimageRequest). V-23: /npc health
+quarantine|care flip the same plague-state fields the Health
+panel flips, only during an active outbreak. V-24: the
+Director panel gains target/budget-cap/action-cap cycle
+buttons and a Plan viewer over the 16 PLAN_TEMPLATES.
+V-25: Politics panel decide items run officerDecideRequest.
+V-26: see V-15. V-27: the Ideology panel gains a campaign-
+government cycle and a purge-target cycle; the counter-
+propaganda defense is set ABSOLUTELY on the GuiSteps ladder
+(disclosed on the button) where text takes a free amount —
+the manager call and its gates are unchanged. V-28: the
+Espionage panel gains a "+100/day" sweep step alongside the
+existing step (text still takes any amount). V-29: project
+rows gain supplier/contractor pickers and rededicate; shift-
+clicking Propose asks partners then dedication in chat and
+files createGreatProject with real values instead of "", "".
+V-30: the hub menu carries the server counts /npc info
+prints.
+
+The LARGE text families (built new, on the GUI's own manager
+calls). V-07: /npc store material|food (the chest you look
+at) / plot / prison / cancelmode on the owner-key store, and
+/town store <town> material|food|plot for the per-town store
+— same store maps, same locRef values. V-08: /npc designate
+<type> and /npc point <name> now EXIST (the GUI lore cited
+/npc point; it was vapor) — designateBuilding and setPoint,
+the ten §66-inclusive types. V-09: /npc transport mark a|b,
+build road|bridge|tunnel|subway|sea|port, on the same
+BuildEngine calls and cost gates as the Transport panel
+(the sea leg asks for the route's name in chat, as the panel
+asks in its prompt). V-10: /npc route list|toll|convert|
+ship <id8> <tier>|blockade — cycleToll, convertRoute,
+startShipBuild, blockadeRoute by 8-char id prefix. V-11:
+/npc transport request commission|extension|transit creates
+infrastructure requests (createInfraRequest, escrow as the
+panel escrows), and /npc requests approve|deny <id> runs
+resolveInfraRequest. V-12: /npc prisoners list|policy|jail|
+work|release|execute (two-step, armed per player)|thrall|
+swap (split-point name resolution)|acceptswap|ransom — the
+Prisoners panel's manager calls, including the §38 two-step
+release it shares with the panel's own arm.
+
+/town. V-31 (§48 — Tyler's locked law): GUI founding no
+longer dispatches an empty name. The Found button asks for
+the name in chat, judges it with TownNameMath.normalize +
+TownManager.townNameError — the text door's exact rule —
+shows it on the confirm panel, and re-judges it at execution
+before dispatchFounding spends the charter. V-32: town
+detail gains Rename (chat prompt judges the name, the armed
+button executes renameTown). V-33: an Annex panel lists
+every foreign town/village with annexError fresh in the lore
+and village consent wording; two-click confirm runs
+annexTown. V-34/V-35: a Villages panel carries the briefing
+the text prints (beds/houses/purse/food, census, culture,
+church holder, unrest, force holder, leaning lines) and the
+give doors (100/500/1000 treasury gifts; food = the main-hand
+stack, as givefood). V-36: dissolve arms IN the GUI (two
+clicks, same dissolveTown) instead of dead-ending to text.
+V-37: citizen reassignment aligns to the TEXT rule — the
+audit-canonical leg: destination is any own-faction town
+(picker panel), gate is leader OR mayor of the source OR
+the destination town (exactly /town assign's gate); the
+GUI's old leader-or-source-mayor-to-my-town-only rule is
+retired. V-38: the mandate cap cycles ADVISOR → STEWARD →
+VICEROY in the town detail (setMandateCap).
+
+/merc. V-39: hire term and ROE are GUI state (GuiSteps
+ladders 7/14/30/60 and the three ROE tokens); quotes follow
+the selection; FIELD_SERVICE opens an enemy-faction picker
+and signs hireBand with the named enemy — and the GUI now
+applies the text door's war-signature gate (leader/officer)
+to garrison, field and fleet faction signatures, as /merc
+hire always did. V-40: Fleet buttons (Blockade → enemy
+picker; Convoy → company-or-faction hirer; Port guard →
+faction hirer, "home port") run hireFleet with /merc fleet's
+exact resolution. V-41/V-42: contract rows open a detail
+panel — Renew +7/+30, Release behind a two-click arm —
+through renewContract/releaseContract with the contract's
+own hirer resolution (MercCommand's hirerForContract logic).
+V-43: right-clicking an offer DECLINES it (answerOffer
+false). V-44: the Found panel's button asks the name in chat
+and calls foundBand. V-45: citizen roster heads in the
+Captain panel raise officers by name (setOfficer), as /merc
+band officer does. V-46: right-clicking a sellsword head
+releases them (captainReleaseMember — player members, as
+text). V-47: the Deposition item calls the vote
+(callDeposition) and, while a vote is open, carries YES/NO
+buttons (castDepositionVote).
+
+Property, backup market, unions. V-48: own-unit lore now
+discloses the shift-click town buyback (0.8× appraisal) that
+the handler always had. V-49/V-50: the Investments page runs
+the flow — Invest (personal) and Invest (company, leaders
+only; a company picker when you lead 2+) → town → the town's
+queued project templates (townNeedsReport) → amount ladder
+50/100/250/500/1000 → NpcManager.invest / investCompany, the
+/invest calls themselves. V-51: the backup market gets its
+hub (gui/BackupMarketHub.java) — balance, snapshot age, the
+price board, quantity stepping, buy/sell/sell-hand through
+BackupMarketCommands' trade methods behind the shared
+gateError (the outage/begin-outage gate extracted from the
+text door, so both legs judge it identically); bare
+/backupmarket opens the GUI and the NPC hub links to it.
+V-52/V-53: the unions get their hub (gui/UnionHub.java) —
+locals list with mine/all toggle (the /union list data:
+state, members, fund, arrears, content days) and a Settle
+button running unionSettleFor, the /union settle call; bare
+/union opens it (/union info stays text).
+
+V-54: completions and help. /town completes town names
+(own-faction for its verbs, all towns for annex, village-
+scope for village/give/givefood), citizen names for assign,
+candidate names for appoint/vote, mandate levels, and the
+new store verb. /merc help names fleet. /npc completes the
+new families (payroll/town/store/designate/point/bed/zone/
+chest/recall/fire/route/prisoners/health), eligible names
+for marry, lineage names for heir, ambassador appoint/expel
+names, transfer approvals, foster children/hosts, online
+players for propose, project id prefixes, and request ids
+for deliver/approve/deny; /npc help describes the standing
+panel truthfully and lists the new families.
+
+D-1/D-2/D-3 (twin-tree §66 port): already resolved by §66
+itself — both trees carry HealingManager/InjuryMath/
+TavernMath at 863/863 before this section; §67 changes
+nothing there and the trees leave this section in sync
+(src diff = plugin.yml version only, as always).
+
+Companies 1.3.4 delivery rail (NPCs half). Companies added
+Contract.stampDelivery(String originTown, String
+deliveryPoint); NPCs stamps Director-posted delivery
+contracts so the listings can show Origin/Deliver-to and the
+deposit-only chest guard can engage. CompaniesHook resolves
+the method in its OWN try/catch (findStampDelivery) — a
+pre-1.3.4 jar yields null and the stamp silently does not
+happen; the hook's main resolve() is untouched, so the hook
+can never cache-fail over the stamp. Stamp sites (origin =
+the capital Town's name; point = that town's store entry,
+passed through as-is): directorSecureFood → "food";
+directorSecureHousing → "material"; postFlavorContracts →
+food or material by the item's flavor; BuildEngine's
+shortfall poster → "material" of the project's town.
+Deliberately NOT stamped: the NPC-company POST_BUY_CONTRACT
+in NpcManager — a company poster has no TownStore delivery
+chest; if Companies wants a company-home point later, that
+is a new ruling, not this rail.
+
+Files: gui/ChatPrompt.java (new), gui/BackupMarketHub.java
+(new), gui/UnionHub.java (new), logic/GuiSteps.java (new),
+gui/NpcHub.java, gui/TownHub.java, gui/MercenaryHub.java,
+gui/HousingBoard.java, command/NpcCommand.java, command/
+TownCommand.java, command/MercCommand.java, BackupMarket
+Commands.java (gate extraction + GUI delegates), Union
+Commands.java (hub door), NpcManager.java (standingPanel
+Lines, paintArmsShield, stamp helpers), build/BuildEngine.
+java (shortfall stamp), hook/CompaniesHook.java (stamp
+seam), ArgutusNpcs.java (wiring), pom.xml + plugin.yml
+(1.5.25 / 1.5.25-hybrid1). Tests: 872/872 per variant (863
+baseline + 9 new: Section67ParityTest pins the GuiSteps
+ladders and the V-01 citizen-role set; CompaniesHookStamp
+Test pins the stamp seam against 1.3.4-shaped and pre-1.3.4-
+shaped stubs). Staged to staged-parity/ with SHA256SUMS.txt.
+Nothing deployed, no server restarted, no GitHub push —
+staging only; §67 supersedes 1.5.24 in the cumulative train
+Tyler ordered released "all at once" (2026-11-29 15:39 EST).
+
+### §67 addendum — re-audit mop-up (NPCs 1.5.26 / 1.5.26-hybrid1, 2026-11-29, STAGED not deployed)
+
+The interface-parity RE-AUDIT of the 1.5.25 build (fresh auditors,
+fixed code) closed 52 of §67's 54 and found 3 new divergences on the
+surfaces §67 itself added. This addendum fixes exactly those five,
+plus one cross-plugin hook addition. Nothing else moves.
+
+- **V-22 (residual) — pilgrimage filing.** The GUI picker iterated
+  `visibleTo(p)` CITIZENs and always filed with an empty site; the
+  text leg resolves ANY record by name and takes an optional [site].
+  The picker now iterates `manager.records()` — the text leg's set,
+  any kind, any owner — and the click asks for the site in chat
+  (house ChatPrompt pattern; 'none' files with no named site). One
+  manager call (`filePilgrimageRequest`) underneath, unchanged.
+- **V-28 (residual) — espionage sweep amounts.** The GUI offered
+  +25/+100 steps only; text takes any amount. The Espionage page
+  gains "Set sweep amount…" (chat capture, parsed exactly as text,
+  0 stops) calling the same `fundSweep`. The steps stay as
+  convenience; the free amount is no longer text-only.
+- **NEW-1 — Approve next project.** The town detail's button had no
+  text twin. `/town startproject <town>` now calls the same
+  `TownManager.startNextProject`, and the gate moved INTO that
+  method: `canManage` (faction leader or this town's mayor) is
+  judged at the one start path, so the panel and the text leg can
+  never disagree about who may start a town project.
+- **NEW-2 — /town store gate.** The text leg required only faction
+  membership while the panel rendered under `canManage`, and
+  `storeFor(t)` writes were ungated. All designation writes (panel
+  chest/plot buttons and `/town store`) now route through
+  `TownManager.designateStore(t, f, actor, kind, locRef)`, which
+  judges `canManage` before writing. Stricter leg won; the locRef
+  resolution (chest at gaze / own position) stays a surface concern.
+- **NEW-3 — commission ship.** Text checked ownership but not route
+  state; the GUI handler checked state (at render) but not
+  ownership; `BuildEngine.startShipBuild` was ungated. Both legs
+  now call `NpcManager.commissionShip(p, route, tier)` — beside
+  cycleToll/convertRoute/blockadeRoute — which enforces BOTH:
+  the clicker's faction owns the route AND its state is NEEDS_SHIP.
+- **Hook addition (for Tournaments) — `NpcManager.citizenNames(UUID)`.**
+  Display names of a faction's living citizens (kind CITIZEN,
+  FACTION-owned, not DEAD/QUIT), in record order. Additive only —
+  no existing signature changes; the filter lives in the pure
+  `logic/CitizenRoster` seam. Tournaments' hook resolves the method
+  reflectively in its own try/catch and degrades to an empty list
+  against older builds (their re-audit V13 residual: champion
+  tab-completion had no enumeration to complete from).
+
+Named conservative defaults: the pilgrimage picker excludes nothing
+the manager itself would refuse (the manager files for any record);
+the town gates unify on the GUI's stricter `canManage`, never on
+the text leg's weaker membership test.
+
+Files: gui/NpcHub.java (pilgrimage picker + site prompt, sweep
+amount prompt, commission-ship handler), gui/TownHub.java (store
+writes + start-project call through the gated paths), command/
+NpcCommand.java (route ship through commissionShip), command/
+TownCommand.java (store through designateStore; startproject verb
++ help + completion), NpcManager.java (commissionShip,
+citizenNames), TownManager.java (designateStore; startNextProject
+actor gate), logic/CitizenRoster.java (new), pom.xml + plugin.yml
+(1.5.26 / 1.5.26-hybrid1). Tests: 875/875 per variant (872
+baseline + 3 new: Section67AddendumTest pins the CitizenRoster
+filter and the canManage predicate; the Bukkit-bound call paths
+carry no unit seam, as with §67's other manager-resident gates).
+Staged to staged-parity/ with SHA256SUMS.txt; 1.5.26 supersedes
+1.5.25 in the cumulative train. Nothing deployed.
+
+### §67 addendum 2 — pre-deploy fix wave (NPCs 1.5.27 / 1.5.27-hybrid1, 2026-11-29, STAGED not deployed)
+
+Tyler ordered a fresh full interface-parity sweep of the mop-up
+code before the cumulative train ships ("Pre deploy, run an
+audit") and ruled B: fix all 56 fleet-wide findings first. The
+NPCs share is six items (PD-1…PD-6). Nothing else moves; no gate,
+price or manager rule changes — every fix aligns a door with the
+parser/manager law already in force.
+
+- **PD-1 (residual) — pilgrimage picker cap.** The §67-addendum
+  picker iterated the correct set (`manager.records()`) but broke
+  silently at 45 heads. It now pages on the house pattern (the
+  Gazette's per-player page state, generalized: page state per
+  panel key, Prev/Next arrows carrying `§8pg:<key>:<dir>` lore,
+  page math in `logic/GuiSteps`). Every record is reachable.
+- **PD-2 — pilgrimage completion.** Tab completion for
+  `/npc requests pilgrimage` offered CITIZENs only while the
+  parser and the GUI accept any record; it now offers the full
+  record set the parser resolves.
+- **PD-3 — NpcHub silent truncations (grouped).** Every capped
+  list/picker in NpcHub now pages on the same pattern: roster
+  (workers/citizens), payroll rows, standing outlaws, town
+  company approvals, memorials, departures, Director briefing
+  lines, NPC-faction overview, politics lines, ambassadors
+  (appoint + expel strips), ambassador target picker, politics
+  faction picker, ballots (lines + vote buttons), ideology
+  (lines + target picker), espionage (lines + agents + targets),
+  transport routes, prisoners, family households, marry picker,
+  heir picker, marriage transfers, courtship (propose list +
+  the shared foster sequence), foster hosts, requests (citizen +
+  shadow boards as one sequence, and the infrastructure queue),
+  Great Projects list and the project-company picker. The one
+  exception is the Politics decide strip (9 slots, no free nav
+  slots in its panel): beyond 9 pending it renders an explicit
+  overflow pointer to the full text leg
+  (`/npc politics decide <id> approve|deny`) — the Town Needs
+  overflow-indicator precedent, never a silent cut.
+- **PD-4 — the other hubs (grouped).** Same pattern in TownHub
+  (town list, election Vote buttons — every candidate reachable,
+  Appoint-Mayor candidates, town citizens, annex picker,
+  villages), MercenaryHub (board, captain roster + offers,
+  contracts, enemy picker), HousingBoard (board units,
+  investments rows, invest company/town/project pickers),
+  UnionHub (locals) and BackupMarketHub (tradeable items).
+- **PD-5 — empty completions.** Tab completion now offers what
+  the parsers accept at: `/npc spy plant|recall|mission|report`
+  (plantable citizens by plantAgent's own rule, your agents,
+  faction names), `/npc politics decide` (your faction's pending
+  request ids; approve|deny follows) and `support|recognize|
+  mediate` (NPC-faction names), `/npc ideology view|campaign|
+  stop` (faction names), `/npc director plan add` (the template
+  set — now ONE canonical list, `GuiSteps.PLAN_TEMPLATES`, read
+  by the hub picker and the completion alike), and
+  `/merc band officer|release` (your band's member names —
+  officer also offers citizen-roster names, release only the
+  sellsword members captainReleaseMember resolves).
+- **PD-6 — dead verb removed.** `/npc project allocate` did
+  nothing but re-print the project list, yet help, the usage
+  string and tab completion all advertised it. The verb is
+  removed from all three (and its no-op case with it); no
+  allocation act was invented.
+
+Files: logic/GuiSteps.java (page math + PLAN_TEMPLATES),
+gui/NpcHub.java, gui/TownHub.java, gui/MercenaryHub.java,
+gui/HousingBoard.java, gui/UnionHub.java, gui/BackupMarketHub.java,
+command/NpcCommand.java, command/MercCommand.java, pom.xml +
+plugin.yml (1.5.27 / 1.5.27-hybrid1). Tests: 879/879 per variant
+(875 baseline + 4 new: PreDeployParityTest pins the page math —
+page windows tile any list with no gaps or repeats — and the
+canonical plan-template set). Staged to staged-parity/ with
+SHA256SUMS.txt; 1.5.27 supersedes 1.5.26 in the cumulative train.
+Nothing deployed.
+
+### §67 addendum 3 — the full-audit fix wave (1.5.28)
+
+The full audit (622 surfaces, 79 violations across the fleet)
+found 12 NPCs items; Tyler's ruling (2026-11-29): fix ALL, then
+re-audit, then ship. Stricter leg wins throughout; every genuine
+policy choice below is named.
+
+- **FA-2 (LARGE) — the mandate/AI gates move INTO the manager.**
+  `TownManager.setTownMandate` now takes the faction + actor and
+  refuses at execution unless `canManage` (mayor or leader) — the
+  refusal sentence is the text leg's own, verbatim ("Only the
+  town's mayor or the faction leader sets its mandate.").
+  `setTownAi` takes the faction + actor and refuses unless the
+  actor is the faction leader ("Only the faction leader flips a
+  town's AI switch." — the text leg's sentence, now returned by
+  the manager and printed by both legs). The admin cross-faction
+  AI path is a separate, named method, `setTownAiAsAdmin`: its
+  gate is the `argutusnpcs.admin` permission, judged at execution
+  in the command (the only place a CommandSender exists; console
+  has no faction role to judge in the manager). **Named extension
+  beyond the audit's two verbs:** `setMandateCap` had the identical
+  render-only shape (leader pre-check in the text leg, none in the
+  manager) and gained the same leader gate ("Only the faction leader
+  sets mandate caps."). TownHub's three buttons pass the actor and
+  surface the manager's refusal; no render-only gate survives on
+  any of the three writes.
+- **FA-1 — memorials.** The `/npc town` memorials text leg drops
+  its silent `.limit(20)` and prints the whole list, matching the
+  paging GUI.
+- **FA-3/FA-4 — usage truth.** plugin.yml usage strings for
+  /npc, /merc and /town now enumerate the live subcommand sets
+  (fleet, accept, decline, accept-captain, help for /merc; needs,
+  annex, village, give, givefood, store, startproject, help for
+  /town; the ~30 previously omitted /npc verbs). The `/npc hire`
+  usage is built from the `NpcRole` enum itself (citizens ·
+  workers), so it names all 17 roles and cannot drift from the
+  parser again.
+- **FA-5 — one candidate set.** `/town candidates` filters its
+  citizen pool through `validateCandidate` — the exact filter the
+  TownHub Appoint-Mayor panel applies — so both legs present the
+  same appointment pool (players stay unvalidated on both legs,
+  as the GUI presents them).
+- **FA-6 — route list read parity.** Text `/npc route list`
+  adopts the GUI's restriction: factionless viewers are refused
+  ("The route network is a faction matter — join a faction to see
+  it."); members see ALL routes, matching NpcHub, which renders
+  the route panel only inside a faction.
+- **FA-7 — free entry for step-only amounts (7 instances).**
+  House treatment per instance: **(a)** Director budget/action
+  caps — POINTER (the buttons' lore now names the exact text
+  form, `/npc director budget <daily> [action]`): the caps are
+  coarse round-number knobs, and a mis-typed cap is a standing
+  daily spend, so the explicit command is the safer door
+  (HousingBoard overflow-pointer precedent). **(b)** Politics
+  support — SHIFT-PROMPT: shift-clicking the Amount button opens
+  the chat capture for any positive amount; the step ladder
+  stays on a plain click (V-28 pattern). **(c)** Village give —
+  a "Give custom…" button beside the 100/500/1000 steps, chat
+  prompt into the same `giveMoney` call. **(d)** Merc hire term —
+  SHIFT-PROMPT on the Term button (any positive day count into
+  `hireDaysSel`); the 3/7/14/30 cycle stays on a plain click.
+  **(e)** Merc renew — a "Renew custom…" button beside +7/+30,
+  chat prompt into the same `renewContract` + hirer resolution.
+  **(f)** Invest ladder — a "Custom amount…" button; ladder and
+  prompt both execute through one extracted `runInvest` helper.
+  **(g)** Backup-market quantities — "Buy custom…" / "Sell
+  custom…" buttons, chat prompts into the same guiBuy/guiSell
+  code (the trade caps still judge).
+- **FA-8 — completion scoping.** /merc hire|join|fleet band
+  position offers band ids AND names (underscores for spaces —
+  both forms the parser resolves). renew/release offer only live
+  contracts signed by one of the caller's own principals (self /
+  own faction / own company — the set the manager will accept).
+  accept/decline offer only the caller's own band's PENDING
+  offers. hire target completes by type (field: faction names;
+  garrison: the caller's faction claim keys; escort: none —
+  **named choice:** the escort target is free descriptive route
+  text, bodyguard takes no target), and the ROE slot completes
+  WEAPONS_FREE/SOLDIERS_ONLY/CAPTURE_PREFERRED (fleet blockade
+  targets complete faction names too). /property arg-2: sell/
+  rent/buyback offer only the sender's own units (buy/info keep
+  all). /invest completes the project position with the town's
+  needs-report templates — the GUI picker's own set — on both
+  the personal and company paths.
+- **FA-9 — band roster pages.** MercenaryHub's band-detail
+  roster heads page at 9/page (arrows at 34/35, page key
+  `band-roster`); the silent 9-cap is gone.
+- **FA-10 — board information parity.** HousingBoard non-owner
+  rows now carry the full /property info field set in lore
+  (appraisal, effective rent + owner-set rent when set, tenancy)
+  from the same manager reads. **Named choice:** row-lore
+  enrichment rather than a new detail view — click behaviour is
+  unchanged (one-step buy stays); the gap was information only.
+- **FA-11 — multi-word invest towns.** /invest resolves the
+  town as every token before the project (personal) / between
+  the company and the project (company path), exact match first
+  then the house partial match (townByName's semantics) — the
+  same remainder-join shape TownCommand uses for founding.
+- **FA-12 — Director panel pointer.** The shared panel provider
+  (`directorPanelLines`, read by both legs) appends "… and N
+  earlier entries — /npc director log prints the full log" past
+  8 entries on the player-faction branch; the NPC-faction branch
+  gains the honest panel-local note (no text door exists for
+  another faction's log).
+
+Files: TownManager.java, NpcManager.java, command/NpcCommand.java,
+command/TownCommand.java, command/MercCommand.java,
+PropertyCommands.java, gui/TownHub.java, gui/NpcHub.java,
+gui/MercenaryHub.java, gui/HousingBoard.java,
+gui/BackupMarketHub.java, pom.xml + plugin.yml (1.5.28 /
+1.5.28-hybrid1). Tests: 879/879 per variant — the baseline holds;
+the wave adds no new pure-logic surface (the FA-2 gates reuse the
+existing canManage/isLeader predicates at the manager's write
+path, the rest is surface wiring on existing code paths).
+Staged to staged-parity/ with SHA256SUMS.txt; 1.5.28 supersedes
+1.5.27 in the cumulative train. Nothing deployed.
+
+### §67 addendum 4 — the re-audit tail fix (1.5.29)
+
+Re-audit 2 of the fix wave closed 78 of 79 items and found one
+residual in NPCs, exposed by the FA-11 widening itself; Tyler's
+ruling (2026-11-29): fix the tail first, then ship.
+
+- **NEW-1 — /invest project completion follows multi-word towns.**
+  FA-11 made the parser read the town as every token before the
+  project, but the FA-8 completion fired only at the single-token
+  positions (personal arg 2, company arg 4), so a town like
+  "Collective Reach" — parser-reachable since 1.5.28 — had no
+  usable project completion on either path. The completer now
+  resolves the town through one pure rule,
+  `logic/InvestCompletion.projectTownName`: the join of every
+  complete token before the one being typed (personal: args[0..];
+  company: args[2..], past the single-token company name). At the
+  old positions the join degenerates to the single token FA-8
+  read, so single-word-town behaviour is unchanged; the town,
+  company-name and info positions return null and keep their own
+  branches. Templates still come from `projectTemplatesOf` — the
+  parser's own acceptance set, unchanged.
+
+Files: PropertyCommands.java, logic/InvestCompletion.java (new),
+pom.xml + plugin.yml (1.5.29 / 1.5.29-hybrid1). Tests: 884/884
+per variant (879 baseline + 5 new InvestCompletionTest pins:
+single-word parity on both paths, multi-word resolution on both
+paths, non-project positions null). Staged to staged-parity/
+with SHA256SUMS.txt; 1.5.29 supersedes 1.5.28 in the cumulative
+train. Nothing deployed.
+
+### §67 addendum 5 — the GUI-flow fix wave (1.5.30)
+
+Tyler's GUI-flow audit (2026-11-29) walked every screen for flow
+sense — reachability, dead ends, honest state — and NPCs carried
+3 LARGE + 14 SMALL. Tyler ruled (B): fix them all. Every item
+below is closed in 1.5.30; the text legs are untouched except
+where a shared manager method is named.
+
+- **L-1 — Property gets its hub door.** The Housing Board +
+  Investments (6 screens) were reachable only by guessing
+  `/property board`, and the board root had no exit but closing.
+  The hub gains a "Property & Investments" button (slot 47);
+  `HousingBoard` gains the `setBackToHub` wiring every sibling
+  panel already had, and its root gains a Back (ARROW, slot 49).
+- **L-2 — roster clicks resolve by RECORD IDENTITY.** Citizen
+  names come from a pool and repeat; the Workers/Citizens roster
+  matched clicks by display name, first match wins, and the
+  detail screen behind it fires and releases. Rows now carry the
+  record id in lore (`logic/ClickIdentity.npcLore`), and the
+  click resolves through `NpcManager.recordById` — the clicked
+  record is the opened record. The name match survives only as a
+  fallback for rows without the lore. Pinned by ClickIdentityTest
+  (duplicate names resolve to the clicked row).
+- **L-3 — Great Projects: named selection + the two-click arm.**
+  The action row never named its target and Abandon/Demolish
+  executed on one click. The panel now renders a "Selected:"
+  header, every action button names the project, and Abandon /
+  Demolish run the plugin's arm discipline through the pure
+  `logic/ArmGate` state machine (first click arms, second on the
+  same project+verb executes, selection change clears). Pinned
+  by ArmGateTest.
+- **S-1 — Payroll gets its Back** (totals move to slot 47).
+- **S-2 — the rename prompt lands back on the town detail** —
+  armed, refused, or cancelled alike (founding's pattern).
+- **S-3 — chat prompts are visible, expiring, and return you.**
+  `ChatPrompt` gains: a printed armed state with the cancel route
+  and the 60-second expiry; a sweep that disarms stale prompts
+  (a late chat line is NOT consumed); an onCancel that reopens
+  the panel the prompt was launched from, wired at all fifteen
+  call sites (propose chain, rededicate, support amount, sweep
+  funding, pilgrimage, founding, rename, village custom-give,
+  invest custom amount, band founding, renew custom, term,
+  backup-market quantity). NAMED CHOICES: expiry is passive —
+  only an explicit cancel reopens a panel; a replacing prompt
+  supersedes (the old prompt's onCancel does not run); quit
+  disarms, as before.
+- **S-4 — Move Citizen: Back returns to the Citizens roster,**
+  and clicking a citizen the viewer cannot move explains itself
+  instead of opening a picker whose every destination refuses.
+  One helper (`canMoveFrom`) judges render and click alike.
+- **S-5 — Marry resolves by id.** The picker already stamped the
+  id in row lore but resolved by name substring. The GUI now
+  calls the new `NpcManager.marryById`; `marry(name)` keeps its
+  first-match semantics for the text leg — both run one body.
+- **S-6 — the Invest Amount screen restates the flow:** town,
+  project template, and purse (your own, or the company named)
+  on a header item.
+- **S-7 — the town buyback is two-click.** A sale of your home
+  no longer executes on a shift-click: the first arms at the
+  printed 0.8× price, the second sells; any other unit action
+  disarms.
+- **S-8 — band and fleet signings get a Confirm Signing panel,**
+  mirroring the /npc Hire confirm the audit held up as the norm:
+  band, service, term, ROE, and the full quote (fleet quotes show
+  the §29.11 crew + hull split, computed by the same FleetMath
+  the signing uses). The click resolves the hirer first (a
+  refusal explains itself at the click, as before); the CONFIRM
+  re-resolves and re-judges every gate fresh, then executes
+  through the same hireBand/hireFleet calls. Enemy-named
+  signings stage from the target picker the same way.
+- **S-9 — village give doors are hidden when gated** (money:
+  leader viewers only; food: faction members only) — Town
+  Detail's hide-gated pattern, not render-then-refuse.
+- **S-10 — empty states** for the roster, Payroll, Memorials and
+  Departures, in the voice of the panels that already had them.
+- **S-11 — Back is ARROW at slot 49 in every 54-slot panel**
+  (Transport, Towns, Mercenary Board/Band/Captain/Contracts,
+  Housing Board root + sub-panels — the sub-panels were BARRIER
+  at 53). NAMED EXCEPTIONS: the Family panel keeps Back at 53
+  (slot 49 is Dynasty & Line — §67 V-20's documented fix), and
+  the 45-slot panels keep Back at 40, uniform in their class.
+  On the Mercenary Board, My Contracts takes the vacated 53.
+- **S-12 — the confirm pair is EMERALD_BLOCK / BARRIER at 11/15**
+  in 27-slot confirm screens (Hire Confirm conformed; button
+  names unchanged, so dispatch holds). The new Confirm Signing
+  panel is born to the standard.
+- **S-13 — the hub's Season item says what it does** ("opens no
+  panel"), matching Server counts' signposting.
+- **S-14 — Town & Roads and Towns cross-reference each other**
+  in their hub lore.
+
+Files: gui/NpcHub.java, gui/TownHub.java, gui/HousingBoard.java,
+gui/MercenaryHub.java, gui/BackupMarketHub.java, gui/ChatPrompt.java,
+NpcManager.java (marryById), ArgutusNpcs.java (board wiring),
+logic/ClickIdentity.java + logic/ArmGate.java (new),
+pom.xml + plugin.yml (1.5.30 / 1.5.30-hybrid1). Tests: baseline
+884 + 8 new pins (ClickIdentityTest 4, ArmGateTest 4) per variant.
+Staged to staged-flow/ with SHA256SUMS.txt. Nothing deployed —
+the wave ships on Tyler's word with the rest of the GUI-flow fixes.
+
+### §67 addendum 6 — the GUI-flow tail (1.5.31)
+
+The 1.5.30 re-audit closed 15 of NPCs' 17 findings and left two
+PARTIALs plus one NEW. Tyler ruled (A) on the tail (2026-11-29):
+fix it all, then ship. All three items are closed in 1.5.31.
+
+- **NEW-1 — the Confirm Signing panel quotes the principal who
+  will actually be charged.** The panel computed its quote under
+  the player's PERSONAL employer record ("PLAYER:" + uuid) for
+  every signing, while execution signed through the resolved
+  principal — faction, company, or player — and hireBand /
+  hireFleet re-quoted under that principal's employer key. Price
+  is a function of the employer's reputation (the signing
+  fraction steps up below 50), so whenever the principal's
+  reputation differed from the player's, the panel's signing
+  fee / wage / total could differ from the charge — under lore
+  asserting "the posted price is the price." The panel and the
+  execution now share ONE resolution, `resolveSignPick` (the
+  enemy-named faction route, resolveFleetHirer, and
+  resolveBandHirer, picked by the staged signing's mode/type):
+  the panel resolves first — a refusal explains itself and no
+  panel opens — and quotes through `quoteFor` under
+  `pick.hirer().employerKey()` / `name()`, the identical inputs
+  the manager charges through; the CONFIRM re-resolves through
+  the same helper and re-judges every gate fresh, as before.
+  The panel also names the principal ("Signing as: <name>
+  (<kind>)"). Pinned by SignQuotePrincipalTest: at divergent
+  reputations the principal's quote exceeds the personal quote
+  in signing and total (wages never price reputation); at equal
+  reputations the quotes agree exactly. SCOPE NOTE: the Band
+  panel's per-type hire buttons still preview under the personal
+  record — the audit scoped NEW-1 to the binding confirm quote,
+  and the buttons are a menu preview, not a promise; the confirm
+  is where the price binds.
+- **S-12 residual — Politics Decide conforms.** Its APPROVE was
+  plain EMERALD; it is now EMERALD_BLOCK at slot 11, matching
+  Hire Confirm, Confirm Founding, and Confirm Signing (DENY was
+  already BARRIER at 15). Button names unchanged, so dispatch
+  holds.
+- **S-11 residual — the Family panel's Back at 53 is a NAMED
+  EXCEPTION, Tyler-ruled.** The panel's household list pages
+  through slot 44 (36/page, arrows at 36/37) and its button row
+  is fully occupied — 45 Household summary, 46 Memorials, 47
+  Your household, 48 Marry a citizen, 49 Dynasty & Line,
+  50 Marriage transfers, 51 Designate heir, 52 Courtship &
+  Fosterage, 53 Back. No layout gives Back slot 49 without
+  displacing Dynasty & Line (the §67 V-20 item) or another
+  button, so per Tyler's tail instruction the layout STANDS and
+  the deviation is documented here and in-code as ruled, not
+  residual: Family is the one 54-slot panel whose Back sits at
+  53. If a future redesign frees a bottom-row slot, the
+  exception lapses and Back takes 49.
+
+Files: gui/MercenaryHub.java (resolveSignPick; quote + execution
+share it), gui/NpcHub.java (Politics Decide icon; Family
+exception comment), pom.xml + plugin.yml (1.5.31 /
+1.5.31-hybrid1). Tests: 892 baseline + 3 new pins
+(SignQuotePrincipalTest) per variant. Staged to staged-tail/
+with SHA256SUMS.txt — ships with the GUI-flow tail train on
+Tyler's (A) ruling.
+
+### §67 addendum 7 — the shipped-code audit fixes (1.5.32)
+
+A fresh whole-surface audit of the SHIPPED 1.5.31 code (both
+lenses, 2026-11-29) re-verified all 20 prior NPCs items CLOSED
+and found two NEW SMALLs. Tyler ruled fix-all-40 across the
+suite; NPCs' two close here in 1.5.32.
+
+- **NEW-A — Fire / release on the NPC Detail screen is armed.**
+  Dismissal is the plugin's hardest irreversible: `NpcManager.fire`
+  despawns the NPC, marks it QUIT and REMOVES the record, with no
+  fee back — yet the detail button and `/npc fire` both executed
+  on a single click/command, the one irreversible on that screen
+  with no arm (Release beside it is two-click; prisoner Execute
+  is two-step; Great Projects Abandon/Demolish are ArmGate-armed).
+  Both legs now run the house discipline. GUI: a per-player
+  `ArmGate` in NpcHub keyed `ArmGate.key("fire", <record id>)` —
+  the first click arms and the re-render shows it ("Fire / release
+  — click again to CONFIRM", PERMANENT lore), the second click on
+  the SAME record executes; any other detail action disarms the
+  gate first, so an arm is a decision about this click, never a
+  standing state. Text: `/npc fire <name>` follows the
+  pendingRelease/pendingExecute idiom — a `pendingFire` arm keyed
+  by record id; the first run states the finality and the
+  confirming run; the second dismisses. NAMED CHOICE: the key
+  construction is a shared pure helper (`ArmGate.key`) rather
+  than an inline literal, so FireArmTest pins the exact keying
+  the hub dispatches on — per-record keys mean a click on another
+  record re-arms and can never confirm this record's dismissal.
+  There is no wrong-target risk to fix (the detail screen has
+  been id-keyed since the L-2 fix); this is ceremony parity
+  against a misclick costing a hire fee, applied on both legs so
+  neither is the soft door.
+- **NEW-B — the rename/dissolve leader gate lives in
+  TownManager.** `renameTown` validated the name only and
+  `dissolveTown` checked existence/capital only; the leader rule
+  was enforced at the edges (TownCommand's usage gates, TownHub's
+  render gate) — exactly the placement the 1.5.28 FA-2 fix moved
+  away from when `setTownAi`/`setMandateCap` took the actor and
+  began judging `isLeader` at the write path. Both verbs now take
+  the actor UUID and judge `isLeader` as their first gate, with
+  refusal wording identical to the edges' long-standing lines
+  ("Only the faction leader renames/dissolves towns."); the edge
+  checks stay as render/usage mirrors and no shipped path's
+  behaviour changes. Both pre-1.5.32 signatures are deleted, so
+  no ungated overload survives for a future caller to inherit.
+  NAMED CHOICE: no `…AsAdmin` overload was added (the setTownAi
+  precedent) — dissolve/rename have never had a non-leader
+  caller; if an admin path is ever needed it gets its own named
+  method and its own permission gate, never a quiet bypass.
+  Pinned by TownGatePlacementTest (reflection, SeamSurfaceTest
+  style): the gated shapes exist exactly and the old shapes are
+  gone.
+
+Files: logic/ArmGate.java (key helper), gui/NpcHub.java (fire
+arm + render + disarm-on-other-action), command/NpcCommand.java
+(pendingFire two-step), TownManager.java (leader gates at the
+write paths), command/TownCommand.java + gui/TownHub.java
+(call sites pass the actor), pom.xml + plugin.yml (1.5.32 /
+1.5.32-hybrid1). Tests: 895 baseline + 7 new pins (FireArmTest
+×4, TownGatePlacementTest ×3) = 902 per variant, all green.
+Staged to staged-auditfix/ with SHA256SUMS.txt — ships with the
+audit-fix train on Tyler's word.
+
+### §67 addendum 8 — the code-quality pass (1.5.33)
+
+Tyler's order (2026-11-29): "optimize the code and make it
+legible for agents and humans." Behaviour-preserving ONLY: no
+locked number, no semantics, no surface moves; commands,
+permissions, config keys and persisted YAML keys are frozen.
+Proof burden: full suites green at the same counts (902/902
+per variant), seams resolving, trees byte-identical except
+plugin.yml version + known API lines.
+
+- **Optimized — the per-second `tick()` (NpcManager).** Three
+  wastes, one pass: (1) the "is any player near this NPC" test
+  streamed `world.getPlayers()` per embodied record and called
+  `getLocation()` (a fresh allocation) on every player AND on
+  the entity inside the predicate — worst case O(records ×
+  players) location reads + allocations per tick. The tick now
+  builds ONE lazy per-world player-location snapshot (P reads
+  per tick total) and each record's entity location is read
+  once into a local (refreshed only after the leash teleport).
+  Identical results: the tick runs on the main thread, so no
+  player moves while it executes; the only mid-loop teleports
+  are the NPC entities' own, whose refreshed location is used
+  exactly where the old code re-read it. (2) The projects loop
+  ran a full `records.values()` scan PER active project, with
+  an `entityOf` map scan per builder candidate —
+  O(projects × records × entities). It now makes ONE pre-pass
+  building the set of factions with a working builder on site
+  (the anyMatch predicate verbatim), then a set lookup per
+  project; the no-builder fallback reuses the same player
+  snapshot. Safe because BuildEngine holds no reference to the
+  manager's records, so stepping a project cannot change the
+  predicate mid-loop. (3) `playerNear`'s per-record entity
+  re-reads are gone with (1). Bukkit-bound path, so the
+  evidence is the call-count argument above, not a benchmark;
+  no pure-logic hot path had a real win (Traits.byName is
+  enum valueOf, ModifierStack.resolve is a fixed small loop).
+- **Renamed — `NpcManager.merc` → `mercStore`.** One name, two
+  concepts: in MercCommand/MercenaryHub the field `merc` is the
+  Mercenary MANAGER, while NpcManager's `merc` was the
+  Mercenary STORE (its accessor was already `mercStore()`).
+  After the rename, `merc` means the manager everywhere and
+  the store is `mercStore` everywhere. Field is private, no
+  persisted key carries the name, no seam pins it.
+- **Removed — seven dead methods, grep-proved.** Each name's
+  ONLY occurrence across main+test was its own declaration
+  (plus, for schoolingDaily, one javadoc mention): NpcManager's
+  `schoolingDaily()`, `shocksDaily()` and the `townProjectsByOwner()`
+  stub they fed, and `windDownPass()`; MercenaryManager's
+  `hirerDeposit`, `hirerBalance`, `breachCountOf`. NAMED
+  FLAG for Tyler: the four NpcManager removals are COMPLETE
+  daily passes (education/schooling, random shocks, the
+  NPC-toggle wind-down) that were never wired into runDaily —
+  they have been OFF in production by never being called, and
+  removing them changes nothing that runs. Their pure logic
+  (EducationMath, ShockMath, ToggleMath.windDownBatch) and its
+  tests REMAIN, and tombstone comments mark both sites: wiring
+  any of them live is a behaviour change that needs its own
+  SPEC entry, never a silent resurrection.
+- **Deliberately left alone.** `entityOf`'s linear scan (it
+  returns the first LIVE entity in map-iteration order; a
+  maintained reverse index would bake in a one-entity-per-record
+  assumption the code does not enforce, for a ~µs saving at
+  hundreds of entries). The veteran-aura scan inside
+  `modifiersFor` (inputs mutate during the daily loop — a
+  veteran can die earlier in the same cycle — so a snapshot
+  would change who receives the aura; the method is also
+  called from GUI/hire paths at arbitrary times).
+  `recordsOfTown`/`citizensOfTown` full scans (once-a-day and
+  per-click paths at small n; callers interleave reads with
+  mutations of the very key a grouped index would key on).
+  `drawFood`'s repeated chest reads (the LIVE inventory is the
+  semantics — contents change as citizens draw). NpcManager
+  was NOT split: at 11k lines it is one orchestrator whose
+  passes share the records map and the fixed daily order;
+  a split mid-freeze risks seam breakage for no behavioural
+  gain, and the two-responsibility test does not honestly
+  pass — the focused domains already live in their own
+  managers.
+- **Legibility.** `ARCHITECTURE.md` added at the repo root
+  (entry points, manager map, seams/hooks, state files, the
+  daily/hourly cycle flow, conventions). The stale "1.0.0" in
+  ArgutusNpcs' class javadoc dropped. §-traceability was
+  already carried by class javadoc on every manager; the
+  architecture map now names the § ranges per manager in one
+  place.
+
+Files: NpcManager.java (tick snapshot + builder-faction
+pre-pass + mercStore rename + four dead passes removed with
+tombstones), MercenaryManager.java (three dead helpers
+removed), ArgutusNpcs.java (javadoc), ARCHITECTURE.md (new),
+pom.xml + plugin.yml (1.5.33 / 1.5.33-hybrid1). No test was
+added, removed or edited: the removed methods had no tests
+and the optimizations are Bukkit-bound; counts hold at
+902/902 per variant. Staged to staged-quality/ with
+SHA256SUMS.txt — HOLD for Tyler's ship word (the 22:31
+conditional push covered the audit-fix wave only).
+
+## 68. Dense housing and the ruler's seat (NPCs 1.5.34 / 1.5.34-hybrid1, 2026-11-30, BUILT not staged — the 1.5.34 wave stages cumulatively at a later stage)
+
+**WAVE HEADER — 1.5.34.** Tyler's order (main chat,
+2026-11-30): "Finish it all" — the full designed wave builds
+under this one version. §68 is its first stage (the apartment
+block + the ruler's seat); the later stages (§69 hotels, §70
+construction law, §71 company donations, §72 contribution log,
+the vampire-church law) add their sections under this header
+and keep version 1.5.34. Nothing in the wave is staged or
+deployed until the cumulative set is staged at the wave's end.
+
+Tyler's orders, main chat, 2026-11-29 16:47 EST: "Can you add
+an apartment block as an eventual upgrade" + "and a mayors
+mansion" + "and office included". Refinement 16:48: "Or
+govenor or whatever faction type" — the building is NOT
+literally a mayor's mansion: it is the **ruler's seat**,
+residence + office as one building mechanically, its NAME and
+flavor following the town's government type. Amendment +
+answered questions, 2026-11-29 17:01 EST (the design record
+is APARTMENT-MANSION-DESIGN.md, folded in here): the seat's
+reserved unit is the RULER'S residence for the town — the
+local mayor's seat day-to-day, AND the faction ruler's
+residence and office when visiting or ruling from that town;
+the in-place house→apartment upgrade ships as designed with
+the spare-bed guard; the anarchist Commons House ships as
+designed ("Yep, anarchists are anarchists") — designation-
+only, no reserved resident. **FLAGGED READING (Q1):** the
+seat's TOWN tier gate rests on Gord's reading of Tyler's
+17:01 answer — Tyler did not answer the gate question in so
+many words; his residence phrasing ("from the city or town or
+whatever") pointed at the seat existing at town level. TOWN
+ships; the reading is flagged here and in the build report so
+he can reverse it.
+
+### 68.1 The two templates
+
+| | APARTMENT_BLOCK | RULERS_SEAT |
+|---|---|---|
+| Role | housing line's dense successor | ruler's residence + office, one per town |
+| Tier gate | TOWN (10 qualifying) | TOWN (10 qualifying) |
+| Units | 6 home units (+6 beds) | 1 reserved unit (the ruler's residence) |
+| Footprint | 11×9, wall height 5 | 9×7, wall height 4 (the TOWN_HALL/HOSPITAL shell) |
+| Bill | PRIMARY 120 · OAK_LOG 45 · GLASS 12 · WOOL 12 = 189 | PRIMARY 150 · OAK_LOG 45 · GLASS 16 · WOOL 8 = 219 |
+| Layout blocks | 393 (≈ 3¼ h at 120 blocks/hour) | 247 (≈ 2 h) |
+| §52 investment | yes — rent pool exists, houses' rails | **no** — no rent pool (68.3 S5) |
+| Runway class | SECURE_HOUSING (kept under short runway) | institution/prestige (paused under short runway) |
+
+For scale: CITIZEN_HOUSE bills 70 (98 layout blocks, +2 beds);
+TOWN_HALL bills 210, the signature buildings 212 — the seat
+at 219 sits deliberately at signature scale, the apartment at
+189 just under civic scale. Both bills resolve PRIMARY through
+BuildMaterials.styleFor like every template (§19 skinning is
+automatic — a collective block is timber, a fascist block is
+stone brick; materials fix at queue time, the seat's NAME
+re-derives at every render, 68.3 S7/S8). Layout flavour: the
+apartment carries three wool bed pairs (the house/ward
+convention, six units); the seat carries a bed pair in the
+residence wing beside the counter row that reads as the
+office's desk front — the office is part of the floor plan,
+not a sign on the door.
+
+### 68.2 The apartment block
+
+**A1 — Six units per plot.** PropertyMath.unitsForTemplate
+returns 6 for APARTMENT_BLOCK and NpcManager.bedCapacityOf
+carries the same completed-count term it already carries for
+CITIZEN_HOUSE and HUT (+6 per completed apartment block).
+Units are §52 units — the abstraction is the shipped one (a
+5×5 cottage holds 2 units); the block's 11×9 shell holds 6
+the same way. Six, not eight: at 6 the per-unit bill is 31.5
+items against the house's 35 (~10% cheaper per bed before
+counting plots and queue slots); at 8 the shell would have to
+grow past the warehouse's footprint.
+
+**A2 — Bill and build.** As tabled above. The savings are
+structural: one plot instead of three, one project slot under
+the build-concurrency caps instead of three, one §60 block
+map to maintain instead of three. The honest cost is
+wall-clock: one apartment takes ≈ 3¼ h in a single slot;
+three houses in three slots deliver their 6 beds in ~50
+minutes at CITY concurrency. Apartments are how a town
+densifies when plots, slots, or land — not hours — are the
+constraint.
+
+**A3 — Tier gate: TOWN.** The bootstrap house stays the only
+housing below TOWN (A7); the HAMLET queue (2 houses) gains
+nothing. Housing pressure is a TOWN→CITY problem — the
+shipped queue carries 4 houses at TOWN and 8 at CITY — so the
+density tool arrives exactly when the sprawl does.
+
+**A4 — "Eventual upgrade" = both paths, one mechanism.**
+(a) *Fresh-plot queueing (the default):* in TownPlanner's
+housing segment, once tier ≥ TOWN, a remaining housing
+deficit of **4 or more** — the threaded citizens − housed
+counts, SeatMath.housingDeficit/apartmentForDeficit — is
+covered by one APARTMENT_BLOCK at the head of the segment
+instead of two more houses (TOWN: 1 apartment + 2 houses;
+CITY: 1 + 6). Smaller deficits, and every unthreaded call,
+still draw houses exactly as before. Completed apartments net
+out through the callers' completed-template subtraction
+exactly as houses do. (b) *In-place upgrade:*
+NpcManager.upgradeToApartment (player leg) /
+directorAutoUpgrade (Director leg) over one shared core,
+doUpgradeToApartment. A completed CITIZEN_HOUSE plot upgrades
+in place: the apartment project starts on the SAME plot
+origin (stamped upgradeOf), the house decommissions at start
+(state UPGRADED — it stops counting toward beds, units and
+completion tallies), its tenants rehome into free TOWN units
+in the same town on the shipped §53 rail (tenancy moves; a
+rehome grants no ownership, per §53), and its §52 units are
+removed. Bed capacity dips by 2 for the ≈ 3¼ h build
+(SeatMath.bedsDuringUpgrade) and lands at +4 net at
+completion (bedsAfterUpgrade), when the apartment mints its
+6 units through the ordinary completion seam. The Director
+auto-upgrades **only** when spare capacity covers the dip
+(SeatMath.directorUpgradeAllowed: capacity after −2 still ≥
+citizens), wired into TownManager.townBuildPass (subject
+towns) and NpcManager.autoStartFor (the capital), each under
+its existing mandate/AI gates and only with no project
+underway. A player-ordered upgrade is warned about the dip on
+both legs before confirming (SeatMath.UPGRADE_WARNING, the
+same text on the TownHub button's lore + arm message and on
+the /town upgradeapartment first run) — the spare-bed guard
+is Director-only because it is a *scheduling* choice, not an
+access gate. No third path and no teleporting residents.
+
+**A5 — Property rails, unchanged.** Apartment units are
+created at completion by the shipped PropertyData.createUnits
+path (TOWN-owned, untenanted, unlisted until the daily pass
+prices them). Appraisal is per unit on the existing formula —
+PropertyMath.appraisal already divides the priced bill by the
+unit count, so an apartment unit appraises at its 1/6 share
+with no new math. Rent is per unit under the §53
+per-government table, including §65's rent-at-cap
+auto-pricing. §52 investment extends to apartment projects on
+the houses' exact terms (escrow into the queued project,
+49% share cap, rent-pool payouts under the 150% ROI
+retirement) — the rent pool exists, so the rail honestly
+applies. §60 maintenance covers the block's recorded map like
+any project building.
+
+**A6 — §65 ledger verdict: the loop still closes, and
+density doesn't inflate it.** §65.2's rent income is per
+*tenanted unit*: 20 units × 4 (the fascist cap) = 80/day
+whether those units sit in ten houses or in three apartment
+blocks and change. The good-day ledger is therefore
+**unchanged: OUT 707.5, IN 749.2, NET +41.7/day (+5.9%)** —
+the seat likewise adds zero operating lines (68.3 S5/S6).
+What apartments move sits outside the operating account by
+§65's own definition: one-time build spend is investment,
+and plot/slot economy is capital efficiency, not income. Two
+effects are named but deliberately **not counted**: fewer
+house plots *may* let a town hold fewer claims (the 140/day
+upkeep is the Factions plugin's per-chunk line — density does
+not mechanically shrink claims, so no saving is booked), and
+one large block map draws marginally less §60 repair
+material than three house maps (shared walls — real, small,
+unbooked). The badly-run ledger is likewise unchanged.
+§62 bootstrap behaviour is byte-identical (A7).
+
+**A7 — Bootstrap safety.** Neither template can appear below
+TOWN. The NONE-tier bootstrap path (TownPlanner.
+bootstrapHouses and the §62 queue) is untouched; the HAMLET
+queue gains no entries. The first house of a founding town
+is unreachable by either building — by construction, not by
+a check that could regress (pinned in Section68Test).
+
+### 68.3 The ruler's seat
+
+One template — RULERS_SEAT — one building mechanically: a
+residence with a working office in it. Everything
+government-specific about it is *derived*, never stored (S7).
+
+**S1 — One per town, enforced at two points.** (a) The
+planner emits RULERS_SEAT at most once per town queue, and
+the callers' completed-template subtraction nets out a
+completed or active seat — the same mechanism that keeps one
+TAVERN and one HOSPITAL per town. (b) A hard guard at project
+start: BuildEngine.startProject refuses (null) a seat project
+for a town that already holds a completed or ACTIVE
+RULERS_SEAT (the pure verdict is SeatMath.seatStanding,
+resolved to scope by BuildEngine.seatStanding: a town-stamped
+project belongs to its town; an UNSTAMPED seat — the capital's
+pre-§36 records and player-designated seats, which carry no
+town stamp — belongs to the capital scope). The player
+designate path checks the same guard with the same refusal.
+One seat per town; a faction with three towns has three
+seats, which is correct.
+
+**S2 — Tier gate: TOWN (flagged reading, see the header).**
+The seat joins the planner's civic segment at the tier where
+towns already raise the WAREHOUSE and HOSPITAL, in the civic
+tail after the government signature building and before
+TOWN_HALL (CITY-only in the shipped queue): the ruler
+presides before the hall exists — in a TOWN-tier town the
+seat *is* the government building — and prestige never
+outranks beds, shops, the warehouse, or the hospital for
+materials or slots. Queue order after this build (planner,
+HAMLET+): houses (the A4a apartment rule inside the segment)
+→ industry shops → doctrine overlays → market stall → tavern
+→ warehouse → hospital → mercantile hall → signature →
+**ruler's seat** → town hall (CITY).
+
+**S3 — Bill and build.** As tabled above (219 items, 247
+layout blocks, ≈ 2 h). The WOOL line is the residence's soft
+furnishing (the HOSPITAL's bedding idiom); GLASS 16 matches
+MARKET_HALL's glazing.
+
+**S4 — The residence: the ruler's, local or visiting
+(amended 2026-11-29 17:01, Tyler's ruling).** Tyler's words:
+"Ruler needs a residence of some kind to use when visiting
+and maybe even when ruling from the city or town or
+whatever." The reserved unit is therefore **the ruler's
+residence for that town**: the local mayor's seat day-to-day,
+AND the faction ruler's residence and office when visiting
+or ruling from that town. The reservation logic is unchanged
+(never listed, never sold, never rented); only the occupancy
+story broadens. The seat rides the town leadership rail that
+already exists (Town.mayorKind NONE / LEADER / PLAYER / NPC
++ mayorId + mayorName, seated and re-seated by government
+mode through TownManager):
+
+- On completion the seat registers **one** §52 unit through
+  PropertyData.createUnits (unitsForTemplate(RULERS_SEAT) =
+  1) carrying a **reserved** flag (PropertyData.isReserved):
+  never listed (the listings pass clears and skips it), never
+  sold (propertyBuy refuses it by name; it can never become
+  PLAYER-owned, so listing/rent/buyback are unreachable and
+  the ownership grant skips it), never rented (the rent pass
+  skips it — zero rent, no miss cycles), exempt from the §53
+  eviction-rehome machinery as source AND target, and skipped
+  by the backfill tenant matcher. It is a §52 unit but NOT a
+  bed: bedCapacityOf carries no seat term.
+- If mayorKind is **NPC**, the sitting mayor-citizen is the
+  unit's tenant at zero rent, assigned by the daily property
+  pass's new seat beat (NpcManager.propertySeatTenancy) — the
+  mayor is housed through the unit like any housed citizen,
+  and that is the whole mechanical content of "the mansion
+  houses the mayor." No new housing system.
+- If mayorKind is **PLAYER** or **LEADER**, the unit stands
+  reserved and untenanted: the seat is that ruler's residence
+  in name, draw, and readout — under the 17:01 ruling this is
+  the normal case, not an edge. No tenancy mechanics attach,
+  because players hold no bed assignment anywhere in the
+  system and the seat invents none.
+- **On a mayor change** the seat beat moves the tenancy to
+  whoever the rail names next; the outgoing mayor-citizen
+  returns to the general housing pool and is re-bedded by the
+  ordinary assignment pass if a unit is free — no eviction
+  protection is invented for ex-rulers.
+- **On a government change** the resident is simply whoever
+  the mayor rail names under the new government; the
+  building, its unit, and its block map do not move. Only the
+  name changes (S7).
+
+**S5 — Funding: treasury rails; §52 investment deliberately
+NOT extended.** The seat builds from faction storage through
+the ordinary build rails, shortfall to §50 buy contracts —
+exactly how the signature buildings and TOWN_HALL are funded
+today. §52 investment positions pay out of a project's
+**rent pool** and retire at 150% of principal; the seat's
+only unit is reserved at zero rent, so it has no pool and a
+position in it could never retire. RULERS_SEAT therefore
+joins INSTITUTION_TEMPLATES (the /invest + /invest company
+refusal set). A player who wants to fund the seat donates
+materials to storage — a rail that already exists.
+
+**S6 — The office: functions kept, each on its named rail.**
+1. **§63 tourism landmark draw — KEPT.** TourismMath gains
+   the SEAT draw at **weight 2** — the MARKET/TAVERN class,
+   below CAPITAL (3): a ruler's seat is worth the road, but
+   the capital itself is the bigger fact, and headlineDraw
+   keeps CAPITAL ahead of SEAT (the seat adds weight; it does
+   not steal the headline). DestFacts gains the seat fact +
+   the derived seat name (the pre-§68 constructor shape is
+   kept, delegating with no seat); the draw's spoken noun is
+   the *derived seat name* (DestFacts.headlineNoun; the
+   return bark and gazette resolve it at render through the
+   noun-taking verdictLine/gazetteLine overloads) — a tourist
+   talks about "the Governor's Residence," never about "the
+   ruler's seat." TourismManager gathers the fact from a
+   completed seat in the town (a designated, unstamped seat
+   reads as the capital's, the S1 scope rule).
+2. **§60 maintenance — KEPT, trivially.** The seat is a
+   completed project with a recorded block map; §60 maintains
+   it like every project building, at no special priority.
+3. **The existing mayor readouts — KEPT.** /town info and
+   the TownHub town detail already print the mayor line
+   (mayorLine); the seat adds its occupancy state to those
+   same readouts (68.4), not a new screen.
+**Rejected, named (no rail exists — inventing one is out of
+scope):** a civic/planning anchor (nothing in TownPlanner or
+the Director keys off a seat — no planner bonus, range, or
+anchor effect); a §49/Director proposal desk (annexation
+proposals and Director approvals already surface through the
+hub buttons and /npc approveannex / denyannex — the office is
+not a second inbox); a §52 property class of its own (one
+reserved unit on the ordinary unit rail is the whole property
+content — not listable, not a company asset, not collateral);
+tier credit, treasury effects, staff (the seat counts toward
+nothing in the tier ladder beyond its resident being housed,
+pays nothing, employs nobody — no servants system, no court,
+no audience queue).
+
+**S7 — The name table (derived, per government).** The
+stored project record carries only the template id
+RULERS_SEAT. The display name resolves at render time from
+the town's **current** government through the pure
+logic/SeatNames (seatName / officeName / hasReservedUnit),
+called by every surface that names the building: the planner
+queue's readouts (the Town Needs rollup names queued and
+active seat projects by it), BuildEngine's project-started
+and project-completed lines (BuildEngine.displayName), the
+§52 reserved unit's surfaces, the §63 draw noun, and the
+seat readout line. A government change therefore renames the
+seat on the next render with no migration.
+
+| Government | Seat name | Office name |
+|---|---|---|
+| Republic | Mayor's Residence | Mayor's Office |
+| Fascist | Governor's Residence | Governor's Office |
+| Monarchy | Monarch's Manor | Royal Office |
+| Theocracy | High Priest's Residence | Consistory |
+| Collective | Coordinator's Quarters | Communal Office |
+| Oligarchy | Magistrate's Residence | Magistrate's Office |
+| Anarchist | Commons House | Commons Desk |
+| Warband | Chieftain's Hall-House | War Table |
+| Junta | Commander's Headquarters-Residence | Command Office |
+| Feudal | Lord's Hall | Estate Office |
+| Technocracy | Administrator's Residence | Administrative Office |
+
+Notes on the honest fits: Fascist takes Tyler's "governor"
+(a state-appointed administrator is the fascist idiom, and
+Argutus itself is a Fascist imperium); Feudal's seat is the
+*town* lord's hall, distinct from the faction-landmark MANOR
+signature — a feudal faction can hold both, in different
+roles; Junta takes Tyler's "commander's
+headquarters-residence" verbatim. An unknown government id
+resolves to the republic row — BuildMaterials.styleFor's own
+fallback rule.
+
+**Where the concept strains — flagged, not smoothed over:**
+- **Anarchist.** There is no ruler, and there is no planner
+  (buildQueue returns an empty queue for anarchist towns), so
+  the anarchist seat is **never Director-queued and houses
+  nobody as ruler**: it exists only if players designate and
+  build it (S9), it is a Commons House — a civic seat with
+  **no reserved unit** (createUnits reads the project's
+  recorded government; SeatNames.hasReservedUnit is false
+  only for anarchist, so its unit registers as an ordinary
+  town unit) — and the Commons Desk is a desk. Tyler's call
+  was taken at 17:01 (Q3): it ships this way.
+- **Collective.** A collective has no ruler either, but it
+  does have the mayor rail (a coordinator seated by its mode)
+  and a planner. The seat therefore works mechanically —
+  resident = the sitting coordinator (the NPC branch of the
+  seat beat), tenancy moving as the rail moves — and only the
+  *name* carries the humility: quarters, not a mansion. The
+  bricks are the same bill; a collective that finds the
+  prestige obscene can simply never build the queued project.
+
+**S8 — Skinning: §19 already keys off government.** Bills and
+layouts resolve PRIMARY through BuildMaterials.styleFor, so
+both templates skin per government with no new table. One
+asymmetry, stated plainly: materials are fixed at **queue
+time** (the recorded block map is §60 truth), while the
+**name** re-derives at every render (S7). A seat built under
+a monarchy keeps its bricks under a republic — it is renamed,
+not re-skinned. That matches every other building in the
+system.
+
+**S9 — Anarchist path, and designation generally.** Both new
+templates join the player **designate** family (the §66
+hospital/tavern pattern, text leg completed by §67): the
+NpcHub Designate panel gains APARTMENT_BLOCK and RULERS_SEAT
+beside /npc designate's completion list (which gains both,
+and /npc point gains the seat's desk point). A player
+designates a standing building and BuildingValidator judges
+it: the seat requires a **desk** point (requiredPoints — the
+validator's existing vocabulary; the office is a desk row)
+and at least one bed in the footprint (the residence);
+the apartment requires the unit count its template promises
+— 6 beds read from the structure, as houses read theirs
+(BuildingValidator.designationUnitsError; capacityFrom reads
+beds for both, the designated-hospital rule). Designation is
+the only path by which either building exists in an
+anarchist town, and an alternate path everywhere else. The
+seat's one-per-town guard (S1b) binds designation exactly as
+it binds the queue (NpcManager.designateBuilding checks
+BuildEngine.seatStanding on the capital scope — designated
+projects carry no town stamp, so a designated seat is the
+capital-scope seat; a designated seat also stamps its build
+government on the project record, like a Director-built one,
+so createUnits can judge the reserved flag and appraisals
+price under it).
+
+### 68.4 Interface parity — surfaces from birth (§67 law)
+
+Every new surface ships GUI + text legs, same data, same
+rules. Existing template-driven readouts (project lists, the
+Town Needs beds/materials lines, property unit lists) carry
+both buildings automatically and are named as carried, not
+rebuilt.
+
+**Apartment block.** Director queueing: automatic (A4a) —
+visible in the TownHub projects/Town Needs panels ↔ /town
+needs + project readout lines (carried, the queued seat and
+apartment naming per S7). Player designate: NpcHub designate
+panel ↔ /npc designate APARTMENT_BLOCK (S9); both judge
+through BuildingValidator, both name the same refusal lines.
+In-place upgrade: TownHub town detail gains the "Upgrade to
+apartment block" button (slot 18, under canManage render)
+↔ /town upgradeapartment <town> with tab completion — one
+manager call (NpcManager.upgradeToApartment, canManage
+judged inside), the SeatMath.UPGRADE_WARNING printed/clicked
+identically on both legs, each leg two-step (button arm /
+command arm) before executing; the Director's stricter
+auto rule is Director-only (A4b). Readouts: /town info
+beds/units lines ↔ TownHub town detail (carried); property
+unit lists on both legs (carried — apartment units are
+ordinary units).
+
+**Ruler's seat.** Director queueing: automatic (S2) —
+TownHub panels ↔ /town readout lines (carried), under the
+derived name on both. Player designate: NpcHub designate
+panel ↔ /npc designate RULERS_SEAT (S9); the one-per-town
+refusal is the same sentence on both legs ("This town
+already has a ruler's seat — one per town."). Resident
+readout: /town info gains "Seat: <derived name> (<office
+name>) — <resident line>" beside the existing mayor line ↔
+the TownHub town detail lore gains the same line; both read
+NpcManager.seatLine (mayor rail + the seat unit's
+reservation, one data source; the resident line's pure form
+is SeatMath.residentLine). Completion/gazette: the
+project-completion line and the §63 bark/gazette noun use
+the derived name (S6.1, S7) — chat text on both, since these
+surfaces are text-native already. The /town usage string and
+help name the new verb.
+
+### 68.5 Planner integration and the runway rule (§65.5)
+
+The GrowthLoop runway gate keeps SECURE_FOOD, SECURE_HOUSING,
+ASSIGN_JOBS and pauses growth and QUEUE_INSTITUTION under
+short runway. **Apartments are housing** — an apartment
+project is SECURE_HOUSING business (deficit-driven, A4a),
+queued and continued under short runway like a house; the
+in-place upgrade is likewise housing business (its Director
+leg runs in the build passes, not the institution step).
+**The seat is QUEUE_INSTITUTION-class**: under short runway
+the Director will not start it. Wiring: beside the plan-level
+gate (an approved-plan/auto-plan seat start only ever runs
+inside directorInstitutions, which the omitted
+QUEUE_INSTITUTION step already suppresses), BuildEngine's
+two auto-start paths consult a per-faction runway verdict
+NpcManager installs (BuildEngine.setSeatRunwayGate — the
+§65 dashboard's runwayDays against the same
+director.sustainability-runway-days threshold the GrowthLoop
+gate reads; ≤ 0 disables): when the head of the remaining
+queue is a seat and the runway is short, the auto-start
+returns and the queued seat waits for the buffer. A seat
+already ACTIVE when the runway shortens finishes (buildings
+under construction are never abandoned mid-map — the §60
+record would be a ruin); the pause binds *starts*, as it does
+everywhere else in the gate. Player-ordered starts
+(designate, approve, /town startproject) are not
+runway-gated — the runway rule governs the Director's own
+scheduling, not a ruler's command.
+
+### 68.6 What does NOT change (locked numbers)
+
+Stated explicitly, as the brief demands: the 25/day wage,
+§65's industry output (28) and per-gov multipliers, the §56
+sell caps (incl. fascist/collective 4%), the §53 rent caps
+and the 2/day default, the §52 share cap (49%) and ROI line
+(150%), the tier ladder (HAMLET 5 / TOWN 10 / CITY 20
+qualifying citizens), the 120 blocks/hour build rate, and
+the §62 bootstrap are all untouched. Everything in §68 is a
+**new** table entry — two templates, two bills, two unit
+counts (6, 1), one draw weight (2) — not a move of an
+existing number. The §65 ledgers close on the shipped
+numbers with both buildings in the world (A6); the seat's
+one-time 219-item bill is investment spend, ≈ 3–4 days of the
+reference city's good-day margin, once, with zero operating
+lines after (no rent, no wage, no upkeep of its own — §60
+repair draws from the town's ordinary maintenance stock like
+every building).
+
+### 68.7 Judgment calls (named)
+
+- **One pre-existing test re-pinned.** TownPlannerTest.
+  hamletAndCityQueuesUnaffectedByThreadedCounts asserted the
+  §62 law that threaded counts change nothing at HAMLET+;
+  §68's A4a deliberately makes the threaded counts drive the
+  density rule at TOWN+, so the test's CITY half now threads
+  a sub-4 deficit (40 citizens / 38 housed) for the
+  identical-queue claim, and Section68Test pins the ≥4
+  behaviour. The HAMLET half is untouched and still holds.
+- **§52 positions on an upgraded house are not settled.**
+  The upgrade removes the house's units; its investor
+  positions keep their records but the project's rent pool
+  leaves the books with its units, so they simply never pay
+  again. No settlement rail was invented for a case the brief
+  does not name; the dissolution sweep (dead towns) is
+  unchanged. Named here so a future ruling can add one
+  deliberately.
+- **Designated seats are capital-scope.** Designated projects
+  carry no town stamp (the shipped §-designation shape), so a
+  designated seat counts as the capital's seat for the
+  one-per-town guard and the §63 draw, and a subject town's
+  Director queue is not netted by it. The alternative —
+  inventing a town stamp for designations — would rewrite
+  every designated building's scope, not just the seat's.
+- **The seat's runway gate binds the auto-start paths.** The
+  approved-plan path was already plan-gated (§65.5); the new
+  BuildEngine gate covers checkAutoStart/checkAutoStartScoped
+  heads. TownManager.startNextProject (a player clicking
+  Approve) is a player-ordered start and is not gated, per
+  68.5's rule.
+
+Files (per tree; src identical except the plugin.yml version
+line): logic/SeatNames.java + logic/SeatMath.java (new),
+logic/BuildMaterials.java (two bills), logic/Templates.java
+(two footprints + interior flavour), logic/TownPlanner.java
+(A4a density rule + S2 civic-tail seat), logic/PropertyMath
+.java (unit counts 6/1), logic/BuildingValidator.java
+(designation truth), logic/TourismMath.java (SEAT draw,
+DestFacts seat fact + headlineNoun, noun-taking bark/gazette
+overloads), store/PropertyData.java (reserved flag +
+isReserved), build/BuildEngine.java (S1b hard guard,
+seatStanding, runway gate, derived-name start/completion
+lines, displayName), NpcManager.java (bedCapacityOf +6 term,
+seat runway gate wiring, propertySeatTenancy + seatLine,
+reserved-unit skips across listings/rent/rehome/grant/
+backfill, propertyBuy/propertySetListing reserved refusals,
+RULERS_SEAT into INSTITUTION_TEMPLATES, the upgrade core +
+player/Director legs, capital auto-upgrade hook, Town Needs
+seat naming, designateBuilding §68 checks + gov stamp),
+TownManager.java (townBuildPass auto-upgrade),
+TourismManager.java (seat fact + derived-name bark/gazette),
+gui/TownHub.java (seat line, upgrade button + arm),
+gui/NpcHub.java (designate panel types), command/
+TownCommand.java (upgradeapartment verb + arm + seat line +
+help/completion), command/NpcCommand.java (designate/point
+completions), plugin.yml (version + /town usage), pom.xml +
+plugin.yml (1.5.34 / 1.5.34-hybrid1). Tests: 925/925 per
+variant (902 baseline + 23 new: Section68Test pins the
+bills/footprints/layout counts, both TOWN gates, the
+bootstrap's byte-identity, the density rule at its boundary,
+the upgrade bed arithmetic + spare-bed guard, seatStanding
+scopes, the Director seat start gate, the reserved unit's
+creation shape incl. the anarchist exception, six ordinary
+apartment units, SeatNames for all 11 governments, the
+resident lines, the designation unit counts, and the SEAT
+draw's weight/headline/noun; TownPlannerTest re-pinned as
+named above). NOT staged and NOT deployed — §68 is stage one
+of the 1.5.34 wave; the cumulative set stages at the wave's
+end on Tyler's order. No GitHub push.
+
+## 69. Tourism lodging: the hotel and the B&B (NPCs 1.5.34 / 1.5.34-hybrid1, 2026-11-30, BUILT not staged — stage two of the 1.5.34 wave under the §68 wave header)
+
+Tyler's order, main chat, 2026-11-29 17:06 EST: "I guess also
+add a hotel and stuff and bnbs — for tourism." Design of record:
+HOTEL-DESIGN.md, folded in here. Built under the wave order
+2026-11-30 ("Finish it all"). **SETTLED ANSWERS, adopted at
+build:** Q1 — the B&B is a DESIGNATED §52 unit (a `bnb` flag on
+the unit record, 2 guest rooms; must be citizen- or
+player-owned), NOT a project template. Q2 — the planner queues
+AT MOST ONE hotel per town; players may designate more;
+capacities stack.
+
+### 69.1 The two scales at a glance
+
+| | HOTEL | B&B |
+|---|---|---|
+| Scale | project building — the town's commercial house | household — one §52 unit, spare rooms |
+| Comes to exist by | planner queue (one per town) or player designation (stacking) | owner designates their own unit (69.3) |
+| Footprint | 13×9, wall height 5 | — (the unit already stands) |
+| Bill | PRIMARY 160 · OAK_LOG 55 · GLASS 20 · WOOL 16 = 251 | none — no build, no plot, no queue slot |
+| Layout blocks | 455 (≈ 3¾ h at the shipped 120 blocks/hour) | — |
+| Guest rooms | **8** (`lodging.hotel-rooms`) | **2** per unit (`lodging.bnb-rooms`) |
+| Tier gate | TOWN | none — any town with §52 units |
+| Staff | SHOPKEEPER citizen (the innkeeper) | the householder is the staff |
+| Nightly rate | 5 (`lodging.hotel-nightly-rate`) | 4 (`lodging.bnb-nightly-rate`) |
+| §52 investment | yes — real income pool (69.4) | **no** — a household takes no investors |
+| §63 draw | HOTEL, weight 2 | none — a spare room pulls nobody |
+| Runway class | QUEUE_INSTITUTION (paused under short runway) | outside the queue entirely |
+
+For scale: TOWN_HALL bills 210 items, the §68 seat 219,
+MARKET_HALL 166 — the hotel at 251 is the largest commercial
+build short of a §30 Great Project. The B&B bills nothing: its
+whole point is that the building already exists.
+
+### 69.2 Lodging on the §63 rails — capture, not a new system
+
+§63's stay-day spend was always *fictioned* as "lodging, food
+and shopping in one §16-pattern transfer" (§63.2), dissolving
+into the destination's §52 pool. §69 cuts exactly one seam into
+`TourismManager` (the pure judge is `logic/LodgingMath`):
+
+1. At **arrival** (the OUT → STAY transition), the tourist is
+   assigned a lodging house if the destination has one with a
+   free room that night (fill order, 69.4). The assignment —
+   house kind + project/unit id (`tour-lodge-kind` /
+   `tour-lodge-id` on the trip record, absent-safe: pre-1.5.34
+   records read as unlodged) — is **held for the whole stay**.
+   A lodged tourist's stay gains `lodging.stay-bonus-days`
+   (default 1) at arrival, and the phase day is recomputed
+   there, nowhere else (the tavern bonus is decided at
+   generation; the lodging bonus can only be judged at
+   arrival, when occupancy is a fact).
+2. Each **stay day**, the planned spend is computed exactly as
+   shipped §63 (cap 15, or 22.5 in a tavern town — the tavern
+   multiplier applies first; lodging adds **no** cap change of
+   its own). The lodging charge is then **carved out of that
+   planned spend**, never added on top:
+   `charge = min(nightly rate, planned spend)` (hotel 5/night,
+   B&B 4/night), paid to the assigned house's operator on the
+   §66 rail (69.4). The remainder follows the shipped routing
+   untouched (tavern till → village purse → §52 pool →
+   dissolution fallback). The purse is debited once, for the
+   same total as shipped §63. Transfers only; no mint anywhere.
+3. A tourist who finds no free room is **unlodged**: their trip
+   is byte-identical to shipped §63 — same stay, same spend,
+   same routing (pinned in Section69Test). Lodging is not a
+   gate on visiting: every town that draws tourists today keeps
+   drawing them.
+
+**Capacity** is a per-town, per-night count, derived — never
+stored as a depleting resource: capacity = Σ standing hotel
+rooms + Σ B&B guest rooms (OPEN houses only, 69.4); occupancy =
+touring records in STAY phase at this destination holding a
+lodging assignment. One room holds one tourist (a trip is one
+citizen; §69 invents no parties).
+
+**Pilgrims — the NAMED GAP.** §63's flow is the trip source
+NPCs runs; Faith's pilgrims travel on the Faith plugin's own
+rails and NPCs never sees their arrivals (the §63.5 honesty
+pattern — NPCs reads proxies, it does not reach into Faith).
+Faith exposes no visitor-arrival hook, and §69 does not invent
+one. Lodging therefore serves the visitors NPCs' rails bring —
+§63 tourists (and any future NPCs-side visitor source);
+pilgrims do not lodge until Faith exposes a visitor-arrival
+hook, at which point they lodge on these exact rails with no
+design change. The houses are built for them; the seam is
+named, not faked.
+
+### 69.3 How each scale comes to exist
+
+**The hotel: a template on the shipped rails.** HOTEL joins
+`Templates.footprint` (13×9×5; its layout carries four wool bed
+pairs for the eight guest rooms, the house/ward convention at
+hotel scale), `BuildMaterials.bill` (PRIMARY resolving per §19
+government style like every template), the planner, and the
+designate family, exactly as HOSPITAL and TAVERN did in §66. A
+completed HOTEL project is a **station** in `HealingManager`'s
+sense: `stationsOf(t, "HOTEL")`, capacity =
+`lodging.hotel-rooms` (8) for a built hotel, or the validator's
+counted beds clamped to the band (min 4, cap 12 —
+`LodgingMath.designatedHotelRooms`) for a designated one, the
+designated-capacity pattern §66 set for hospital beds. A
+designation must hold at least 4 guest beds
+(`BuildingValidator.designationUnitsError`). Planner emits at
+most one per town (the callers' completed-template
+subtraction, the tavern/hospital mechanism — Q2); players may
+designate further hotels and their rooms stack — capacity is a
+sum, not a flag.
+
+**Tier gate: TOWN.** The hotel joins the planner's civic
+segment at TOWN/CITY, on the HOSPITAL's tier. Queue position:
+after HOSPITAL, before the mercantile hall — the §68 order
+becomes houses → industry shops → doctrine overlays → market
+stall → tavern → warehouse → hospital → **hotel** →
+mercantile hall → signature → ruler's seat → town hall (CITY).
+Nothing a town *needs* waits behind it. Doctrine: the ascetic
+doctrine that removes the market row and the tavern does
+**not** remove the hotel — shelter for travellers is
+hospitality, not indulgence; a named judgment call, reversible
+in one planner line (pinned in Section69Test).
+
+**The B&B: a designated §52 unit, not a building (Q1).** A
+`bnb` flag on the unit record (`PropertyData.isBnb` /
+`setBnb`, absent-safe — the flag is the whole new storage) is
+set through ONE manager call, `NpcManager.propertySetBnb`,
+behind both interface legs (69.6). Rules of the flag
+(`LodgingMath.bnbFlagError` — the same refusal sentences on
+both legs): the unit must be **owned by a CITIZEN or a
+PLAYER** — a TOWN-owned unit cannot be a B&B (the town's scale
+is the hotel; a town does not run spare rooms), and the seat's
+RESERVED unit never can. A citizen B&B's householder is its
+owner-tenant: the unit's tenant must be the owning citizen
+themselves — a citizen-owned unit tenanted by someone else is
+a rental, and its landlord does not keep a B&B in somebody
+else's home. A player-owned unit carries no tenancy condition.
+Guest rooms per B&B: 2. One B&B per unit; a citizen who owns
+two units may flag both. **Who flips the flag:** the player
+owner of a PLAYER unit; for a CITIZEN unit, the leader of the
+unit's faction, on the householder's behalf — the householder
+is a citizen and has no hands to click with (the
+designate-family precedent; a named judgment call).
+
+### 69.4 Operators, staff, and where the coin lands
+
+**The hotel runs on §66.8's derivation, verbatim.** A hotel's
+operator is read off the §52 books exactly as a hospital's or
+tavern's is (`HealingManager.operatorOf`): the largest live
+§52 investment position on the HOTEL project operates it
+(PLAYER or COMPANY, paid on their own rails); a designated
+hotel is its designator's business; an unfunded public build
+is the TOWN's. The nightly charge pays through the same
+`payOperator` switch §66 built: COMPANY → company treasury,
+PLAYER → Vault wallet, TOWN → the §52 town pool. One extension
+the B&B forces, made in the shared switch so all stations gain
+it honestly (`payOperator`'s new CITIZEN case): a **CITIZEN**
+operator → the citizen's purse (the §52.3 citizen-rent
+precedent — purses are how citizens are paid everywhere in
+this system). A B&B's operator is its owner by construction:
+a citizen householder is paid into their purse on that case; a
+player owner into their Vault wallet. A free village's lodging
+pays the **village purse** (the VILLAGE case, 69.5).
+
+**Staffing.** A built hotel is OPEN when an ACTIVE, uninjured
+**SHOPKEEPER** citizen of the town is on staff — the
+innkeeper, the existing role set's honest equivalent, on the
+barkeep precedent: `HealingManager.innkeeperStaffed` IS the
+barkeep check. Named plainly: the §66 predicates are
+town-level booleans, so one shopkeeper satisfies both the
+tavern and the hotel checks; §69 follows the pattern rather
+than inventing a staffing ledger, and says so. An unstaffed
+hotel takes no guests (capacity that night is 0). Stock: an
+open hotel draws `lodging.hotel-food-per-day` (default 4)
+food units from the town's real food chest at the daily beat
+(the tavern's stock rail at hotel scale, inside the
+day-watermarked healing pass); a dry or unreadable chest
+closes the hotel to *new* assignments that night — guests
+already holding rooms finish their stay (their breakfast is
+the house's problem, priced into the rate; no new rule is
+invented for it). A B&B is staffed by its householder by
+definition: a citizen B&B is open while its householder is
+ACTIVE, uninjured, and home (not touring, not away); a player
+B&B is open while flagged (a player's comings and goings are
+not simulated anywhere in this system, and §69 does not
+start). A B&B with guests booked draws
+`lodging.bnb-food-per-day` (default 1) from the town food
+chest per occupied night; a dry or unreadable chest means no
+guests that night — the tavern's rule at household scale. All
+open predicates' arithmetic is `LodgingMath.hotelOpen` /
+`bnbOpen` / `stockCovers`, test-pinned.
+
+**Fill order.** When a tourist arrives and several houses have
+rooms: the hotel first (the commercial house, built for this),
+then B&Bs in unit-registry order. Within multiple hotels,
+project order. The order is fixed and testable, not a roll
+(`LodgingMath.fillOrder` / `assign`).
+
+**§52 investment: extended to the hotel, refused to the B&B.**
+The seat (§68 S5) refused investment because its only unit is
+reserved at zero rent — no pool, a position could never
+retire. The hotel is the opposite case: it has a real, nightly
+income stream. HOTEL is therefore **not** added to §52.4's
+institution exclusion list (`INSTITUTION_TEMPLATES`); it is
+investable like any queued build — escrow into the queued
+project, queue priority, position formation at completion, all
+verbatim — and it mints no §52 units of its own
+(`unitsForTemplate` stays 0; its income is the nightly charge,
+not rent). Its income reaches positions on the two rails
+§66.8 already runs: town-operated, the nightly charges land
+in the §52 pool and `townPoolDaily` splits them pro-rata under
+the shipped caps (incomeShareTotal ≤ 49%, payouts capped at
+the 150% ROI retirement); investor-operated, the operator
+*is* the largest position and takes the coin directly. The
+B&B takes no positions: there is no project to escrow into,
+and a household's spare-room income is the householder's,
+whole. Named, not an oversight (pinned: no tier ever queues a
+"B&B" template — the flag is the only route).
+
+**If the operator cannot be paid** (a PLAYER operator while
+Vault has no live economy — `HealingManager.operatorPayable`):
+the night's charge is not taken — the guest lodges free that
+night and the full planned spend routes as usual, rather than
+coin entering limbo, on §52.6(4)'s precedent.
+
+**Runway class.** The hotel is QUEUE_INSTITUTION-class: under
+short runway the Director will not start one
+(`LodgingMath.directorMayStartHotel`; wired through the same
+BuildEngine runway gate the §68 seat installed — the gate now
+binds RULERS_SEAT and HOTEL heads on both auto-start paths). A
+hotel already ACTIVE when the runway shortens finishes; the
+pause binds starts, as everywhere else in the gate.
+Player-ordered starts are not runway-gated.
+
+### 69.5 The draw picture
+
+**HOTEL joins `TourismMath.Draw` at weight 2** — the
+MARKET / TAVERN / SEAT class, below CAPITAL (3). `DestFacts`
+gains a `hotel` fact (a completed HOTEL project standing in
+the town; open-or-not is a nightly fact and the draw reads
+standing, exactly as the TAVERN draw reads `tavernPresent`,
+not `tavernOpen`; the pre-§69 constructor shapes delegate with
+no hotel). Headline order: HOTEL slots after TAVERN and
+before CITY — among the weight-2 peers the order is cosmetic,
+and a tourist who came for the hotel says so: the spoken noun
+is **"the hotel"** (`Draw.noun()`). No §63 weight moves; SEAT
+(2) and HOTEL (2) are peers and coexist.
+
+**The B&B draws nothing** — named decision: one household's
+spare rooms do not pull a traveller across the map. A B&B
+earns from the flow other draws bring (pinned: no B&B draw
+exists in the table).
+
+**Villages.** A free village's lodging earns its purse on the
+tourist rail exactly like its census tavern (§66.12): the
+nightly charge (at the B&B rate — household scale) of a lodged
+tourist whose house is the village's lodging lands in the
+**village purse**, and the generic routing is skipped for that
+share. Village lodging is read by the §64 census the way the
+census reads everything — a building it can point at: the
+census already counts real beds in real houses (`bedRefs`); a
+village's lodging is read as **spare beds — beds in village
+houses beyond the village's resident count, capped at 4**
+(`LodgingMath.villageSpareBeds`, computed in
+`SiteSurvey.scanVillage` with the house count as the census's
+resident-household proxy). The census puts `lodging` = that
+count; a village-born town annexed into a faction keeps the
+credit the way it keeps its census tavern (§66.12's
+completedCount credit pattern: census lodging is never
+replaced by a queued duplicate — the Director builds a HOTEL
+in such a town only as the town-scale step up, and both
+capacities sum, since capacity is a sum over houses).
+**Lodging is a service, not culture.** A village never
+*originates* a lodging draw (no new VILLAGE_SIGHT source —
+the sights stay church / library / cartographer); it hosts
+the flow those draws and its tavern bring, and earns for
+hosting. Copy-and-relay is untouched: nothing about a
+village's inn makes it a landmark, a style source, or a
+culture origin. §64's law holds verbatim.
+
+### 69.6 §65 reconciliation — the ledgers still close
+
+Lodging moves **no new money into existence and no new money
+into a tourist's day**: the nightly charge is carved from the
+stay-day spend whose cap (15, or 22.5 in a tavern town) and
+purse fraction §69 does not touch (pinned: charge + remainder
+reconstructs the plan exactly, at every plan size). §65.3
+lever 6 counted tourism "at shipped §63 rates (≈ +5/day for a
+capital city) — not inflated, not tuned"; §69 keeps that
+promise arithmetically. The §65.2 good-day ledger is therefore
+**unchanged: OUT 707.5, IN 749.2, NET +41.7/day (+5.9%)** —
+the tourism line inside it is the same 5, differently
+*routed*. Shown as §65 honesty requires, as a memo line under
+the ledger, never folded in:
+
+  MEMO — lodging, reference city, stated occupancy: the
+  +5/day tourism line implies ≈ 0.4 lodged-or-not stay-days
+  per day at the shipped spend plan (≈ 10–15/day spend).
+  IF the reference city runs a TOWN-operated hotel and its
+  guests lodge there, ≈ 5 × 0.4 ≈ **2/day of that line routes
+  through the hotel's books into the same §52 pool** — same
+  account, same total, a named door. IF a PRIVATE operator
+  runs the hotel, that ≈ 2/day leaves the treasury loop to
+  the operator — an honest leak of exactly the §66.11
+  private-tavern kind (the operator's business income); worst
+  case, every tourist night captured privately, the leak is
+  the whole tourism line (≈ 5/day) and the good day reads
+  ≈ +36.7 — still inside the band, stated, not hidden.
+
+Two §69 effects are real income the ledger does **not** book,
+named so nobody books them later by accident: (1) the lodged
+stay extension (+1 night) adds purse-bounded stay-days — a
+lodged tourist spends another day, bounded by the purse they
+carried and the 14-day cooldown; it is an import of other
+towns' coin, worth roughly +1–2/day to a lodging capital at
+shipped arrival rates, and §65's discipline (counted at
+shipped rates, not inflated) leaves it **unbooked upside**;
+(2) B&B income lands in citizen purses and player wallets —
+household income outside the treasury ledger entirely, like
+§52.3 citizen rent; it sustains households, not the town
+account, and appears in no §65 line.
+
+**The badly-run case does not change: −300/day stands.** Its
+ledger already assumes tourism 0 — no visitors, no lodging
+income; a badly-run town that builds a grand hotel owns an
+empty grand hotel (its build bill is one-time investment
+spend, ≈ 4–5 days of the good-day margin, and §65's runway
+rule already pauses QUEUE_INSTITUTION starts — the hotel's
+class — when the buffer thins). Lodging income is
+visitor-dependent by construction; it rewards towns that
+draw, and it rescues nobody. Sustainability stays earned.
+
+### 69.7 Interface parity — surfaces from birth
+
+Tyler's interface law (GUI path · text path · same data, same
+rules) applies to every new surface. Readouts that already
+carry stations and units (Town Needs, property lists, project
+lists) gain lodging by extension of their existing records and
+are named as carried, not rebuilt.
+
+- **Designate a hotel**: the TownHub/NpcHub designate panel
+  gains HOTEL ↔ `/npc designate HOTEL` — the §66/§67 designate
+  family, both legs judging through `BuildingValidator` (beds
+  → rooms), both printing the same refusal lines.
+- **Flag a B&B**: HousingBoard unit row action "Run as B&B" /
+  "Stop running as B&B" (shift+right-click on a unit the
+  viewer may flag) ↔ `/property bnb <unit> [on|off]` with tab
+  completion — one manager call (`propertySetBnb`); the
+  ownership / town-owned / tenant-mismatch refusals are the
+  same sentences on both legs. The board's unit rows and the
+  `/property mine` / `/property info` text show the B&B flag
+  and the unit's lifetime guest-nights on both legs.
+- **Operate**: no daily player action exists or is needed —
+  the operator derivation (69.4) is automatic on both legs
+  because there is only one derivation. The operator's
+  identity is *read out* on both legs (below), never set
+  through a second door.
+- **Readouts**: Town Needs gains a **Lodging** section from
+  one `NeedsMath.LodgingNeed` record, printed identically in
+  the TownHub panel (slot 33) and `/town needs`: hotel
+  standing/rooms/operator, B&Bs standing and their keepers,
+  tonight's occupancy (lodged / capacity), and lifetime
+  guest-nights (a new TownStore counter, `townGuestNights`,
+  beside `townVisitors`). Lodging, like §66.7's Care, is
+  REPORTED, never gated: the Needs `allMet` verdict ignores
+  it — a lodging-less town is a town whose visitors sleep
+  informal, not an unmet need. (`NeedsMath.Report`'s pre-§69
+  constructor delegates with no lodging.)
+- **Invest**: a queued HOTEL appears in `/invest` targets and
+  the housing board's Investments page by the existing rails
+  (carried — it is a queued project not on the exclusion
+  list); positions on a completed hotel read out through
+  `/invest info` and the board identically, as today.
+- **The tourist's side**: no new surface — the trip-report
+  bark and gazette gain "the hotel" as a headline noun through
+  `Draw.noun()` (69.5), chat text on both, as §63's story
+  layer already is.
+
+### 69.8 What does NOT change (locked numbers)
+
+Stated explicitly: the 25/day wage; the §63 trip numbers
+(min-purse 40, daily-chance 0.05, cooldown 14, stay 1–2,
+daily-spend-cap 15, spend fraction 0.25) and every existing
+§63 draw weight; the tavern's stay bonus (+1) and cap
+multiplier (×1.5) — lodging's stay bonus is a separate,
+additional config on its own key; the §53 rent caps; the §52
+share cap (49%) and ROI line (150%); §56's caps and floors;
+the tier ladder; 120 blocks/hour. Everything in §69 is a
+**new** table entry — one template, one bill, two room counts
+(8, 2), two nightly rates (5, 4), one draw weight (2) — not a
+move of an existing number. New config, one `lodging:`
+section: enabled (true), hotel-rooms (8),
+hotel-nightly-rate (5), hotel-food-per-day (4), bnb-rooms
+(2), bnb-nightly-rate (4), bnb-food-per-day (1),
+stay-bonus-days (1).
+
+### 69.9 Judgment calls (named)
+
+- **The citizen-B&B flag door.** The brief has the owner flag
+  their own unit; a citizen owner has no hands. The faction
+  leader of the unit's faction flags a citizen unit on the
+  householder's behalf (69.3) — the only playable door, on the
+  designate-family precedent. Player units are flagged by
+  their owner only, as designed.
+- **Village census residents.** The census cannot count
+  vanilla villagers (they are never plugin citizens, §64.1);
+  `scanVillage` reads spare beds beyond the house count — the
+  census's own resident-household proxy — capped at 4. The
+  pure rule (`LodgingMath.villageSpareBeds(beds, residents)`)
+  takes the resident count explicitly, so a better resident
+  source can be threaded later without a design change.
+- **The village lodging rate.** The brief prices village
+  lodging's purse credit but names no village rate; a village's
+  spare beds are household scale, so the B&B rate (4) applies —
+  stated here so a future ruling can move it deliberately.
+- **Guest-nights count paid and unpaid lodged nights alike.**
+  The TownStore `townGuestNights` counter and a B&B unit's
+  `bnbGuestNights` increment on every lodged stay day the
+  tourist actually spends (a night the operator could not be
+  paid still happened — the guest slept there). The coin, not
+  the night, is what the cannot-pay rule withholds.
+- **The hotel food draw is per open hotel, not per guest.**
+  The brief's stock rail is the tavern's: a flat daily draw
+  (4/day) for an open hotel, 1 per occupied B&B night. Two
+  designated hotels in one town each draw their 4 — capacity
+  stacking has a stock cost, which is the honest price of Q2.
+
+Files (per tree; src identical except the plugin.yml version
+line): NEW logic/LodgingMath.java (capacity sum, charge clamp,
+fill order, open predicates' arithmetic, B&B eligibility,
+designated-rooms band, village spare beds, runway verdict),
+logic/Templates.java (HOTEL footprint + guest-room bed pairs),
+logic/BuildMaterials.java (HOTEL bill), logic/TownPlanner.java
+(hotel after HOSPITAL, before the mercantile hall; ascetic
+keeps it), logic/BuildingValidator.java (HOTEL capacity =
+counted beds; ≥4-bed designation truth), logic/TourismMath.java
+(HOTEL draw + DestFacts hotel fact), logic/NeedsMath.java
+(LodgingNeed record + Report section, pre-§69 constructor
+kept), store/PropertyData.java (bnb flag + guest-night
+counter), store/TownStore.java (townGuestNights counter,
+persisted beside townVisitors), model/NpcRecord.java
+(tour-lodge-kind / tour-lodge-id, absent-safe),
+build/SiteSurvey.java (census lodging), build/BuildEngine.java
+(hotel joins the seat's runway gate), HealingManager.java
+(HOTEL station rooms, lodgingStations / assignLodging /
+lodgingOccupancy / lodgingSummary, payOperator CITIZEN +
+VILLAGE cases + operatorPayable / payStationOperator, the
+daily lodging stock draw inside the healing pass),
+TourismManager.java (arrival assignment + stay bonus, the
+stay-day carve-out, the HOTEL destination fact),
+NpcManager.java (townNeedsReport lodging section,
+propertySetBnb + bnbRightsError), gui/TownHub.java (Needs
+Lodging item), gui/NpcHub.java (designate panel HOTEL),
+gui/HousingBoard.java (B&B row action + flag/guest-night
+lore), command/TownCommand.java (/town needs Lodging
+section), command/NpcCommand.java (designate completion),
+PropertyCommands.java (/property bnb + flag display +
+completion), resources/config.yml (lodging: section),
+resources/plugin.yml (/property usage gains bnb; version
+unchanged at 1.5.34 / 1.5.34-hybrid1 — the wave does not
+bump). Tests: 953/953 per variant (925 baseline + 28 new:
+Section69Test pins the hotel bill/footprint/layout count,
+the TOWN gate, the queue position after HOSPITAL and before
+the mercantile hall, the ascetic exception, the planner's
+one-hotel cap, the runway class, fill order hotel-before-B&B,
+capacity stacking and open-only counting, assignment
+exhaustion, the carve-out clamp at planned spend (5/4, never
+additive, tavern-cap plan unchanged), unlodged byte-identity
+of stay and spend, +1 stay night only when lodged, staffing/
+food closure for hotel and B&B, the designated-rooms band,
+B&B designation rules (ownership, owner-tenant, town-owned
+and reserved refusals, flag round-trip), the HOTEL draw's
+weight/headline order/noun, the B&B's drawlessness, village
+spare beds capped at 4, and the §65 carve-out identity). No
+pre-existing test was re-pinned. NOT staged and NOT
+deployed — §69 is stage two of the 1.5.34 wave; the
+cumulative set stages at the wave's end on Tyler's order. No
+GitHub push.
+
+## 70. The construction law: a started build does not stop (NPCs 1.5.34 / 1.5.34-hybrid1, 2026-11-30, BUILT not staged — stage three of the 1.5.34 wave under the §68 wave header)
+
+Tyler's order, main chat, 2026-11-29 18:25 EST: "once started
+let it continue even if players build something or remove
+something, especially if its just a tree or bush or something.
+they might be doing it to get it out of the way." And 18:28:
+"if it doesnt get it in enough time, it will buy it." Design
+of record: CONSTRUCTION-LAW-DESIGN.md, folded in here. Built
+under the wave order 2026-11-30 ("Finish it all").
+
+**THE LAW (70.0).** Once a project has started, it continues
+until it is complete or lawfully stopped (70.8). The world
+changing under it is never a stop: a player REMOVING blocks at
+the site never halts construction; a player PLACING blocks at
+the site never halts construction; foliage removal is a
+non-event (a tree the plan expected to clear, already gone
+when the builder arrives, reads as already-cleared — the
+player may be helping). A material stock-out idles a build
+only when nothing it still owes is payable from stock on
+hand — and idling is not stopping: the project stays ACTIVE,
+its contracts stay posted, and it resumes the step stock
+returns. "Construction stopped" is never the outcome of a
+player's edits.
+
+The incident behind it (diagnosed live 2026-11-29): Tyler
+felled a tree at his capital's plot and the CITIZEN_HOUSE
+build appeared to stop. The tree was innocent — the engine
+had hit an OAK_PLANKS stock-out and halted the WHOLE build at
+the first unpayable entry (71/98 placed, chest at zero
+planks), never looking at the entries behind it. And had the
+tree stood in a not-yet-placed footprint cell, `placeOne`
+would have skipped those entries PERMANENTLY — silent holes
+in the finished house. Both defects die here.
+
+### 70.1 What the shipped engine did (the four defects)
+
+1. **Strict layout order, monotonic cursor** — nothing behind
+   the cursor was ever revisited.
+2. **Obstruction = permanent skip** — a target cell whose
+   block was not in REPLACEABLE was passed over forever
+   ("conservative: never replace an existing block"); logs
+   and leaves were not in REPLACEABLE, so a standing tree in
+   the footprint meant permanent holes. No record survived.
+3. **Stock-out = whole-build halt** — `placeOne` returned
+   false at the first unpayable entry; every later entry,
+   payable or not, waited behind the one missing material.
+4. **Removed plan blocks were invisible** — the cursor never
+   went back, and §60's scan diffed COMPLETED buildings only,
+   so a block broken mid-build was a permanent hole; and
+   completion fired on cursor exhaustion (all entries
+   VISITED, not all entries STANDING).
+
+### 70.2 The model change — from a cursor to a bill
+
+`placed` stays the high-water cursor (entries before it have
+been VISITED). Two persisted fields join the project record
+(absent = empty/default; old saves load unchanged):
+
+- **`pending-blocks`** — the CONSTRUCTION BILL: entries
+  visited but not standing — skipped, unpayable, or knocked
+  out after placement. Encoded exactly as §60's
+  `repair-blocks` (space-joined layout entries). Placed
+  entries dedupe by cell; shipbuild consume entries
+  (`C:MATERIAL`) never dedupe — each is a unit owed.
+- **`held-entries`** — the bill's annotated subset the
+  builder's hands are off (70.4), encoded
+  `x,y,z,MATERIAL>STANDING` so the readout names what stands
+  in the way.
+
+The step algorithm (the pure planning half lives in
+`logic/BuildMath`; `BuildEngine` keeps the world-touching
+shell — the MaintenanceMath split): **bill first** (what the
+build already owes is older work than anything new), **then
+the cursor**; one step attempts at most
+**`building.skip-window` (default 64)** entries past its last
+placement across bill + cursor combined, so a deep stock-out
+cannot make a step scan a 2,000-entry layout end-to-end.
+**Every failure is a bill entry, never a return-false.** A
+step that places nothing changes no placement state: the
+project idles, ACTIVE. Both steppers (live `stepProject`,
+§37 `remoteStepProject`) run the same reworked core, as they
+shared `placeOne` before. Shipbuild consume entries and
+tunnel excavation entries (`R:`) flow through the same bill:
+a shipbuild stock-out pends its consume entry and the scan
+continues; excavation entries never stock out and never
+bill, and their lava/water rule is untouched (70.8). Rates
+and the builder-presence gate are unchanged.
+
+### 70.3 Case 1 — foliage in a footprint cell
+
+**The builder clears foliage at the step that needs the cell;
+a player who cleared it first is a non-event.**
+
+- **The foliage set (one definition, shared):** everything
+  in REPLACEABLE ∪ `TerraformMath.VEGETATION` (SitePrep's
+  plant list, hoisted to TerraformMath in this section so
+  prep and the build step read ONE set) ∪ every material
+  with `isLog || isLeaves` in `TerraformMath.
+  DEFAULT_WHITELIST` — the natural logs and leaves of every
+  wood type. **Stripped logs are not foliage** (an axe made
+  them — player work, 70.4). The classifier is
+  `BuildMath.classify` / `BuildMath.isFoliage`.
+- **The act is cell-local.** The builder sets the cell to AIR
+  and places the plan block **in the same step** — clearing
+  is not separately rate-charged. No flood-fill: only the
+  layout's own cells are ever cleared. SitePrep's whole-tree
+  felling stays a start-of-project act; the per-step pass is
+  the remainder for whatever prep missed, whatever grew
+  back, whatever stood in a cell prep's budget never
+  reached.
+- **Protection still governs.** Per-step clearing judges the
+  cell through `TerraformMath.removalRejection` with the
+  project's faction facts whenever the protection layers are
+  available (via SitePrep's per-step gate). Any rejection →
+  the entry pends as HELD. **No protection layer → foliage
+  clearing stands down entirely** — prep's posture, inherited
+  verbatim: protection is not optional. A player-planted
+  sapling grown into the footprint is judged by registry and
+  seed-diff; doubt protects it. A registry-proved log is not
+  foliage at all — it classifies as an ordinary solid
+  (70.4). Foliage clearing follows the terraform master
+  switch + per-faction toggle: off → pend, not fell.
+- **Drops ride prep's haul rail.** Cleared logs route to the
+  project's material chest (`storeForProject`); logs that
+  don't fit drop at the cell; **leaves and plants vanish**.
+- **Stock is checked before anything is cleared:** an
+  unpayable foliage/clear entry pends with the cell
+  untouched.
+- **The player's axe is a non-event by construction** — an
+  already-cleared cell reads AIR (REPLACEABLE) and nothing
+  anywhere records that anything happened.
+
+### 70.4 Case 2 — a player-placed block in a footprint cell
+
+**The builder removes the obstruction and places the plan
+block — except the protected classes, which pend as held and
+are never touched.** Every non-REPLACEABLE occupant is
+classified by `BuildMath.classify` into:
+
+- **CLEAR** — foliage (70.3), or an ordinary solid. Removed
+  and replaced in the same step. This includes a block the
+  Core registry records as player-placed: the registry
+  protects player work from TERRAIN PREP (§35); it does not
+  outrank the project's own recorded layout, which predates
+  the edit. A removed obstruction the registry proves
+  player-placed **drops at the cell** — the player's
+  property, recoverable where it stood, never silently
+  destroyed, never into the material chest. An unrecorded
+  solid vanishes (it reads as terrain).
+- **HELD** — hands off; the entry joins the bill as held
+  with the standing material named, and the build continues
+  with everything else. The held classes, exhaustively:
+  **any block entity** (TileState — a placed chest is never
+  opened, read, spilled, or voided; its contents are not the
+  build's business); **unbreakables** (bedrock); **another
+  plan's cells** (any cell recorded in a COMPLETED project's
+  block map or another ACTIVE project's layout — plan-vs-plan
+  resolves first-come; the later plan pends, never
+  demolishes); **liquid** standing in the cell; **cells in
+  another faction's claim**; **foliage the protection layers
+  reject** (70.3).
+- **Visibility.** The first time an entry is held (or the
+  obstruction changes), the project emits an `NpcEvents` line
+  naming the project, the cell, and what stands in the way.
+  Moving the obstruction frees the entry at the next step
+  that attempts it — no human has to tell the build.
+- **Switch.** `building.clear-obstructions` (default
+  `true`): false restores the conservative posture for
+  CLEAR-class solids — as PENDING, never again as permanent
+  skips. The bill is §70's regardless of the switch.
+
+### 70.5 Case 3 — a player removes a block the build placed
+
+**The build re-places what's missing, found by the §60 scan
+turned on ACTIVE projects.** `BuildEngine.
+scanActiveProjectDamage` is `scanProjectDamage` restricted
+to the **visited prefix** (entry index < `placed`), run for
+ACTIVE BUILDING projects on the same Director surfaces and
+cadence §60 already runs on (inside the §60 maintenance
+pass, under its gates). The fold-in (`constructionPass`): a
+visited entry observed **missing** joins the bill; a visited
+entry observed **altered** also joins the bill, and 70.4's
+classifier judges the standing block when the bill is
+worked. **The named divergence from §60:** after completion,
+altered means hands-off forever (§60's shipped rule,
+unchanged); DURING construction the plan outranks the edit.
+The boundary is the completion flip (70.9) and it is
+deliberately sharp.
+
+**Material accounting is honest double-pay.** Re-placement
+consumes from the project chest through the same `consume`
+call as first placement — the town pays again for a block a
+player broke; the broken block's drop was the player's
+salvage. If the chest can't pay, the entry pends and its
+contract posts (70.6/70.7). **Self-healing:** if anyone
+restores the cell before the bill is worked, the next scan
+reads it intact and the entry leaves the bill unworked,
+exactly §60's off-the-bill rule. (The scan-cap arithmetic is
+the brief's: at cap 2048 vs the 120/hour build rate the scan
+outruns the build by an order of magnitude at every
+realistic size; no new budget.)
+
+### 70.6 Case 4 — material stock-out: keep building what's payable
+
+An entry whose material the chest can't pay joins the bill,
+its shortfall contract posts (the shipped rail, unchanged in
+price and funding), and the scan moves to the next entry
+**within the same step**. The step ends on a placement, on
+its budget (remote step), or on the skip-window bound —
+never on a refusal. Bill-first ordering means the moment
+stock lands — a hauler's delivery, a player's deposit, the
+70.7 import — the next step works the bill before new
+layout. Layout order is structural in appearance only:
+`setType` placement simulates no support physics, so the
+final standing set is identical whatever order entries place
+in; what skip-ahead changes is the mid-build silhouette,
+and completion correctness is order-independent here.
+
+**Dedupe is a set.** `contractPostedFor` is now a
+comma-joined SET of material names (a legacy single value
+parses as a one-element set): one open contract per missing
+material per project, each riding its own 70.7 clock. A
+material leaves the set when an entry of that material
+places again, so a later second stock-out of the same
+material can post afresh. `repairContractPostedFor` takes
+the same set semantics through the shared helper (its step
+behaviour is otherwise untouched).
+
+### 70.7 Case 5 — the buy clock: "if it doesn't get it in enough time, it will buy it"
+
+**The buy-it rule was ALREADY SHIPPED in §50** — the
+deadline import (`directorDeadlineImports`): an engine
+shortfall contract ("Town project supply: …", FACTION /
+DELIVERY / OPEN, qty 64, 72-hour expiry) untouched for
+`director.procure-after-days` (**default 2 wall-clock days,
+kept**) imports at **max(1.5× market, the contract's own
+unit price)** (`director.import-price-mult`), treasury-paid,
+money burned, bounded by the daily cap 400 / action cap 200
+/ reserve floor (`TradeMath.importQuote`), into the
+project's own chest, the contract cancelled exactly once.
+§70 does not rebuild any of that — the locked numbers do not
+move. §70 names the clock (start = the shortfall contract's
+`createdAt`, the same instant the first entry pends for
+stock; one clock per material per project; worst case =
+deadline + one step) and repairs the three edge gaps where
+the shipped chain broke:
+
+- **GAP-1 — partial delivery was import-proof.** The
+  selection skipped any contract with `delivered() > 0`.
+  FIXED: `TradeMath.deadlineImportable` covers the REMAINDER
+  of an unaccepted partially-delivered contract
+  (`TradeMath.remaining` already computed the owed slice).
+  ACCEPTED contracts stay untouchable (Republic law: a
+  poster cannot cancel an accepted contract); for those, the
+  deadline's arrival is logged on the Director's activity
+  rail + briefing (`IMPORT_WAIT`), and the shortfall's
+  effective deadline extends to the contract's own 72-hour
+  expiry, where GAP-2's hygiene lets the engine re-post and
+  the fresh contract runs its own clock. Worst case for an
+  accepted-and-abandoned contract: 72 h + 2 days — bounded
+  and named, never forever.
+- **GAP-2 — the dedupe flag outlived its contract.**
+  `contractPostedFor` was cleared only at project creation
+  and after a successful import — never when a hauler filled
+  the contract or it expired, so a second stock-out of the
+  same material posted nothing and ran no clock. FIXED (flag
+  hygiene, local to the engine): when the stall path finds
+  the chest short and the flag set names the material, it
+  verifies the board (`CompaniesHook.
+  liveSupplyContractExists` — a live OPEN/ACCEPTED contract
+  carrying this project's description + item) before
+  honouring the dedupe (`BuildMath.flagStale`). No live
+  contract → the flag is stale → the material leaves the set
+  and re-posts on the spot. No Companies change.
+- **GAP-3 — delivery could feed the wrong twin.**
+  `importChestFor` / `clearEngineContractFlag` matched
+  projects by template name alone. FIXED: `engineProjectFor`
+  prefers the project whose store chest equals the
+  contract's §67-stamped delivery point
+  (`BuildMath.preferByDeliveryPoint`; `CompaniesHook.
+  ContractInfo` now carries `deliveryPoint`, read
+  reflectively, absent on pre-1.3.4 Companies); template
+  match remains the fallback when no stamp resolves, and the
+  flag clear touches only the chosen project, removing only
+  the imported material from its set.
+
+**When the treasury can't cover it** (shipped §50, named):
+the import slices to what the caps allow; the remainder
+re-enters the normal flow and re-posts at the next stall,
+its clock restarting with the new contract. At or below the
+reserve floor the quote is zero and the contract stands,
+pass after pass, until its 72-hour expiry — where GAP-2's
+hygiene re-posts and the clock runs again. The deadline
+slips; it does not disappear, and it never reaches through
+the floor. No credit, no debt, no priority queue beyond the
+shipped oldest-contract-first order.
+
+### 70.8 What still stops a build
+
+The survivors, named so the law is never read as "nothing
+can ever stop": **governance** (cancellation, pause,
+abandonment by the town/Director rails that own the project
+— untouched); **geology** (a TUNNEL/SUBWAY excavation entry
+that hits lava or water sets the shipped terminal BLOCKED
+state and reports — the ground refused, not a player);
+**the world ending** (an origin whose world is gone: the
+live step CANCELS, the remote step waits silently — both
+shipped). And the non-stops, in so many words: builder
+absence is a pace gate, stock-out is an idle (70.6–70.7),
+and **any block placed or removed by any player at any cell
+of the site is not on this list and never joins it.**
+
+### 70.9 §60 interplay — the handoff at completion
+
+**Completion judge** (`BuildMath.completionVerdict`, run by
+the steppers when a step leaves the cursor swept, and by
+the Director construction pass): a project completes when
+(a) the cursor has swept the full layout, (b) the
+construction bill holds no unheld entries, and (c) a
+verification scan finds no missing entries among OBSERVED
+cells (observed-missing cells fold back onto the bill
+instead of completing over a hole). Unobserved cells
+(unloaded chunks) DEFER the verdict: under §60 unknown is
+not damage; under §70 unknown is not standing either.
+
+**Completion with holds.** If every remaining bill entry is
+held (70.4), the project completes WITH holds: state
+COMPLETE, `held-entries` persisting on the record. A
+building is not hostage to a player's chest standing in one
+cell. From the flip, §60 treats held cells exactly as
+altered — reported, hands off — and §52 unit minting
+proceeds on the template as shipped. The handoff is clean
+by construction: the bill is empty of everything but holds
+at the flip, so §60 inherits nothing but the recorded map
+it already reads. A swap made an hour AFTER completion
+stands where the same swap an hour BEFORE would have been
+cleared under 70.5 — the boundary is the state flip, named
+here as the known seam, not discovered later as a bug.
+
+### 70.10 Parity — surfaces
+
+No new surface; the three touch-points are existing pairs,
+each fed by one source, shipped both legs in the same
+change:
+
+- **Town Needs** (TownHub GUI panel ↔ `/town needs` text):
+  `NeedsMath.remainingBill` is bill-aware — a project's
+  needs are its cursor-remaining entries PLUS its
+  construction bill (deduped by entry), and held entries
+  gain their own line naming the obstruction
+  (`BuildMath.heldLine`: "held: OAK_LOG — a CHEST stands in
+  the way"). Both legs render the one NeedsMath report.
+- **Project progress** (NpcHub Town & Roads panel ↔
+  `/npc town` text): the per-project line is
+  `BuildMath.progressLine` via `BuildEngine.
+  progressLineFor` — "83/98 standing · 3 pending · 1 held" —
+  from the one source both legs consume.
+- **Events**: the first-hold line (70.4) and §50's import
+  lines ride `NpcEvents` and the Director activity log,
+  which the Gazette and event surfaces already render on
+  both legs.
+
+### 70.11 Config and persistence — summary
+
+**New config** (both trees' `config.yml`, commented in the
+house style): `building.skip-window: 64` (entries one step
+may attempt past its last placement), `building.
+clear-obstructions: true` (the 70.4 CLEAR-class master
+switch). **Reused, unmoved:** `building.blocks-per-hour`
+(120), `director.procure-after-days` (2), `director.
+import-price-mult` (1.5), `director.terraform.*`,
+`director.maintenance-scan-cap` (2048).
+
+**Persistence** (project map; absent = empty/default, old
+saves load unchanged): `pending-blocks` (the construction
+bill, §60's encoding), `held-entries`
+(`x,y,z,MATERIAL>STANDING` records), `contractPostedFor`
+(now a comma-joined set; `repairContractPostedFor` the
+same).
+
+**Files:** logic/BuildMath.java (new — the classifier, the
+step scan planner, the bill/held bookkeeping, the
+completion judge, the progress/held readout strings, the
+dedupe-set + GAP-2/GAP-3 helpers), logic/TerraformMath.java
+(VEGETATION hoisted — one foliage definition),
+logic/TradeMath.java (deadlineImportable +
+acceptedPastDeadline — the GAP-1 verdicts),
+logic/NeedsMath.java (bill-aware remainingBill + ProjectNeed
+held lines, pre-§70 constructor kept), build/BuildEngine.java
+(the stepWork core replacing placeOne's halt/skip semantics,
+constructionPass + scanActiveProjectDamage, set-valued
+dedupe with board verification, GAP-3-aware flag clearing
+lives in NpcManager), build/SitePrep.java (the per-step
+foliage gate: terraformOn / protectionReady /
+foliageRejection), hook/CompaniesHook.java (ContractInfo
+carries the §67 deliveryPoint; liveSupplyContractExists),
+NpcManager.java (GAP-1 selection + accepted-deadline
+briefing, GAP-3 engineProjectFor feeding importChestFor +
+clearEngineContractFlag, the §70.5 construction fold-in in
+the §60 pass, bill-aware townNeedsReport), gui/NpcHub.java
++ command/NpcCommand.java (the one progress line, both
+legs), gui/TownHub.java + command/TownCommand.java (held
+lines, both legs), resources/config.yml (the two building
+keys). Tests: 979/979 per variant (953 baseline + 26 new:
+Section70Test pins P1–P25 of the design brief — the foliage
+classes and their protection postures, the held classes and
+their naming, the §60/§70 altered seam from both sides,
+skip-ahead + bill-first resume, the skip-window bound, the
+dedupe set, the §50 price fence, GAP-1 remainder import +
+accepted-untouchable, GAP-2 flag hygiene on fill and on
+expiry, GAP-3 chest preference, the reserve-floor zero
+quote, standing-not-visited completion, completion with
+holds, and the P25 parity fixture — plus the bill-encoding
+edges). No pre-existing test was re-pinned; one NeedsMath
+null-entry guard was hardened in passing. NOT staged and
+NOT deployed — §70 is stage three of the 1.5.34 wave; the
+cumulative set stages at the wave's end on Tyler's order.
+No GitHub push.
+
+## 71. Company donations — giving by government law (NPCs 1.5.34 / 1.5.34-hybrid1, 2026-11-30, BUILT not staged — stage four of the 1.5.34 wave under the §68 wave header)
+
+Tyler's order (main chat, 2026-11-29 18:31 EST): "let companies
+donate, based on government type." The design brief
+(COMPANY-DONATIONS-DESIGN.md) is folded in here as built. The
+Companies side shipped first (ArgutusCompanies 1.3.14: the
+write-off act, the waiver flag, the stateLevy seam, the HQ
+claim key, and the reflective record seam); this stage builds
+the NPCs side against those exact signatures. **Settled
+questions (Tyler's "finish it all", 2026-11-30): Q1 — titles
+are the §41 words (Benefactor · Patron · Pillar · Founder) on
+the coin ladder 250 / 1,000 / 2,500 / 7,500. Q2 — teeth are
+SOFT for v1: Director-book arrears + seizure-risk index +5
+per missed assessment + roll-shame on the Fascist/Junta rows;
+NO contract-board exclusion. Q3 — the ladder as stated.**
+
+### 71.1 The gift definition — uniform across all eleven governments
+
+A gift is exactly one of three forms, all exactly valued, all
+recorded at the moment of the act: **(1) COIN** — company
+treasury → the receiving town's faction, withdrawn via
+CompaniesHook.companyTreasuryWithdraw, minimum 1, no return
+expected; **(2) LOAN WRITE-OFF** — a faction-borrower loan
+forgiven by the creditor company's CEO (Companies'
+BankManager.forgiveLoan), valued owed − paid
+(DonationPolicyMath.writeOffValue); **(3) CONTRACT-PAYOUT
+WAIVER** — declared at acceptance in Companies
+(acceptContract(..., asGift)), valued at the waived payout.
+**Raw goods into a chest do NOT count in v1** — named
+exclusion, no attribution rail exists. A gift NEVER forms an
+escrow, a position, or a refund right (§71.7's separation from
+§56.5 is absolute: investCompany never writes the donor
+ledger; donateCompany takes no project/template argument at
+all). NPC state companies do NOT donate in v1 — the rail is
+player-CEO-shaped, exactly like §56.5.
+
+### 71.2 The record seam (Companies → NPCs)
+
+Companies books forms 2 and 3 into NPCs through ONE reflective
+entry point, resolved by its NpcsHook exactly as
+`NpcManager.recordCompanyGift(UUID factionId, UUID companyId,
+double amount, String form)` (public, boolean). Forms are
+Companies' DonationMath strings — "COIN" / "WRITE_OFF" /
+"WAIVER" — accepted exactly (case-insensitive); anything else,
+raw goods included, books nothing and returns false. The seam
+books HONOUR ONLY: Companies' act already moved the money
+(the debt died, the escrow refunded), so no coin moves here.
+NPCs unavailable ⇒ the Companies act still completes with no
+honour booked (money never waits on recognition). The
+signature is pinned in DonationSeamTest.
+
+### 71.3 The ledger and the roll
+
+DirectorEntry gains `companyDonors` (company UUID →
+{name, total, gifts, first, ceo, standing}), `donationArrears`
+("companyUuid|amount|day" per missed assessment) and
+`donationRisk` (company UUID → seizure-risk points accrued in
+this book) — all persisted in npc-factions.yml; pre-1.5.34
+books load absent = empty. Pure logic in the new
+CompanyDonorMath beside DonorMath (DonorMath itself is
+count-based and is NOT bent). One provider,
+NpcManager.companyDonorRollLines(factionId) beside
+donorRollLines, feeds every surface and applies the receiving
+government's credit framing in the provider so the legs
+cannot drift. Ordering: total descending, ties by first-gift
+seniority. Lines print "<Title> <Company> — <total> given" —
+the word GIVEN, never INVESTED. A dissolved company's line
+persists with a "(dissolved)" marker (display-only: the
+manager checks Companies liveness; the record is never
+erased). Read on the §41 surfaces: /town info text and the
+TownHub town detail (both gain a "Company Roll of Honour:"
+block beside the §41 roll), and the Director briefing
+("Company benefactors: …" + one "Donation arrears: …" line
+per owing company).
+
+### 71.4 The per-government table (DonationPolicyMath)
+
+Config family `director.donation-policy.<gov-id>.{posture,
+assess-pct, floor, cap-pct, landing, credit}` with
+DonationPolicyMath.defaultPolicy as the key-by-key fallback —
+the §53 shape. POSTURE + AUTHORITY read the company's HOME
+town government (the faction owning its HQ claim:
+CompaniesHook.CompanyInfo gained `hqClaimKey` via Companies'
+companyHqClaimKey / Company.hqClaimKey, resolved through the
+Factions claim index — FactionsHook.factionIdAtClaimKey). No
+HQ claim, or an unowned claim ⇒ HOMELESS: voluntary rows
+only, no assessment reaches it. LANDING + RECOGNITION read
+the RECEIVING town's government (§53 precedent). FOREIGN
+giving is allowed on exactly that split. Free villages are
+REFUSED as targets (named refusal in donateCompany; §64's
+leaning stays a faction leader's own hand).
+
+| Gov | Posture | Assessment | Lands | Credit |
+|---|---|---|---|---|
+| Fascist | COMPELLED | 5%/wk, CEO pays | treasury | STATE-ABSORBED — "by direction of the State" |
+| Collective | COMPELLED | surplus sweep above 250 floor, auto via stateLevy | §52 pool | THE COLLECTIVE — one commons line, no company line |
+| Junta | EXPECTED | 5%/wk | treasury | COUNCIL_BOOK — the book remembers both ways |
+| Monarchy | ENCOURAGED | voluntary, CEO only | treasury | PERSONAL — company AND CEO named, "by royal notice" |
+| Theocracy | EXPECTED | tithe 2%/wk, state-faith-adherent CEOs only; alms otherwise | treasury (offerings) | TEMPLE — temple thanks; tithe-standing (faithful/alms) prints beside the name |
+| Republic | VOLUNTARY | none | treasury | PUBLIC register |
+| Oligarchy | VOLUNTARY | none | treasury | RANKED ledger by coin — a gift buys NO vote or ruling |
+| Feudal | EXPECTED | customary, no % (assesses 0; a sub-100 week reads as a slight, flavour only) | treasury, whole | PERSONAL LOYALTY — company + CEO named |
+| Technocracy | EXPECTED | formula 3%/wk, auto-debited via stateLevy | treasury | DATA — the record feeds the §17-tribunal performance file by standing in the book |
+| Warband | VOLUNTARY | none | treasury | ANNOUNCED — "counted a friend of the band" |
+| Anarchist | VOLUNTARY | none, CEO only | §52 pool | NONE — no roll, no titles; activity-log entry only |
+
+Assessments are weekly, judged in the daily cycle
+(donationAssessmentDaily, beside townPoolDaily) when
+dayIndex % 7 == 0: % of company treasury ABOVE a 500 floor
+(250 for the Collective sweep), capped at 10% of treasury
+(the Collective sweep's cap is the treasury itself — a sweep
+is whole by definition). Theocracy adherence reads Faith's
+state-faith seam: an NPC CEO's faith directly; a player CEO
+adheres when their own faction IS the receiving faction.
+
+### 71.5 Enforcement — the soft teeth (settled Q2)
+
+(1) An ARREARS entry in the receiving (home) faction's
+Director book per missed assessment, printed in the briefing
+until cured; paying that faction a gift ≥ the arrears total
+through the coin verb cures them (the assessment-payment path
+IS the coin verb, §71.9 of the brief). (2) Seizure-risk +5
+per missed assessment. **Seam gap, named:** Companies 1.3.14
+exposes NO seizure-risk write (its §17.6 index has no public
+mutator NPCs can call), so the +5 accrues in the Director
+book's own `donationRisk` index — recorded, briefing-visible
+through the arrears lines, and ready to mirror the day
+Companies ships a seam; no cross-plugin write was invented.
+(3) Roll-shame: on Fascist/Junta rows an owing company's roll
+line carries "· IN ARREARS". Auto-debit exists ONLY on the
+Collective/Technocracy rows and rides Companies'
+stateLevy (its own gate refuses every other government);
+a refused levy falls back to arrears — assessed, not taken.
+There is NO contract-board exclusion (pinned false in
+DonationPolicyMath.boardExclusion).
+
+### 71.6 The coin verb and surfaces (§67 parity)
+
+NpcManager.donateCompany(Player, CompanyInfo, Town, amount)
+is the one manager path: CEO check inside with §56.5's exact
+refusal voice ("Only the leader of X can commit its
+treasury"), Companies-down refusal mirroring investCompany,
+failed withdrawal books nothing, failed landing refunds the
+treasury whole. Text leg: /donate <town> <amount> (and
+/donate company <company> <town> <amount> for multi-company
+CEOs) in PropertyCommands beside /invest, registered as its
+own command in plugin.yml. GUI leg: HousingBoard's
+investments page gains a Give (company)… action beside
+Invest, running a company → town → amount flow whose final
+click calls the same donateCompany. The roll surfaces are
+§71.3's. The write-off and waiver acts themselves live in
+Companies (its bank/contract surfaces, both legs there);
+NPCs receives their bookings via §71.2's seam only.
+
+### 71.7 §65 agreement
+
+Gifts are treasury income with NO wage-loop return; the
+Director never plans on them (§65.5's runway math ignores
+unlanded gifts; a landed gift is just treasury). No locked
+§65 number moves. Where a gift lands in the §52 pool
+(Collective, Anarchist) it services that town's positions
+under the §52 protocol — those regimes' own logic, named in
+the brief, not a §71 bug; everywhere else gifts land in the
+faction treasury, which pays no positions.
+
+### 71.8 Build record
+
+Files: logic/CompanyDonorMath.java + logic/DonationPolicyMath.java
+(new, pure), store/NpcFactionStore.java (DirectorEntry §71
+ledgers + persistence), hook/CompaniesHook.java (CompanyInfo
+hqClaimKey; separately-resolved stateLevy + companyHqClaimKey
+seams, pre-1.3.14 jars degrade to voluntary-only, never a hook
+failure), hook/FactionsHook.java (factionIdAtClaimKey),
+NpcManager.java (donationPolicyOf, companyHomeGovernment /
+companyHomeFaction, donateCompany, recordCompanyGift,
+companyDonorRollLines, companyDonationArrearsLines,
+donationAssessmentDaily in the daily cycle, briefing lines),
+PropertyCommands.java (/donate + completion),
+gui/HousingBoard.java (Give flow), gui/TownHub.java +
+command/TownCommand.java (company roll, both legs),
+ArgutusNpcs.java (command registration), resources/plugin.yml
+(donate command), resources/config.yml (donation-policy
+table). Tests: 979 → **1013 per variant** (+34: Section71Test
+— the gift definition (three forms count, raw goods don't),
+ladder boundaries 249/250 · 999/1000 · 2499/2500 · 7499/7500,
+all eleven government rows, assessment math (floor exemption
+at exactly 500, pct-of-above-floor, 10% cap, collective
+sweep, tithe adherence), weekly cadence, soft teeth (no
+board exclusion pinned, +5 risk, fascist/junta shame only),
+auto-debit government gate, arrears bookkeeping, per-faction
+isolation, dissolved-marker display-only, given-never-invested;
+DonationSeamTest — recordCompanyGift's exact signature as
+Companies resolves it, the hook seams, CompanyInfo's HQ key
+incl. the pre-§71 homeless shape). Sources byte-identical
+across variants except plugin.yml (version line only).
+Version unchanged at 1.5.34 / 1.5.34-hybrid1. NOT staged and
+NOT deployed — §71 is stage four of the 1.5.34 wave; the
+cumulative set stages at the wave's end on Tyler's order.
+No GitHub push.
