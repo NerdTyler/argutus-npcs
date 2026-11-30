@@ -7762,6 +7762,84 @@ the producers' price edge for filling Director contracts inside the
 2-day window; at 1.0× the treasury would be price-indifferent and
 the contract rail would compete on the head start alone.
 
+### 50.8 HOTFIX 1.5.35 — Director materials post concrete variants, never family keys
+
+LIVE DEFECT (found 2026-11-30): the §50 procurement poster in
+`NpcManager.directorSecureHousing` posted the template bill's raw
+key. Bills speak in variant-FAMILY keys where the build plan is
+variant-split — CITIZEN_HOUSE bills `WOOL ×6` — but `WOOL` is not a
+Material in either target API (verified against the Paper 1.21.1
+and 26.3 `Material` enums: no bare `WOOL`, `BED` or `CARPET`
+constants exist), so the contract was undeliverable. The
+BuildEngine shortfall rail never had the defect: it posts the exact
+Material of the layout entry being placed ("Town project supply: …").
+
+THE FIX — ONE shared resolver, `logic/MaterialVariants`, used by
+the Director poster before any money moves (escrow draw / treasury
+withdraw happen only for a resolved plan):
+
+- A bill key that is itself concrete (per the resolver's own
+  concrete table, grounded in the two Material enums) posts as-is;
+  `PRIMARY` posts as the government style's primary material.
+- A FAMILY key resolves to the template's ACTUAL variant items:
+  the variants counted from that template's own `Templates.layout`
+  (the build plan), the bill/shortfall quantity distributed across
+  them in layout proportion (largest remainder, layout order). A
+  template whose own layout uses none of the family (MARKET_STALL's
+  bill-only canopy wool) falls back to the family's variants pooled
+  from every known template's layout — layout data still, never a
+  per-template special case. One contract is posted per variant;
+  the total reward splits across the lines by quantity and a failed
+  line refunds exactly its own treasury/escrow shares.
+- TOTALITY: a key that resolves to no concrete item posts NOTHING
+  for that entry and logs SEVERE naming the template + key
+  (`MaterialVariants.PostPlan.severes`, emitted via
+  `plugin.getLogger().severe(...)` in the poster).
+
+FULL TEMPLATE AUDIT (every `BuildMaterials` bill × every
+government, plus every `Templates.layout` material and the
+`ProjectMath` great-project stage bills; quantities are the
+per-template bill counts, identical under every government —
+PRIMARY resolution never produces a family key):
+
+| Template | Bill key | Class | Concrete posting |
+|---|---|---|---|
+| CITIZEN_HOUSE | WOOL ×6 | FAMILY — DEFECT | WHITE_WOOL + RED_WOOL (layout 1+1, bill split 3+3) |
+| HOSPITAL | WOOL ×8 | FAMILY — DEFECT | WHITE_WOOL + RED_WOOL (layout 4+4, split 4+4) |
+| APARTMENT_BLOCK | WOOL ×12 | FAMILY — DEFECT | WHITE_WOOL + RED_WOOL (layout 4+4, split 6+6) |
+| RULERS_SEAT | WOOL ×8 | FAMILY — DEFECT | WHITE_WOOL + RED_WOOL (layout 2+2, split 4+4) |
+| HOTEL | WOOL ×16 | FAMILY — DEFECT | WHITE_WOOL + RED_WOOL (layout 6+6, split 8+8) |
+| MARKET_STALL | WOOL ×4 | FAMILY — DEFECT | WHITE_WOOL + RED_WOOL (own layout: none — pooled-layout fallback, split 2+2) |
+| All other billed templates (BAKERY, TACKLE_SHOP, LUMBER_YARD, SMITHY, GUARD_POST, WAREHOUSE, TAVERN, MARKET_HALL, TOWN_HALL, BARN, WORKSHOP, WATCHTOWER, LIBRARY, MONUMENT, KEEP, COURTHOUSE, TEMPLE, GRANARY, ARENA, BARRACKS, MANOR, INFRASTRUCTURE_HUB + default-bill HUT, PORT, SCHOOL, SHRINE, CATHEDRAL, PRISON, EMBASSY, JAIL, STATION, LIGHTHOUSE) | PRIMARY, OAK_LOG, GLASS, IRON_INGOT, CHEST, HAY_BLOCK, BARREL, BREWING_STAND, BOOKSHELF | concrete | post as-is (PRIMARY → the style's primary material) |
+| All Templates.layout materials | primary, OAK_LOG, GLASS, OAK_PLANKS, WHITE_WOOL, RED_WOOL, TORCH, BARREL, BREWING_STAND | concrete | n/a (BuildEngine exact posting, unchanged) |
+| ProjectMath stage bills (all types/stages) | COBBLESTONE, GRAVEL, TORCH, OAK_FENCE, STONE_BRICKS, IRON_BARS, GLASS, OAK_PLANKS, GOLD_INGOT, CANDLE, OAK_LOG, STONE, IRON_INGOT, LANTERN, WHEAT, QUARTZ_BLOCK, NETHERITE_INGOT | concrete | post as-is |
+
+Family classes checked and found ABSENT from every bill/layout:
+beds (`BED`), carpets (`CARPET`), panes as a family (`GLASS_PANE`
+itself is concrete and unused as a bill key), terracotta
+(`TERRACOTTA` is concrete; no bill uses it), concrete /
+concrete-powder family keys, stained-glass family keys, and
+planks/slabs/stairs family keys (`OAK_PLANKS` is concrete). Any
+future bill key of those shapes resolves through the same
+resolver — by layout variants where the plan uses them, pooled
+layout variants otherwise, SEVERE + no post where neither exists.
+
+Known scope note (unchanged by this hotfix): `BuildMaterials`
+shortfall still keys family entries under the family key, so
+variant stock already in the material chest does not net against
+a family shortfall — the poster may over-order, but everything it
+posts is now deliverable.
+
+Pins (`MaterialVariantsTest`, both variants): (a) CITIZEN_HOUSE
+wool posts WHITE_WOOL 3 + RED_WOOL 3, no WOOL; hospital split
+matches its layout 4+4; stall pooled fallback 2+2; (b) an audit
+test iterates ALL templates × ALL governments' bills and asserts
+every posted item is in the resolver's concrete table with
+quantities preserved, plus every layout material is concrete;
+(c) an unresolvable key (`BED`, nonsense key) yields no posts and
+one SEVERE line naming template + key, asserted through the
+poster's PostPlan result.
+
 ## 51. Backup market — player access (NPCs 1.5.15 / 1.5.15-hybrid1, 2026-11-29, STAGED not deployed)
 
 Tyler's order, 2026-11-29 11:49 EST: "Let players tap into to
