@@ -43,6 +43,18 @@ public final class BuildMaterials {
             case "SMITHY" -> Map.of("PRIMARY", 60, "OAK_LOG", 20, "IRON_INGOT", 8, "GLASS", 4);
             case "GUARD_POST" -> Map.of("PRIMARY", 45, "OAK_LOG", 15);
             case "WAREHOUSE" -> Map.of("PRIMARY", 80, "OAK_LOG", 40, "CHEST", 12);
+            // §66 (1.5.24): the healing station (a ward hall — glass for light, wool for bedding)
+            // and the tavern (barrels + a brewing stand are the working stock of the house).
+            case "HOSPITAL" -> Map.of("PRIMARY", 90, "OAK_LOG", 35, "GLASS", 10, "WOOL", 8);
+            // §68 (1.5.34): the apartment block (dense housing — 189 items for 6 beds,
+            // ~10% cheaper per bed than the house's 35) and the ruler's seat
+            // (219 items — deliberately at signature scale, just above TOWN_HALL's 210).
+            case "APARTMENT_BLOCK" -> Map.of("PRIMARY", 120, "OAK_LOG", 45, "GLASS", 12, "WOOL", 12);
+            case "RULERS_SEAT" -> Map.of("PRIMARY", 150, "OAK_LOG", 45, "GLASS", 16, "WOOL", 8);
+            case "TAVERN" -> Map.of("PRIMARY", 55, "OAK_LOG", 30, "GLASS", 6, "BARREL", 4, "BREWING_STAND", 1);
+            // §69 (1.5.34): the HOTEL — 251 items, the largest commercial build
+            // short of a §30 Great Project (TOWN_HALL 210, seat 219, MARKET_HALL 166).
+            case "HOTEL" -> Map.of("PRIMARY", 160, "OAK_LOG", 55, "GLASS", 20, "WOOL", 16);
             case "MARKET_STALL" -> Map.of("PRIMARY", 10, "OAK_LOG", 18, "WOOL", 4);
             case "MARKET_HALL" -> Map.of("PRIMARY", 110, "OAK_LOG", 40, "GLASS", 16);
             case "TOWN_HALL" -> Map.of("PRIMARY", 140, "OAK_LOG", 50, "GLASS", 20);

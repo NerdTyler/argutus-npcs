@@ -36,9 +36,77 @@ public final class NpcHub implements Listener {
     private final NpcManager manager;
     private TownHub townHub; // §36: wired by ArgutusNpcs.onEnable (the Towns panel lives in its own hub)
     public void setTownHub(TownHub townHub) { this.townHub = townHub; }
+    private BackupMarketHub backupHub; // §67: wired by ArgutusNpcs.onEnable
+    public void setBackupHub(BackupMarketHub backupHub) { this.backupHub = backupHub; }
+    private UnionHub unionHub; // §67: wired by ArgutusNpcs.onEnable
+    public void setUnionHub(UnionHub unionHub) { this.unionHub = unionHub; }
+    private HousingBoard housingBoard; // §67 addendum 5 (1.5.30, L-1): wired by ArgutusNpcs.onEnable
+    public void setHousingBoard(HousingBoard housingBoard) { this.housingBoard = housingBoard; }
+    // §67 addendum 5 (1.5.30, L-3): Great Projects abandon/demolish run the two-click arm.
+    private final Map<UUID, com.argutus.npcs.logic.ArmGate> projectArms = new HashMap<>();
     private final Map<UUID, String> pendingHire = new HashMap<>(); // player -> "KIND:ROLE"
     private final Map<UUID, UUID> selectedNpc = new HashMap<>();
     private final Map<UUID, String> releaseArm = new HashMap<>(); // §38: player -> record id armed for the confirming click
+    private final Map<UUID, com.argutus.npcs.logic.ArmGate> fireArms = new HashMap<>(); // §67 addendum 7 (1.5.32): player -> Fire arm gate (key: "fire:<record id>")
+
+    // Pre-deploy fix wave (1.5.27, PD-1/PD-3): panel paging on the Gazette
+    // pattern — every actionable list pages; no silent caps anywhere.
+    private final Map<UUID, Map<String, Integer>> panelPages = new HashMap<>();
+
+    private int pageOf(Player p, String key) {
+        return panelPages.computeIfAbsent(p.getUniqueId(), k -> new HashMap<>()).getOrDefault(key, 0);
+    }
+
+    /** Clamp the stored page for {@code key} and place Prev/Next arrows when the list spans pages. Returns the page to render. */
+    private int paginate(Inventory i, Player p, String key, int total, int perPage, int prevSlot, int nextSlot) {
+        int pages = com.argutus.npcs.logic.GuiSteps.pageCount(total, perPage);
+        int page = com.argutus.npcs.logic.GuiSteps.clampPage(pageOf(p, key), total, perPage);
+        if (pages > 1) {
+            if (page > 0) i.setItem(prevSlot, item(Material.ARROW, "§ePrev page", "§8pg:" + key + ":prev", "§7Page " + (page + 1) + " of " + pages));
+            if (page < pages - 1) i.setItem(nextSlot, item(Material.ARROW, "§eNext page", "§8pg:" + key + ":next", "§7Page " + (page + 1) + " of " + pages));
+        }
+        return page;
+    }
+
+    /** Re-render the panel a page key belongs to (the nav click's other half). */
+    private void reopenPage(Player p, String key) {
+        switch (key) {
+            case "roster-workers" -> openList(p, NpcKind.WORKER);
+            case "roster-citizens" -> openList(p, NpcKind.CITIZEN);
+            case "payroll" -> openPayroll(p);
+            case "standing-outlaws" -> openStanding(p);
+            case "town-approvals" -> openTown(p);
+            case "memorials" -> openMemorials(p);
+            case "departures" -> openDepartures(p);
+            case "director-lines" -> openDirector(p);
+            case "factions" -> openFactions(p);
+            case "politics-lines", "politics-decide" -> openPolitics(p);
+            case "polfac-support" -> openPoliticsFactions(p, "support");
+            case "polfac-stance" -> openPoliticsFactions(p, "stance");
+            case "ambassadors-appoint", "ambassadors-expel" -> openAmbassadors(p);
+            case "ambassador-target" -> { String c = ambCitizen.get(p.getUniqueId()); if (c != null) openAmbassadorTarget(p, c); else openAmbassadors(p); }
+            case "ballots-lines", "ballots-votes" -> openBallots(p);
+            case "ideology-lines", "ideology-targets" -> openIdeology(p);
+            case "espionage-lines", "espionage-agents", "espionage-targets" -> openEspionage(p);
+            case "transport-routes" -> openTransport(p);
+            case "prisoners" -> openPrisoners(p);
+            case "family" -> openFamily(p);
+            case "marry" -> openMarry(p);
+            case "heir" -> openHeir(p);
+            case "transfers" -> openTransfers(p);
+            case "courtship-propose", "courtship-foster" -> openCourtship(p);
+            case "foster-hosts" -> { String c = fosterChildSel.get(p.getUniqueId()); if (c != null) openFosterHosts(p, c); else openFamily(p); }
+            case "requests-board", "requests-infra" -> openRequests(p);
+            case "pilgrimage" -> openPilgrimage(p);
+            case "projects" -> openProjects(p);
+            case "project-companies" -> {
+                String sel = selectedProject.get(p.getUniqueId());
+                if (sel != null) openProjectCompanies(p, sel, projectCompanyMode.getOrDefault(p.getUniqueId(), "supplier"));
+                else openProjects(p);
+            }
+            default -> openHub(p);
+        }
+    }
 
     public NpcHub(NpcManager manager) { this.manager = manager; }
 
@@ -56,21 +124,23 @@ public final class NpcHub implements Listener {
     }
 
     public void openHub(Player p) {
-        Inventory i = inv("Hub", 45);
+        Inventory i = inv("Hub", 54);
         i.setItem(10, item(Material.IRON_PICKAXE, "§eMy Workers", "§7Hire, assign and manage workers"));
         i.setItem(12, item(Material.EMERALD, "§eCitizens", "§7Residents and service desks"));
         i.setItem(14, item(Material.WRITTEN_BOOK, "§eHire", "§7Bring in a new citizen or worker"));
         i.setItem(16, item(Material.GOLD_INGOT, "§ePayroll", "§7Daily wages, purses and costs"));
         i.setItem(19, item(Material.PAPER, "§eGazette", "§7Your faction's bulletin — on demand only"));
         i.setItem(21, item(Material.NAME_TAG, "§eStanding", "§7Infamy, outlaws, Dread, pull score"));
-        i.setItem(23, item(Material.BRICKS, "§eTown & Roads", "§7Tier, projects, approvals, memorials"));
+        i.setItem(23, item(Material.BRICKS, "§eTown & Roads", "§7Tier, projects, approvals, memorials",
+                "§7(Town list, stores and mayors live on the Towns panel)"));
         i.setItem(25, item(Material.CHEST, "§eStores", "§7Designate material/food chests, plots, beds"));
         i.setItem(27, item(Material.COMPASS, "§eTransport & Tolls", "§7Routes, bridges, tunnels, subways, ships"));
         i.setItem(28, item(Material.IRON_BARS, "§ePrisoners", "§7War captives: ransom, exchange, work, release"));
         i.setItem(29, item(Material.PLAYER_HEAD, "§eFamily", "§7Households, children, elders, heirs"));
         i.setItem(30, item(Material.WRITABLE_BOOK, "§eRequests & Shadow", "§7Citizen wants, shadow board, infrastructure requests"));
         i.setItem(31, item(Material.SPLASH_POTION, "§eHealth & Plague", "§7Town health, outbreaks, quarantine, care"));
-        i.setItem(32, item(Material.CLOCK, "§eSeason", "§7" + manager.seasonLine()));
+        i.setItem(32, item(Material.CLOCK, "§eSeason", "§7" + manager.seasonLine(),
+                "§7Click to print the season line in chat (opens no panel)"));
         {
             var tf = factionOf(p);
             String tstate = tf == null ? "NPCs: (no faction)" : manager.toggleStateLine(NpcManager.factionKey(tf.id()));
@@ -88,11 +158,28 @@ public final class NpcHub implements Listener {
         i.setItem(40, item(Material.SPYGLASS, "§eEspionage", "§7Citizen agents, banded reports, missions, sweeps (§25.11)", "§7Leader/officer only — reports are handler secrets"));
         i.setItem(41, item(Material.IRON_SWORD, "§eMercenary Board", "§7Bands, contracts, sellsword membership, founded bands (§29)", "§7One board, one law, posted prices — also /merc and /f mercenary"));
         i.setItem(42, item(Material.BEACON, "§eGreat Projects", "§7Monumental faction works (§30): roads, walls, cathedrals,", "§7harbors, halls — and THE GREAT WORK. Labor view + status."));
-        i.setItem(43, item(Material.OAK_DOOR, "§eTowns", "§7Multiple towns per faction (§36): mayors by government,", "§7elections, guard-escorted exploration — also /town"));
+        i.setItem(43, item(Material.OAK_DOOR, "§eTowns", "§7Multiple towns per faction (§36): mayors by government,", "§7elections, guard-escorted exploration — also /town",
+                "§7(Faction tier, projects and approvals live in Town & Roads)"));
+        // §67 (1.5.25): the §51 backup market and §57 unions get their hub doors (V-51/V-52).
+        i.setItem(44, item(Material.GOLD_INGOT, "§eBackup Market", "§7The §51 price-backup market — opens only while DivinityEconomy is down", "§7Also /backupmarket"));
+        i.setItem(45, item(Material.IRON_PICKAXE, "§eUnions", "§7Labour locals, funds, arrears, leader settlement (§57)", "§7Also /union"));
+        // §67 addendum 5 (1.5.30, GUI-flow L-1): the §52 property market gets its hub
+        // door — it was the one subsystem reachable only by guessing /property board.
+        i.setItem(47, item(Material.RED_BED, "§eProperty & Investments", "§7The housing board: homes for sale, your own units,",
+                "§7investments and escrows (§52/§56)", "§7Also /property board"));
+        // §67 (1.5.25, V-30): the /npc info counts, on the hub.
+        i.setItem(46, item(Material.PAPER, "§eServer counts",
+                "§7Records: §f" + manager.records().size() + " §7· NPC companies: §f" + manager.town().npcCompanies.size(),
+                "§7Projects: §f" + manager.town().projects.size() + " §7· roads: §f" + manager.town().roads.size()
+                        + " §7· routes: §f" + manager.town().routes.size() + " §7· ships: §f" + manager.town().ships.size(),
+                "§7Prisoners: §f" + manager.town().prisoners.size() + " §7· day §f" + manager.town().dayIndex,
+                "§7" + manager.seasonLine(),
+                "§7Click to print the /npc info line"));
         p.openInventory(i);
     }
 
-    private List<NpcRecord> visibleTo(Player p) {
+    /** §67 (1.5.25): public — /npc list reads the SAME roster the GUI shows (V-02). */
+    public List<NpcRecord> visibleTo(Player p) {
         List<NpcRecord> out = new ArrayList<>();
         var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
         for (NpcRecord r : manager.records()) {
@@ -109,17 +196,32 @@ public final class NpcHub implements Listener {
 
     private void openList(Player p, NpcKind kind) {
         Inventory i = inv(kind == NpcKind.WORKER ? "My Workers" : "Citizens", 54);
+        // 1.5.27 (PD-3): the roster pages — the text twin (/npc list) is uncapped.
+        List<NpcRecord> rows = new ArrayList<>();
+        for (NpcRecord r : visibleTo(p)) if (r.kind() == kind) rows.add(r);
+        int page = paginate(i, p, kind == NpcKind.WORKER ? "roster-workers" : "roster-citizens", rows.size(), 45, 45, 46);
         int slot = 0;
-        for (NpcRecord r : visibleTo(p)) {
-            if (r.kind() != kind || slot >= 45) continue;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(page, 45); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(page, 45, rows.size()); idx++) {
+            NpcRecord r = rows.get(idx);
             var mods = manager.modifiersFor(r);
-            i.setItem(slot++, item(Material.PLAYER_HEAD, "§e" + r.name(),
+            List<String> lore = new ArrayList<>(List.of(
                     "§7" + r.race() + " · " + r.role().name() + " · " + r.trait(),
                     "§7Level " + r.level() + " · state " + r.state().name(),
                     "§7Wage/day " + (long) mods.dailyWage() + " · rate " + (int) (mods.rateFraction() * 100) + "% of player",
-                    "§7Purse " + (long) r.purseBalance() + " · unpaid " + r.unpaidDays() + "d",
-                    "§aClick to manage"));
+                    "§7Purse " + (long) r.purseBalance() + " · unpaid " + r.unpaidDays() + "d"));
+            String inj = com.argutus.npcs.HealingManager.injuryLine(r); // §66 (1.5.24): injury state + count, same line as /npc list
+            if (!inj.isBlank()) lore.add(r.injured() ? "§c" + inj : "§7" + inj);
+            lore.add("§aClick to manage");
+            // §67 addendum 5 (1.5.30, GUI-flow L-2): the row carries the record's
+            // IDENTITY — names come from a pool and repeat, so the click resolves
+            // by this id, never by the display name (ClickIdentity).
+            lore.add(com.argutus.npcs.logic.ClickIdentity.npcLore(r.id()));
+            i.setItem(slot++, item(Material.PLAYER_HEAD, "§e" + r.name(), lore.toArray(new String[0])));
         }
+        // §67 addendum 5 (1.5.30, GUI-flow S-10): an empty roster explains itself.
+        if (rows.isEmpty()) i.setItem(22, item(Material.PAPER,
+                kind == NpcKind.WORKER ? "§7No workers yet" : "§7No citizens yet",
+                "§7Bring one in from the Hire panel — they will appear here."));
         i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
     }
@@ -130,6 +232,9 @@ public final class NpcHub implements Listener {
         List<String> headLore = new ArrayList<>(List.of(
                 "§7" + r.race() + " · " + r.role().name() + " · " + r.trait() + " · level " + r.level(),
                 "§7State " + r.state().name() + " · purse " + (long) r.purseBalance()));
+        // §66 (1.5.24): injury state + the persistent count, same line as the roster and /npc list.
+        String injLine = com.argutus.npcs.HealingManager.injuryLine(r);
+        if (!injLine.isBlank()) headLore.add(r.injured() ? "§c" + injLine : "§7" + injLine);
         // §41 (1.5.6): donor provenance — shown only on citizens who were GIFTED to the town.
         if (!r.giftedByName().isBlank()) headLore.add("§7Gifted to the town by §f" + r.giftedByName());
         i.setItem(4, item(Material.PLAYER_HEAD, "§e" + r.name(), headLore.toArray(new String[0])));
@@ -155,7 +260,13 @@ public final class NpcHub implements Listener {
                     "§7OFF: only from his assigned chest",
                     "§7(material chest while he has none) — click to flip"));
         }
-        i.setItem(22, item(Material.LAVA_BUCKET, "§cFire / release", "§7Dismiss this NPC (no fee back)"));
+        // §67 addendum 7 (1.5.32, audit-fix NEW-A): Fire is armed like its
+        // irreversible neighbours — the armed state renders on the button.
+        var fireGate = fireArms.get(p.getUniqueId());
+        boolean fireArmed = fireGate != null && fireGate.isArmed(com.argutus.npcs.logic.ArmGate.key("fire", r.id().toString()));
+        i.setItem(22, item(Material.LAVA_BUCKET, fireArmed ? "§cFire / release — click again to CONFIRM" : "§cFire / release",
+                "§7Dismiss this NPC (no fee back)",
+                "§cPERMANENT — the record is removed"));
         i.setItem(26, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
     }
@@ -167,7 +278,11 @@ public final class NpcHub implements Listener {
             if (!role.isWorkerRole()) continue;
             i.setItem(slot++, item(materialFor(role), "§eWorker: " + role.name(), "§7Click for cost breakdown"));
         }
-        for (NpcRole role : List.of(NpcRole.RESIDENT, NpcRole.BANKER, NpcRole.BROKER, NpcRole.SHOPKEEPER)) {
+        // §67 (1.5.25, V-01): EVERY citizen role the model defines — HEALER and
+        // PRIEST were hireable by text but missing here. The row is driven by
+        // NpcRole itself, so a future citizen role appears on both doors at once.
+        for (NpcRole role : NpcRole.values()) {
+            if (role.isWorkerRole()) continue;
             i.setItem(slot++, item(Material.EMERALD, "§aCitizen: " + role.name(), "§7Click for cost breakdown"));
         }
         i.setItem(49, item(Material.ARROW, "§7Back"));
@@ -208,27 +323,58 @@ public final class NpcHub implements Listener {
                 "§7Food: §f2 units/day §7from your food chest",
                 "§7Unpaid 1d = warning, 2d = strike, 3d = quit/migrate",
                 "§7Output goes to chests only — no money/XP farming"));
-        i.setItem(11, item(Material.GREEN_WOOL, "§aConfirm"));
-        i.setItem(15, item(Material.RED_WOOL, "§cCancel"));
+        // §67 addendum 5 (1.5.30, GUI-flow S-12): the confirm pair is the house
+        // standard — EMERALD_BLOCK confirm / BARRIER cancel at 11/15 (as on
+        // Confirm Founding and Politics Decide); names unchanged, dispatch holds.
+        i.setItem(11, item(Material.EMERALD_BLOCK, "§aConfirm"));
+        i.setItem(15, item(Material.BARRIER, "§cCancel"));
         p.openInventory(i);
     }
 
     private void openPayroll(Player p) {
         Inventory i = inv("Payroll", 54);
+        // 1.5.27 (PD-3): rows page like the roster; the total still sums EVERYONE.
+        List<NpcRecord> rows = visibleTo(p);
         double total = 0;
+        for (NpcRecord r : rows) total += manager.modifiersFor(r).dailyWage();
+        int pages = com.argutus.npcs.logic.GuiSteps.pageCount(rows.size(), 45);
+        int page = paginate(i, p, "payroll", rows.size(), 45, 45, 46);
         int slot = 0;
-        for (NpcRecord r : visibleTo(p)) {
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(page, 45); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(page, 45, rows.size()); idx++) {
+            NpcRecord r = rows.get(idx);
             var mods = manager.modifiersFor(r);
-            total += mods.dailyWage();
-            if (slot < 45) i.setItem(slot++, item(Material.PAPER, "§e" + r.name(),
+            i.setItem(slot++, item(Material.PAPER, "§e" + r.name(),
                     "§7Wage/day " + (long) mods.dailyWage() + " · purse " + (long) r.purseBalance(),
                     "§7Unpaid days: " + r.unpaidDays()));
         }
-        i.setItem(49, item(Material.GOLD_INGOT, "§eTotal daily wages: " + (long) total));
+        // §67 addendum 5 (1.5.30, GUI-flow S-1/S-10): Payroll gets the standard
+        // Back at 49 (the totals move to 47) and an empty-state explainer.
+        if (rows.isEmpty()) i.setItem(22, item(Material.PAPER, "§7Nobody on the payroll",
+                "§7Hire from the Hire panel — their wages will land here."));
+        i.setItem(47, item(Material.GOLD_INGOT, "§eTotal daily wages: " + (long) total));
+        i.setItem(49, item(Material.ARROW, "§7Back"));
         var pf = factionOf(p);
         String warn = manager.foodWarning(pf);
-        if (warn != null) i.setItem(45, item(Material.WHEAT, "§c" + warn));
+        if (warn != null) i.setItem(pages > 1 ? 53 : 45, item(Material.WHEAT, "§c" + warn));
         p.openInventory(i);
+    }
+
+    /** §67 (1.5.25, V-05): the Payroll panel's numbers as text lines — /npc payroll prints these. */
+    public List<String> payrollLines(Player p) {
+        List<String> out = new ArrayList<>();
+        List<NpcRecord> vis = visibleTo(p);
+        double total = 0;
+        for (NpcRecord r : vis) {
+            var mods = manager.modifiersFor(r);
+            total += mods.dailyWage();
+            out.add("§e" + r.name() + " §7— wage/day " + (long) mods.dailyWage()
+                    + " · purse " + (long) r.purseBalance() + " · unpaid " + r.unpaidDays() + "d");
+        }
+        if (vis.isEmpty()) out.add("§7No NPCs on your payroll.");
+        out.add("§eTotal daily wages: " + (long) total);
+        String warn = manager.foodWarning(factionOf(p));
+        if (warn != null) out.add("§c" + warn);
+        return out;
     }
 
     private void openStanding(Player p) {
@@ -252,15 +398,20 @@ public final class NpcHub implements Listener {
                     "§7Pull score (migration): §f" + (long) manager.pullScore(f, null),
                     "§7Grievances held: §f" + manager.town().grievances.stream().filter(g -> g.startsWith(f.id() + "|")).count()));
         }
-        int slot = 18;
+        // 1.5.27 (PD-3): the outlaw list pages (region 18–44).
+        List<UUID> outlaws = new ArrayList<>();
         for (var e : manager.town().atrocity.entrySet()) {
             UUID who = UUID.fromString(e.getKey());
-            if (manager.isOutlaw(who) && slot < 45) {
-                i.setItem(slot++, item(Material.SKELETON_SKULL, "§cOutlaw: " + Bukkit.getOfflinePlayer(who).getName(),
-                        "§7Infamy " + manager.infamyOf(who),
-                        manager.town().bounties.containsKey(e.getKey())
-                                ? "§7Bounty: " + (long) (double) manager.town().bounties.get(e.getKey()) : "§7No funded bounty"));
-            }
+            if (manager.isOutlaw(who)) outlaws.add(who);
+        }
+        int opage = paginate(i, p, "standing-outlaws", outlaws.size(), 27, 45, 46);
+        int slot = 18;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(opage, 27); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(opage, 27, outlaws.size()); idx++) {
+            UUID who = outlaws.get(idx);
+            i.setItem(slot++, item(Material.SKELETON_SKULL, "§cOutlaw: " + Bukkit.getOfflinePlayer(who).getName(),
+                    "§7Infamy " + manager.infamyOf(who),
+                    manager.town().bounties.containsKey(who.toString())
+                            ? "§7Bounty: " + (long) (double) manager.town().bounties.get(who.toString()) : "§7No funded bounty"));
         }
         long thefts = manager.town().crimeLog.stream().filter(l -> l.startsWith("THEFT|")).count();
         long caught = manager.town().crimeLog.stream().filter(l -> l.startsWith("THEFT|caught")).count();
@@ -291,15 +442,20 @@ public final class NpcHub implements Listener {
             String[] blocks = String.valueOf(active.get("blocks")).split(" ");
             int placed = ((Number) active.get("placed")).intValue();
             i.setItem(13, item(Material.CRAFTING_TABLE, "§eBuilding: " + active.get("template"),
-                    "§7Progress: " + placed + " / " + blocks.length + " blocks",
+                    // §70 (1.5.34): standing, not visited — the same BuildMath line the /npc town text leg prints.
+                    "§7Progress: " + com.argutus.npcs.build.BuildEngine.progressLineFor(active),
                     "§7Materials come from the faction material chest"));
             i.setItem(22, item(Material.BARRIER, "§cCancel project", "§7Cancel mode: " + manager.town().storeFor(NpcManager.factionKey(f.id())).getOrDefault("cancelMode", "stay")));
         } else {
             i.setItem(13, item(Material.PAPER, "§7No active project", "§7Projects auto-start when tier + plot + materials allow"));
         }
+        // 1.5.27 (PD-3): the approval queue pages (region 27–44; nav at 48/52 — 45–47 are panel buttons).
+        List<String> approvals = manager.pendingApprovals(f.id());
+        int apage = paginate(i, p, "town-approvals", approvals.size(), 18, 48, 52);
         int slot = 27;
-        for (String industry : manager.pendingApprovals(f.id())) {
-            if (slot < 45) i.setItem(slot++, item(Material.WRITABLE_BOOK, "§eApprove NPC company: " + industry,
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(apage, 18); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(apage, 18, approvals.size()); idx++) {
+            String industry = approvals.get(idx);
+            i.setItem(slot++, item(Material.WRITABLE_BOOK, "§eApprove NPC company: " + industry,
                     "§7Your government requires leader approval", "§aClick to found it"));
         }
         long roads = manager.town().roads.stream().filter(r -> f.id().toString().equals(String.valueOf(r.get("faction-id")))).count();
@@ -312,11 +468,13 @@ public final class NpcHub implements Listener {
 
     private void openMemorials(Player p) {
         Inventory i = inv("Memorials", 54);
-        int slot = 0;
         var list = new ArrayList<>(manager.town().memorials);
         Collections.reverse(list);
-        for (var m : list) {
-            if (slot >= 45) break;
+        // 1.5.27 (PD-3): memorials page — no silent cap.
+        int page = paginate(i, p, "memorials", list.size(), 45, 45, 46);
+        int slot = 0;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(page, 45); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(page, 45, list.size()); idx++) {
+            var m = list.get(idx);
             i.setItem(slot++, item(Material.POPPY, "§e" + m.get("name"),
                     "§7" + m.get("race") + " · " + m.get("role"),
                     "§7Purse " + (long) ((Number) m.get("purse")).doubleValue()
@@ -324,6 +482,8 @@ public final class NpcHub implements Listener {
                             + ", estate " + (long) ((Number) m.get("estate")).doubleValue(),
                     "§7Household: " + String.valueOf(m.get("household"))));
         }
+        if (list.isEmpty()) i.setItem(22, item(Material.PAPER, "§7No memorials yet",
+                "§7The dead are remembered here — name, role, and where their purse went."));
         i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
     }
@@ -331,16 +491,24 @@ public final class NpcHub implements Listener {
     private void openDepartures(Player p) {
         Inventory i = inv("Departures", 54);
         var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
-        int slot = 0;
         var list = new ArrayList<>(manager.town().departures);
         Collections.reverse(list);
+        // 1.5.27 (PD-3): filter first, then page — no silent cap.
+        List<String[]> rows = new ArrayList<>();
         for (String d : list) {
             String[] parts = d.split("\\|");
             if (parts.length < 5) continue;
             if (f != null && !parts[0].equals(f.id().toString())) continue;
-            if (slot >= 45) break;
+            rows.add(parts);
+        }
+        int page = paginate(i, p, "departures", rows.size(), 45, 45, 46);
+        int slot = 0;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(page, 45); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(page, 45, rows.size()); idx++) {
+            String[] parts = rows.get(idx);
             i.setItem(slot++, item(Material.MAP, "§e" + parts[1] + " → " + parts[2], "§7" + parts[3], "§7" + parts[4]));
         }
+        if (rows.isEmpty()) i.setItem(22, item(Material.PAPER, "§7No departures yet",
+                "§7Citizens who quit or migrate are recorded here — who, where to, and why."));
         i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
     }
@@ -377,9 +545,20 @@ public final class NpcHub implements Listener {
     /** Designate-your-own-build panel (INTERFACE LAW: the GUI door for /npc designate). */
     public void openDesignate(Player p) {
         Inventory i = inv("Designate Building", 27);
-        String[] types = {"SCHOOL", "PRISON", "JAIL", "TEMPLE", "SHRINE", "CATHEDRAL", "PORT", "WAREHOUSE"};
+        String[] types = {"SCHOOL", "PRISON", "JAIL", "TEMPLE", "SHRINE", "CATHEDRAL", "PORT", "WAREHOUSE",
+                // §66 (1.5.24): the player's own healing station and tavern — designated, the designator operates them.
+                "HOSPITAL", "TAVERN",
+                // §68 (1.5.34, S9): the apartment block (its 6 units are read
+                // from the build's beds) and the ruler's seat (bed + desk
+                // point; one per town — the guard's refusal is the manager's).
+                "APARTMENT_BLOCK", "RULERS_SEAT",
+                // §69 (1.5.34, L2): the HOTEL — designated hotels stack past
+                // the planner's one (Q2 settled); rooms read from its beds.
+                "HOTEL"};
         Material[] mats = {Material.BOOK, Material.IRON_BARS, Material.IRON_DOOR, Material.BEACON,
-                Material.STONE_BRICKS, Material.QUARTZ_BLOCK, Material.OAK_BOAT, Material.BARREL};
+                Material.STONE_BRICKS, Material.QUARTZ_BLOCK, Material.OAK_BOAT, Material.BARREL,
+                Material.SPLASH_POTION, Material.BREWING_STAND, Material.BRICKS, Material.GOLD_BLOCK,
+                Material.RED_BED};
         for (int t = 0; t < types.length; t++) {
             var req = com.argutus.npcs.logic.BuildingValidator.requiredPoints(types[t]);
             i.setItem(t, item(mats[t], "§eDesignate: " + types[t],
@@ -411,6 +590,17 @@ public final class NpcHub implements Listener {
         String title = e.getView().getTitle();
         String name = clicked.getItemMeta().getDisplayName();
         if (name.equals("§7Back")) { openHub(p); return; }
+        // 1.5.27 (PD-1/PD-3): page navigation — the lore carries panel key + direction.
+        String pg = loreVal(clicked, "§8pg:");
+        if (pg != null) {
+            int cut = pg.lastIndexOf(':');
+            String key = pg.substring(0, cut);
+            int delta = pg.endsWith(":next") ? 1 : -1;
+            panelPages.computeIfAbsent(p.getUniqueId(), k -> new HashMap<>())
+                    .merge(key, delta, (a, b) -> Math.max(0, a + b));
+            reopenPage(p, key);
+            return;
+        }
         if (title.endsWith("Hub")) {
             if (name.contains("My Workers")) openList(p, NpcKind.WORKER);
             else if (name.contains("Citizens")) openList(p, NpcKind.CITIZEN);
@@ -442,34 +632,119 @@ public final class NpcHub implements Listener {
             else if (name.contains("Mercenary Board")) { manager.mercenary().openBoard(p); return; }
             else if (name.contains("Great Projects")) openProjects(p);
             else if (name.contains("Towns")) { if (townHub != null) townHub.openTowns(p); return; }
+            else if (name.contains("Backup Market")) { if (backupHub != null) backupHub.openMarket(p); return; }
+            else if (name.contains("Unions")) { if (unionHub != null) unionHub.openUnions(p); return; }
+            else if (name.contains("Property & Investments")) { if (housingBoard != null) housingBoard.openBoard(p); return; }
+            else if (name.contains("Server counts")) {
+                p.sendMessage("ArgutusNpcs " + manager.plugin().getDescription().getVersion()
+                        + " — records: " + manager.records().size()
+                        + ", NPC companies: " + manager.town().npcCompanies.size()
+                        + ", projects: " + manager.town().projects.size()
+                        + ", roads: " + manager.town().roads.size()
+                        + ", routes: " + manager.town().routes.size()
+                        + ", ships: " + manager.town().ships.size()
+                        + ", prisoners: " + manager.town().prisoners.size()
+                        + ", day: " + manager.town().dayIndex + ", " + manager.seasonLine());
+                return;
+            }
             return;
         }
         if (title.endsWith("Great Projects")) {
             var f = factionOf(p);
             if (name.startsWith("§ePropose: ")) {
-                String err = manager.proposeProject(p, name.substring("§ePropose: ".length()), "", "");
+                String type = name.substring("§ePropose: ".length());
+                if (e.isShiftClick()) {
+                    // §67 (V-29): the advanced propose — partners + dedication via chat prompts.
+                    // §67 addendum 5 (1.5.30, S-3): cancelling either prompt returns to
+                    // the Projects panel; a completed propose lands back there too.
+                    ChatPrompt.ask(p, "§ePartners for the " + type + " (comma-separated faction names, or 'none'):", partners ->
+                            ChatPrompt.ask(p, "§eDedication for the " + type + " (or 'none'):", dedication -> {
+                                String err = manager.proposeProject(p, type,
+                                        "none".equalsIgnoreCase(partners.trim()) ? "" : partners.trim(),
+                                        "none".equalsIgnoreCase(dedication.trim()) ? "" : dedication.trim());
+                                p.sendMessage(err == null ? "§aDraft proposed — approve it here or via /npc project approve <id>." : "§c" + err);
+                                openProjects(p);
+                            }, () -> openProjects(p)), () -> openProjects(p));
+                    return;
+                }
+                String err = manager.proposeProject(p, type, "", "");
                 p.sendMessage(err == null ? "§aDraft proposed — approve it here or via /npc project approve <id>." : "§c" + err);
                 openProjects(p); return;
             }
             String loreId = null;
             if (clicked.getItemMeta().getLore() != null) for (String l : clicked.getItemMeta().getLore()) if (l.startsWith("§8id:")) loreId = l.substring(5);
-            if (loreId != null) { selectedProject.put(p.getUniqueId(), loreId); openProjects(p); return; }
+            if (loreId != null) {
+                selectedProject.put(p.getUniqueId(), loreId);
+                // §67 addendum 5 (L-3): a selection change clears any armed verb.
+                var arm0 = projectArms.get(p.getUniqueId());
+                if (arm0 != null) arm0.clear();
+                openProjects(p); return;
+            }
             String sel = selectedProject.get(p.getUniqueId());
             if (sel != null && f != null) {
+                if (name.contains("Set supplier")) { openProjectCompanies(p, sel, "supplier"); return; }
+                if (name.contains("Set contractor")) { openProjectCompanies(p, sel, "contractor"); return; }
+                if (name.contains("Rededicate")) {
+                    ChatPrompt.ask(p, "§eNew name for the project (the old name stays in the Annals, append-only):", newName -> {
+                        String err = manager.rededicateProject(p, sel, newName.trim());
+                        p.sendMessage(err == null ? "§aRededicated — the old name stays in the Annals (append-only)." : "§c" + err);
+                        openProjects(p);
+                    }, () -> openProjects(p));
+                    return;
+                }
+                // §67 addendum 5 (1.5.30, GUI-flow L-3): Abandon and Demolish are
+                // irreversible — the first click ARMS (ArmGate), the second on the
+                // same project+verb executes. Any other action disarms.
+                var arm = projectArms.computeIfAbsent(p.getUniqueId(), k -> new com.argutus.npcs.logic.ArmGate());
+                if (name.contains("Abandon: ") || name.contains("Abandon ") && name.contains("CONFIRM")) {
+                    if (!arm.click(sel + ":abandon")) {
+                        var rec = manager.projects().projects.get(sel);
+                        p.sendMessage("§eAbandon " + (rec == null ? "the project" : rec.type) + "? What stands, stands — click Abandon again to confirm.");
+                        openProjects(p); return;
+                    }
+                    String err = manager.projectControl(p, sel, "abandon");
+                    p.sendMessage(err == null ? "§aProject abandoned." : "§c" + err);
+                    openProjects(p); return;
+                }
+                if (name.contains("Demolish: ") || name.contains("Demolish ") && name.contains("CONFIRM")) {
+                    if (!arm.click(sel + ":demolish")) {
+                        var rec = manager.projects().projects.get(sel);
+                        p.sendMessage("§eDemolish " + (rec == null ? "the project" : rec.type) + "? Salvage returns per §30.8 — click Demolish again to confirm.");
+                        openProjects(p); return;
+                    }
+                    String err = manager.projectControl(p, sel, "demolish");
+                    p.sendMessage(err == null ? "§aProject demolished." : "§c" + err);
+                    openProjects(p); return;
+                }
+                arm.clear();
                 String err = null; String verb = "";
-                if (name.contains("Approve selected")) { err = manager.approveProject(p, sel); verb = "approved"; }
-                else if (name.contains("Pause/Resume selected")) {
+                if (name.contains("Approve: ")) { err = manager.approveProject(p, sel); verb = "approved"; }
+                else if (name.contains("Pause/Resume: ")) {
                     var rec = manager.projects().projects.get(sel);
                     err = manager.projectControl(p, sel, rec != null && "PAUSED".equals(rec.state) ? "resume" : "pause"); verb = "toggled";
                 }
-                else if (name.contains("Abandon selected")) { err = manager.projectControl(p, sel, "abandon"); verb = "abandoned"; }
-                else if (name.contains("Demolish selected")) { err = manager.projectControl(p, sel, "demolish"); verb = "demolished"; }
                 if (!verb.isBlank()) p.sendMessage(err == null ? "§aProject " + verb + "." : "§c" + err);
             }
             openProjects(p); return;
         }
+        if (title.endsWith("Project Company")) {
+            String co = loreVal(clicked, "§8co:");
+            String sel = selectedProject.get(p.getUniqueId());
+            String mode = projectCompanyMode.getOrDefault(p.getUniqueId(), "supplier");
+            if (co != null && sel != null) {
+                String err = manager.setProjectCompany(p, sel, mode, co);
+                p.sendMessage(err == null ? "§aSet: " + mode + "." : "§c" + err);
+                openProjects(p);
+            }
+            return;
+        }
         if (title.endsWith("Politics")) {
             var pf = factionOf(p);
+            String decideId = loreVal(clicked, "§8decide:");
+            if (decideId != null) { openPoliticsDecide(p, decideId); return; }
+            if (name.contains("Ambassadors")) { openAmbassadors(p); return; }
+            if (name.contains("Support opposition")) { openPoliticsFactions(p, "support"); return; }
+            if (name.contains("Civil-war stance")) { openPoliticsFactions(p, "stance"); return; }
             if (name.contains("Abdicate")) {
                 String err = manager.abdicate(p);
                 p.sendMessage(err == null ? "§aAbdicated — the Director resumes control; existing land is never stripped." : "§c" + err);
@@ -483,6 +758,83 @@ public final class NpcHub implements Listener {
             else if (name.contains("Open Ideology")) { openIdeology(p); return; }
             else return;
             openPolitics(p);
+            return;
+        }
+        if (title.endsWith("Politics Decide")) {
+            String id = decideSel.get(p.getUniqueId());
+            if (id != null && (name.contains("APPROVE") || name.contains("DENY"))) {
+                String err = manager.officerDecideRequest(p, id, name.contains("APPROVE"));
+                p.sendMessage(err == null ? "§aDecided." : "§c" + err);
+                decideSel.remove(p.getUniqueId());
+            }
+            openPolitics(p);
+            return;
+        }
+        if (title.endsWith("Ambassadors")) {
+            String amb = loreVal(clicked, "§8amb:");
+            if (amb != null) { openAmbassadorTarget(p, amb); return; }
+            String exp = loreVal(clicked, "§8expel:");
+            if (exp != null) {
+                String err = manager.expelAmbassador(p, exp);
+                p.sendMessage(err == null ? "§aAmbassador expelled." : "§c" + err);
+                openAmbassadors(p);
+            }
+            return;
+        }
+        if (title.endsWith("Ambassador Target")) {
+            String tid = idFromLore(clicked);
+            String citizen = ambCitizen.get(p.getUniqueId());
+            if (tid != null && citizen != null && manager.factions().available()) {
+                String targetName = null;
+                for (var o : manager.factions().allFactions()) if (o.id().toString().equals(tid)) targetName = o.name();
+                if (targetName != null) {
+                    String err = manager.appointAmbassador(p, citizen, targetName);
+                    p.sendMessage(err == null ? "§aAmbassador appointed." : "§c" + err);
+                }
+                openAmbassadors(p);
+            }
+            return;
+        }
+        if (title.endsWith("Support Opposition") || title.endsWith("Civil-War Stance")) {
+            boolean support = title.endsWith("Support Opposition");
+            if (name.contains("Amount:")) {
+                // §67 addendum 3 (1.5.28, FA-7b): shift-click asks for the text
+                // leg's free amount in chat (the V-28 house capture pattern);
+                // the step ladder stays on a plain click.
+                if (e.isShiftClick()) {
+                    ChatPrompt.ask(p, "§eSupport amount (treasury, any value):", text -> {
+                        try {
+                            double amt = Double.parseDouble(text.trim());
+                            if (amt <= 0) { p.sendMessage("§cAmount must be positive."); }
+                            else { supportAmount.put(p.getUniqueId(), amt); p.sendMessage("§aSupport amount: " + (long) amt); }
+                        } catch (NumberFormatException ex) { p.sendMessage("§cAmount must be a number."); }
+                        openPoliticsFactions(p, "support");
+                    }, () -> openPoliticsFactions(p, "support"));
+                    return;
+                }
+                supportAmount.put(p.getUniqueId(),
+                        com.argutus.npcs.logic.GuiSteps.nextSupportAmount(supportAmount.getOrDefault(p.getUniqueId(), 100.0)));
+                openPoliticsFactions(p, "support");
+                return;
+            }
+            if (name.contains("Stance:")) {
+                politicsStance.put(p.getUniqueId(),
+                        politicsStance.getOrDefault(p.getUniqueId(), "recognize").equals("recognize") ? "mediate" : "recognize");
+                openPoliticsFactions(p, "stance");
+                return;
+            }
+            String tid = idFromLore(clicked);
+            if (tid != null && manager.factions().available()) {
+                String targetName = null;
+                for (var o : manager.factions().allFactions()) if (o.id().toString().equals(tid)) targetName = o.name();
+                if (targetName != null) {
+                    String err = support
+                            ? manager.supportOpposition(p, targetName, supportAmount.getOrDefault(p.getUniqueId(), 100.0))
+                            : manager.civilWarStance(p, targetName, politicsStance.getOrDefault(p.getUniqueId(), "recognize"));
+                    p.sendMessage(err == null ? "§aDone." : "§c" + err);
+                }
+                openPoliticsFactions(p, support ? "support" : "stance");
+            }
             return;
         }
         if (title.endsWith("Ballots")) {
@@ -508,9 +860,19 @@ public final class NpcHub implements Listener {
             if (tid2 != null) {
                 for (var o : manager.factions().allFactions()) if (o.id().toString().equals(tid2)) targetName = o.name();
             }
+            if (name.contains("Campaign ideology:")) {
+                ideologyGov.put(p.getUniqueId(), cycleGov(ideologyGov.getOrDefault(p.getUniqueId(), ""), true));
+                openIdeology(p);
+                return;
+            }
+            if (name.contains("Purge target:")) {
+                ideologyPurge.put(p.getUniqueId(), cycleGov(ideologyPurge.getOrDefault(p.getUniqueId(), ""), true));
+                openIdeology(p);
+                return;
+            }
             if (name.contains("Start campaign")) {
                 if (targetName == null) { p.sendMessage("§cPick a target faction first (the map items above)."); return; }
-                String err = manager.startCampaign(p, targetName, "");
+                String err = manager.startCampaign(p, targetName, ideologyGov.getOrDefault(p.getUniqueId(), ""));
                 p.sendMessage(err == null ? "§aCampaign running toward " + targetName + "." : "§c" + err);
             } else if (name.contains("Stop campaign")) {
                 if (targetName == null) { p.sendMessage("§cPick a target faction first."); return; }
@@ -526,18 +888,20 @@ public final class NpcHub implements Listener {
                 var ee = ef == null ? null : manager.sympathyEntry(ef, !manager.phase9().isNpcFaction(ef.id().toString()));
                 String err = manager.setDefense(p, "borders", String.valueOf(ee == null || !ee.borderControls));
                 p.sendMessage(err == null ? "§aBorder controls toggled (vectors cut; trade pays the price)." : "§c" + err);
-            } else if (name.contains("Counter-propaganda +10")) {
+            } else if (name.contains("Counter-propaganda:")) {
                 var ef = factionOf(p);
                 var ee = ef == null ? null : manager.sympathyEntry(ef, !manager.phase9().isNpcFaction(ef.id().toString()));
-                String err = manager.setDefense(p, "counter", String.valueOf((ee == null ? 0 : ee.counterPropagandaPerDay) + 10));
-                p.sendMessage(err == null ? "§aCounter-propaganda raised by 10/day (treasury-funded drift war)." : "§c" + err);
+                double next = com.argutus.npcs.logic.GuiSteps.nextCounterStep(ee == null ? 0 : ee.counterPropagandaPerDay);
+                String err = manager.setDefense(p, "counter", String.valueOf(next));
+                p.sendMessage(err == null ? "§aCounter-propaganda set to " + (long) next + "/day (treasury-funded drift war)." : "§c" + err);
             } else if (name.contains("Purge movement")) {
                 var ef = factionOf(p);
                 var ee = ef == null ? null : manager.sympathyEntry(ef, !manager.phase9().isNpcFaction(ef.id().toString()));
-                String chal = ee == null ? "" : com.argutus.npcs.logic.IdeologyPressure.leadingChallenger(ee.sympathy, ef == null ? "" : ef.governmentId());
+                String chal = ideologyPurge.getOrDefault(p.getUniqueId(), "");
+                if (chal.isBlank()) chal = ee == null ? "" : com.argutus.npcs.logic.IdeologyPressure.leadingChallenger(ee.sympathy, ef == null ? "" : ef.governmentId());
                 if (chal.isBlank()) { p.sendMessage("§cNo challenger movement to purge."); return; }
                 String err = manager.setDefense(p, "purge", chal);
-                p.sendMessage(err == null ? "§aPurge carried out — sympathy falls, Dread rises, the roads out are busy." : "§c" + err);
+                p.sendMessage(err == null ? "§aPurge carried out against " + chal + " — sympathy falls, Dread rises, the roads out are busy." : "§c" + err);
             } else return;
             openIdeology(p);
             return;
@@ -577,6 +941,22 @@ public final class NpcHub implements Listener {
                 if (targetName == null) { p.sendMessage("§cPick a target faction first."); return; }
                 String err = manager.demandReport(p, targetName);
                 p.sendMessage(err == null ? "§aReport compiled — read it here or with /npc spy reports." : "§c" + err);
+            } else if (name.contains("Set sweep amount")) {
+                // §67 addendum (1.5.26, V-28): the text leg's free amount (/npc spy sweep <n>) —
+                // asked in chat (house capture pattern); the +25/+100 steps stay for convenience.
+                ChatPrompt.ask(p, "§eSweep funding (treasury/day, 0 stops):", text -> {
+                    try {
+                        String err = manager.fundSweep(p, Double.parseDouble(text.trim()));
+                        p.sendMessage(err == null ? "§aSweep funding set — sweeps resolve on the daily cycle against foreign agents resident here." : "§c" + err);
+                    } catch (NumberFormatException ex) { p.sendMessage("§cAmount must be a number."); }
+                    openEspionage(p);
+                }, () -> openEspionage(p));
+                return;
+            } else if (name.contains("Fund sweeps +100")) {
+                var f2 = factionOf(p);
+                double cur = f2 == null ? 0 : manager.espionage().sweepFunding.getOrDefault(f2.id().toString(), 0.0);
+                String err = manager.fundSweep(p, cur + 100);
+                p.sendMessage(err == null ? "§aSweep funding: " + (long) (cur + 100) + "/day." : "§c" + err);
             } else if (name.contains("Fund sweeps")) {
                 var f2 = factionOf(p);
                 double cur = f2 == null ? 0 : manager.espionage().sweepFunding.getOrDefault(f2.id().toString(), 0.0);
@@ -614,6 +994,16 @@ public final class NpcHub implements Listener {
                 if (!leader) { p.sendMessage("§cClaims are the leader's signature."); return; }
                 String err = manager.approveQueuedClaim(p);
                 p.sendMessage(err == null ? "§aClaim approved and bought." : "§c" + err);
+            } else if (name.contains("Approve annexation")) {
+                if (!leader) { p.sendMessage("§cAnnexation is the leader's signature."); return; }
+                String err = manager.towns().approveAnnexProposal(p);
+                p.sendMessage(err == null ? "§aAnnexation approved — the town is yours." : "§c" + err);
+                openDirector(p);
+            } else if (name.contains("Deny annexation")) {
+                if (!leader) { p.sendMessage("§cOnly the leader denies annexations."); return; }
+                String err = manager.towns().denyAnnexProposal(p);
+                p.sendMessage(err == null ? "§aAnnex proposal denied and dropped." : "§c" + err);
+                openDirector(p);
             } else if (name.contains("Undo last")) {
                 if (!leader) { p.sendMessage("§cOnly the leader can undo Director actions."); return; }
                 String err = manager.undoDirectorAction(p);
@@ -643,6 +1033,36 @@ public final class NpcHub implements Listener {
                 de.awayWork = !de.awayWork;
                 manager.save();
                 p.sendMessage("§aDirector away-work: " + (de.awayWork ? "ON" : "OFF") + " (§37 self-running NPCs; off stops future daily simulation, live work is unaffected)");
+            } else if (name.contains("Pop target:")) {
+                if (!leader) { p.sendMessage("§cOnly the faction leader sets the population target."); return; }
+                int step = e.isShiftClick() ? 10 : 1;
+                if (e.isRightClick()) step = -step;
+                de.populationTarget = Math.max(0, de.populationTarget + step);
+                manager.save();
+                p.sendMessage("§aPopulation target: " + de.populationTarget);
+            } else if (name.contains("Daily budget cap:")) {
+                if (!leader) { p.sendMessage("§cOnly the faction leader sets budget caps."); return; }
+                double step = e.isShiftClick() ? 500 : 50;
+                if (e.isRightClick()) step = -step;
+                de.dailyBudgetCap = Math.max(0, de.dailyBudgetCap + step);
+                manager.save();
+                p.sendMessage("§aDaily budget cap: " + (long) de.dailyBudgetCap);
+            } else if (name.contains("Per-action cap:")) {
+                if (!leader) { p.sendMessage("§cOnly the faction leader sets budget caps."); return; }
+                double step = e.isShiftClick() ? 250 : 25;
+                if (e.isRightClick()) step = -step;
+                de.actionCap = Math.max(0, de.actionCap + step);
+                manager.save();
+                p.sendMessage("§aPer-action cap: " + (long) de.actionCap);
+            } else if (name.contains("Plan: add template")) {
+                if (!leader) { p.sendMessage("§cOnly the faction leader approves the building plan."); return; }
+                openDirectorPlan(p);
+                return;
+            } else if (name.contains("Plan: clear")) {
+                if (!leader) { p.sendMessage("§cOnly the faction leader approves the building plan."); return; }
+                de.approvedPlan.clear();
+                manager.save();
+                p.sendMessage("§aApproved plan cleared.");
             } else if (name.contains("Approve state company")) {
                 if (!leader) { p.sendMessage("§cOnly the leader approves state companies."); return; }
                 String done = manager.foundStateCompany(f, de.stateCompanyMax, de.stateCompanyBudgetCap, de.industryWhitelist, null);
@@ -656,6 +1076,20 @@ public final class NpcHub implements Listener {
             openDirector(p);
             return;
         }
+        if (title.endsWith("Director Plan")) {
+            var f = factionOf(p);
+            if (f == null) return;
+            if (f.leader() == null || !f.leader().equals(p.getUniqueId())) { p.sendMessage("§cOnly the faction leader approves the building plan."); return; }
+            String tpl = loreVal(clicked, "§8plan:");
+            if (tpl != null) {
+                var de = manager.phase9().directorFor(f.id().toString());
+                if (de.approvedPlan.contains(tpl)) { de.approvedPlan.remove(tpl); p.sendMessage("§eRemoved " + tpl + " from the approved plan."); }
+                else { de.approvedPlan.add(tpl); p.sendMessage("§aAdded " + tpl + " to the approved plan (VICEROY queues from this list)."); }
+                manager.save();
+                openDirectorPlan(p);
+            }
+            return;
+        }
         if (title.endsWith("NPC Factions")) return;
         if (title.contains("Gazette")) {
             if (name.contains("Gazette next")) { gazettePage.merge(p.getUniqueId(), 1, Integer::sum); openGazette(p); }
@@ -663,6 +1097,15 @@ public final class NpcHub implements Listener {
             return;
         }
         if (title.endsWith("My Workers") || title.endsWith("Citizens")) {
+            // §67 addendum 5 (1.5.30, GUI-flow L-2): resolve by the id stamped in
+            // the row's lore — with duplicate names, the clicked record is the
+            // opened record (Fire/release act on the detail's record, by id).
+            UUID rid = com.argutus.npcs.logic.ClickIdentity.parseId(
+                    clicked.getItemMeta().getLore(), com.argutus.npcs.logic.ClickIdentity.NPC_PREFIX);
+            if (rid != null) {
+                NpcRecord r = manager.recordById(rid.toString());
+                if (r != null) { openNpcDetail(p, r); return; }
+            }
             for (NpcRecord r : visibleTo(p)) {
                 if (name.equals("§e" + r.name())) { openNpcDetail(p, r); return; }
             }
@@ -672,6 +1115,13 @@ public final class NpcHub implements Listener {
             NpcRecord r = null;
             for (NpcRecord rec : manager.records()) if (rec.id().equals(selectedNpc.get(p.getUniqueId()))) r = rec;
             if (r == null) return;
+            // §67 addendum 7 (1.5.32): any detail action other than Fire itself
+            // disarms a pending fire arm (the ArmGate discipline: an arm is a
+            // decision about THIS click, not a standing state).
+            if (!name.contains("Fire")) {
+                var fg = fireArms.get(p.getUniqueId());
+                if (fg != null) fg.clear();
+            }
             if (name.contains("Assign bed")) {
                 r.setBedRef(BuildEngine.locRef(p.getLocation()));
                 p.sendMessage("§aBed assigned for " + r.name() + " at your position.");
@@ -710,10 +1160,22 @@ public final class NpcHub implements Listener {
                 r.setBakerAutoFind(!r.bakerAutoFind());
                 p.sendMessage("§a" + r.name() + " — auto-find wheat now " + (r.bakerAutoFind() ? "ON (searches the town's storage)" : "OFF (his assigned chest only)") + ".");
             } else if (name.contains("Fire")) {
-                manager.fire(p, r);
-                p.sendMessage("§e" + r.name() + " dismissed.");
-                openHub(p);
-                return;
+                // §67 addendum 7 (1.5.32, audit-fix NEW-A): Fire removes the
+                // record outright — it was the one irreversible on this screen
+                // with no arm. It now runs the same ArmGate two-click
+                // discipline as Abandon/Demolish (addendum 5) and the release
+                // arm beside it: first click arms (the re-render shows it),
+                // second click on THIS record executes; the arm click falls
+                // through to the save + detail re-render below, like release.
+                var gate = fireArms.computeIfAbsent(p.getUniqueId(), k -> new com.argutus.npcs.logic.ArmGate());
+                if (!gate.click(com.argutus.npcs.logic.ArmGate.key("fire", r.id().toString()))) {
+                    p.sendMessage("§eDismiss " + r.name() + "? The record is removed and no hire fee comes back — click Fire / release again to confirm.");
+                } else {
+                    manager.fire(p, r);
+                    p.sendMessage("§e" + r.name() + " dismissed.");
+                    openHub(p);
+                    return;
+                }
             } else return;
             manager.save();
             openNpcDetail(p, r);
@@ -827,11 +1289,10 @@ public final class NpcHub implements Listener {
                 String id = selectedRoute.get(p.getUniqueId());
                 int tier = name.contains("Sloop") ? 0 : name.contains("Schooner") ? 1 : 2;
                 for (var route : manager.town().routes) if (String.valueOf(route.get("id")).equals(id)) {
-                    Location port = BuildEngine.parseLoc(String.valueOf(route.get("from")));
-                    if (f != null && port != null) {
-                        manager.build().startShipBuild(f, port, id, f.name() + " Ship", tier);
-                        p.sendMessage("§aShip laid down — builders consume the bill from the material chest.");
-                    }
+                    // §67 addendum (1.5.26, NEW-3): ownership + NEEDS_SHIP judged in the
+                    // manager at execution (the render gate alone no longer carries it).
+                    String err = manager.commissionShip(p, route, tier);
+                    p.sendMessage(err == null ? "§aShip laid down — builders consume the bill from the material chest." : "§c" + err);
                 }
                 openTransport(p);
             } else if (name.contains("Blockade this route") || name.contains("Lift blockade")) {
@@ -896,18 +1357,114 @@ public final class NpcHub implements Listener {
         if (title.endsWith("Family")) {
             if (name.contains("Memorials")) openMemorials(p);
             else if (name.contains("Marry a citizen")) openMarry(p);
+            else if (name.contains("Dynasty & Line")) {
+                // §67 (V-20): the button renders now — clicking prints the full line, as /npc dynasty does.
+                var line = manager.dynastyLineForPlayer(p);
+                if (line.isEmpty()) p.sendMessage("§7Your house has no line members in your faction yet.");
+                else {
+                    p.sendMessage("§eYour house's order under your government's succession rules:");
+                    int n = 1;
+                    for (String id : line) {
+                        var r = manager.recordById(id);
+                        p.sendMessage("§7" + (n++) + ". §f" + (r == null ? id : r.name()) + (r != null && r.playerLineage() ? " §e(of your line)" : ""));
+                    }
+                }
+            }
+            else if (name.contains("Marriage transfers")) openTransfers(p);
+            else if (name.contains("Designate heir")) openHeir(p);
+            else if (name.contains("Courtship & Fosterage")) openCourtship(p);
+            return;
+        }
+        if (title.endsWith("Designate Heir")) {
+            String hn = loreVal(clicked, "§8heir:");
+            if (hn != null) {
+                String err = manager.designateHeir(p, hn);
+                p.sendMessage(err == null ? "§aHeir designated." : "§c" + err);
+                openFamily(p);
+            }
+            return;
+        }
+        if (title.endsWith("Marriage Transfers")) {
+            String tn = loreVal(clicked, "§8transfer:");
+            if (tn != null) {
+                String err = manager.approveTransfer(p, tn);
+                p.sendMessage(err == null ? "§aTransfer approved." : "§c" + err);
+                openTransfers(p);
+            }
+            return;
+        }
+        if (title.endsWith("Courtship & Fosterage")) {
+            String prop = loreVal(clicked, "§8propose:");
+            if (prop != null) {
+                String err = manager.proposePlayer(p, Bukkit.getPlayerExact(prop));
+                p.sendMessage(err == null ? "§aProposal sent." : "§c" + err);
+                openCourtship(p);
+                return;
+            }
+            String fo = loreVal(clicked, "§8foster:");
+            if (fo != null) { openFosterHosts(p, fo); return; }
+            String fok = loreVal(clicked, "§8fosterok:");
+            if (fok != null) {
+                String err = manager.approveFoster(p, fok);
+                p.sendMessage(err == null ? "§aFosterage accepted — the ward is your honored guest." : "§c" + err);
+                openCourtship(p);
+                return;
+            }
+            if (name.contains("Accept proposal")) {
+                String err = manager.acceptProposal(p);
+                p.sendMessage(err == null ? "§aMarried!" : "§c" + err);
+            } else if (name.contains("Divorce")) {
+                String err = manager.divorcePlayer(p);
+                p.sendMessage(err == null ? "§aMarriage dissolved (the children's line is permanent)." : "§c" + err);
+            } else if (name.contains("Claim shield")) {
+                String err = manager.paintArmsShield(p);
+                p.sendMessage(err == null ? "§aYour arms are on a shield." : "§c" + err);
+            } else return;
+            openCourtship(p);
+            return;
+        }
+        if (title.endsWith("Foster Host")) {
+            String host = loreVal(clicked, "§8host:");
+            String child = fosterChildSel.get(p.getUniqueId());
+            if (host != null && child != null) {
+                String err = manager.fosterChild(p, child, host);
+                p.sendMessage(err == null ? "§aFosterage offered." : "§c" + err);
+                openFamily(p);
+            }
             return;
         }
         if (title.endsWith("Marry")) {
             if (name.startsWith("§ePropose: ")) {
-                String cname = name.substring("§ePropose: ".length()).trim();
-                String err = manager.marry(p, cname);
+                // §67 addendum 5 (1.5.30, GUI-flow S-5): resolve by the id the row
+                // already stamps in its lore — the name-substring path married the
+                // first same-named citizen, whoever was clicked.
+                UUID mid = com.argutus.npcs.logic.ClickIdentity.parseId(
+                        clicked.getItemMeta().getLore(), com.argutus.npcs.logic.ClickIdentity.ID_PREFIX);
+                String err = mid != null ? manager.marryById(p, mid)
+                        : manager.marry(p, name.substring("§ePropose: ".length()).trim());
                 p.sendMessage(err == null ? "§aMarried! Your spouse keeps their life and work; children may follow." : "§c" + err);
                 if (err == null) openFamily(p); else openMarry(p);
             }
             return;
         }
+        if (title.endsWith("Pilgrimage")) {
+            String pid = loreVal(clicked, "§8pilgrim:");
+            if (pid != null) {
+                var r = manager.recordById(pid);
+                if (r != null) {
+                    // §67 addendum (1.5.26, V-22): the text leg's optional [site] —
+                    // asked in chat (house capture pattern); 'none' files with no named site.
+                    ChatPrompt.ask(p, "§eSite for " + r.name() + "'s pilgrimage (or 'none' for no named site):", site -> {
+                        String err = manager.filePilgrimageRequest(r, "none".equalsIgnoreCase(site.trim()) ? "" : site.trim());
+                        p.sendMessage(err == null ? "§aPilgrimage request filed for " + r.name() + " — officers grant or deny it on the board." : "§c" + err);
+                        openRequests(p);
+                    }, () -> openRequests(p));
+                } else openRequests(p);
+            }
+            return;
+        }
         if (title.endsWith("Requests & Shadow")) {
+            if (name.contains("File pilgrimage")) { openPilgrimage(p); return; }
             if (name.contains("Approve request")) {
                 String err = manager.resolveInfraRequest(p, selectedInfra.get(p.getUniqueId()), true);
                 p.sendMessage(err == null ? "§aApproved." : "§c" + err);
@@ -960,7 +1517,7 @@ public final class NpcHub implements Listener {
             } else if (name.contains("Mark build plot")) {
                 store.put("plot", BuildEngine.locRef(p.getLocation()));
                 p.sendMessage("§aBuild plot marked here. Projects auto-start when tier + materials allow.");
-                if (f != null) manager.build().checkAutoStart(f, manager.tierOf(f.id()), manager.industriesOfFaction(f.id()));
+                if (f != null) { var cits = manager.citizensOf(f.id()); manager.build().checkAutoStart(f, manager.tierOf(f.id()), manager.industriesOfFaction(f.id()), cits.size(), manager.housedOf(cits)); }
             } else if (name.contains("Prison point")) {
                 store.put("prison", BuildEngine.locRef(p.getLocation()));
                 p.sendMessage("§aPrison point set — captives will be held here.");
@@ -995,9 +1552,11 @@ public final class NpcHub implements Listener {
             return;
         }
         var lines = manager.directorPanelLines(f);
+        // 1.5.27 (PD-3): briefing lines page (27/page — slots 27/28 carry the arrows, buttons start at 36).
+        int dpage = paginate(i, p, "director-lines", lines.size(), 27, 27, 28);
         int slot = 0;
-        for (String line : lines) {
-            if (slot >= 36) break;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(dpage, 27); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(dpage, 27, lines.size()); idx++) {
+            String line = lines.get(idx);
             i.setItem(slot++, item(Material.PAPER, "§f" + (line.length() > 48 ? line.substring(0, 48) : line), "§7" + line));
         }
         boolean npc = manager.phase9().isNpcFaction(f.id().toString());
@@ -1011,8 +1570,35 @@ public final class NpcHub implements Listener {
             i.setItem(51, item(Material.GRASS_BLOCK, "§eAuto-plot: " + (e.autoPlot ? "ON" : "OFF"), "§7Leader opt-in (§25.7 amendment) — VICEROY only: the Director picks a plot inside ALREADY-OWNED claims passing the planner checks. NEVER claims land, NEVER touches player blocks. Click to toggle"));
             i.setItem(52, item(Material.WRITABLE_BOOK, "§eAuto-plan: " + (e.autoPlan ? "ON" : "OFF"), "§7Leader opt-in (§25.7 amendment) — VICEROY only: auto-approves STOCK government templates in queue order. Custom blueprints still need leader approval. Click to toggle"));
             i.setItem(53, item(Material.CHEST, "§eAuto-chest: " + (e.autoChest ? "ON" : "OFF"), "§7Leader opt-in (§25.7 amendment extension) — VICEROY only: designates an EXISTING chest inside ALREADY-OWNED claims as a missing food/material store. NEVER places a chest, NEVER overrides a designation. Click to toggle"));
+            i.setItem(41, item(Material.IRON_SWORD, "§eApprove annexation (" + e.annexQueue.size() + " proposed)", "§7Leader only — approves the head Director annex proposal (§49); EVERY gate is re-checked before the town changes hands. A proposal never executes on its own"));
+            i.setItem(42, item(Material.SHIELD, "§eDeny annexation", "§7Leader only — drops the head Director annex proposal (§49)"));
             i.setItem(44, item(Material.IRON_SHOVEL, "§eTerraform: " + (e.terraform ? "ON" : "OFF"), "§7Leader switch (§35) — default ON: at project starts, builders fell trees and level terrain SLIGHTLY (config cap) inside ALREADY-OWNED claims only. Player builds are protected three ways (placed-block registry + seed-diff + tree rule) and are NEVER touched. Click to toggle"));
             i.setItem(43, item(Material.CLOCK, "§eAway-work: " + (e.awayWork ? "ON" : "OFF"), "§7Leader switch (§37) — default ON: at the daily cycle, NPCs nobody watched work today are SIMULATED — production roles yield into their output chest, builders advance faction projects under a daily block budget. Live work always wins: nobody works twice. Click to toggle"));
+            // §67 (1.5.25, V-24): target / budget caps / approved plan — the text
+            // director's remaining knobs, as step buttons (ladders on the buttons).
+            i.setItem(36, item(Material.PLAYER_HEAD, "§ePop target: " + e.populationTarget, "§7Leader only — left-click +1, right-click −1, shift ×10"));
+            i.setItem(37, item(Material.GOLD_INGOT, "§eDaily budget cap: " + (long) e.dailyBudgetCap, "§7Leader only — clicks step ±50 (shift ±500); the Director NEVER overspends it", "§7Exact values: /npc director budget <daily> [action]"));
+            i.setItem(38, item(Material.GOLD_NUGGET, "§ePer-action cap: " + (long) e.actionCap, "§7Leader only — clicks step ±25 (shift ±250)", "§7Exact values: /npc director budget <daily> [action]"));
+            i.setItem(39, item(Material.BRICKS, "§ePlan: add template…", "§7The leader-approved build list the VICEROY queues from — " + e.approvedPlan.size() + " template(s) on it"));
+            i.setItem(40, item(Material.BARRIER, "§ePlan: clear", "§7Leader only — empty the approved plan"));
+        }
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    /** §67 (V-24): the approved-plan picker — click a template to add/remove it from the VICEROY's list. */
+    private void openDirectorPlan(Player p) {
+        var f = factionOf(p);
+        if (f == null) return;
+        var e = manager.phase9().directorFor(f.id().toString());
+        Inventory i = inv("Director Plan", 54);
+        int slot = 0;
+        // 1.5.27 (PD-5): the canonical set lives in GuiSteps — the /npc director plan add completion offers the same list.
+        for (String t : com.argutus.npcs.logic.GuiSteps.PLAN_TEMPLATES) {
+            boolean on = e.approvedPlan.contains(t);
+            i.setItem(slot++, item(on ? Material.EMERALD : Material.PAPER, "§e" + t,
+                    on ? "§aOn the approved plan — click to remove" : "§7Click to add to the approved plan",
+                    "§8plan:" + t));
         }
         i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
@@ -1021,9 +1607,12 @@ public final class NpcHub implements Listener {
     /** NPC-faction overview (Phase 9): seeded factions, stage, population — parity with /npc factions. */
     public void openFactions(Player p) {
         Inventory i = inv("NPC Factions", 54);
+        var lines = manager.npcFactionOverviewLines();
+        // 1.5.27 (PD-3): the overview pages — /npc factions prints them all.
+        int page = paginate(i, p, "factions", lines.size(), 45, 45, 46);
         int slot = 0;
-        for (String line : manager.npcFactionOverviewLines()) {
-            if (slot >= 45) break;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(page, 45); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(page, 45, lines.size()); idx++) {
+            String line = lines.get(idx);
             i.setItem(slot++, item(Material.MAP, "§e" + (line.length() > 48 ? line.substring(0, 48) : line), "§7" + line));
         }
         i.setItem(49, item(Material.ARROW, "§7Back"));
@@ -1031,6 +1620,18 @@ public final class NpcHub implements Listener {
     }
 
     private final Map<UUID, String> ideologyTarget = new HashMap<>();
+    private final Map<UUID, String> ideologyGov = new HashMap<>(); // §67: "" = own government
+    private final Map<UUID, String> ideologyPurge = new HashMap<>(); // §67: "" = leading challenger
+    private static final List<String> GOVS = List.of("republic", "collective", "technocracy", "feudal", "theocracy",
+            "junta", "fascist", "monarchy", "warband", "anarchist", "oligarchy");
+
+    private static String cycleGov(String cur, boolean allowBlank) {
+        List<String> all = new ArrayList<>();
+        if (allowBlank) all.add("");
+        all.addAll(GOVS);
+        int idx = all.indexOf(cur == null ? "" : cur);
+        return all.get((idx + 1) % all.size());
+    }
 
     /** Politics page (Phase 9 wave 2): standing (full math) + politics lines + officer/leader actions — parity with /npc standing + /npc politics. */
     public void openPolitics(Player p) {
@@ -1039,9 +1640,11 @@ public final class NpcHub implements Listener {
         var f = factionOf(p);
         if (f != null && manager.phase9().isNpcFaction(f.id().toString())) lines.addAll(manager.standingLines(p));
         lines.addAll(manager.politicsLines(p));
+        // 1.5.27 (PD-3): the lines page (27/page; arrows at 27/28, decide queue below at 36–44).
+        int ppage = paginate(i, p, "politics-lines", lines.size(), 27, 27, 28);
         int slot = 0;
-        for (String line : lines) {
-            if (slot >= 36) break;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(ppage, 27); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(ppage, 27, lines.size()); idx++) {
+            String line = lines.get(idx);
             i.setItem(slot++, item(Material.PAPER, "§f" + (line.length() > 48 ? line.substring(0, 48) : line), "§7" + line));
         }
         i.setItem(45, item(Material.BARRIER, "§eAbdicate (graduated leader)", "§7Formal abdication: Director resumes control,", "§7existing land is never stripped (§25.5)"));
@@ -1049,6 +1652,148 @@ public final class NpcHub implements Listener {
         i.setItem(47, item(Material.EMERALD, "§ePropose ALLIANCE (officers)", "§7Feeds the Director's daily diplomacy (§25.9)"));
         i.setItem(48, item(Material.PAPER, "§eOpen Ballots", "§7Your faction's open votes (§25.10)"));
         i.setItem(50, item(Material.COMPASS, "§eOpen Ideology", "§7Sympathy, movements, campaigns, defenses (§26)"));
+        // §67 (1.5.25): the text-only politics actions get their GUI doors.
+        i.setItem(51, item(Material.NAME_TAG, "§eAmbassadors…", "§7Appoint your citizens abroad; expel foreign ambassadors at your court (V-15)"));
+        i.setItem(52, item(Material.GOLD_INGOT, "§eSupport opposition…", "§7Fund an NPC faction's opposition — pick the faction and the amount (V-26)"));
+        i.setItem(53, item(Material.SHIELD, "§eCivil-war stance…", "§7Recognize or mediate in an NPC faction's civil war (V-26)"));
+        // §67 (V-25): this NPC faction's decidable citizen requests (officer power, §25.3).
+        if (f != null && manager.phase9().isNpcFaction(f.id().toString())) {
+            List<Map<String, Object>> decidable = new ArrayList<>();
+            for (Map<String, Object> q : manager.town().citizenRequests)
+                if (NpcManager.factionKey(f.id()).equals(String.valueOf(q.get("ownerKey")))) decidable.add(q);
+            int ds = 36;
+            for (Map<String, Object> q : decidable) {
+                if (ds >= 45) break;
+                i.setItem(ds++, item(Material.WRITABLE_BOOK, "§eDecide: " + q.get("name"),
+                        "§7" + q.get("kind") + " — " + q.get("item") + " x" + q.get("qty")
+                                + " · reward " + (long) ((Number) q.getOrDefault("reward", 0.0)).doubleValue(),
+                        "§aClick to approve or deny (officers, §25.3)",
+                        "§8decide:" + q.get("id")));
+            }
+            // 1.5.27 (PD-3): the decide strip holds 9 — beyond that, point at the full
+            // text leg instead of truncating silently (the Town Needs precedent).
+            if (decidable.size() > 9)
+                i.setItem(35, item(Material.PAPER, "§e+ " + (decidable.size() - 9) + " more requests to decide",
+                        "§7The strip above shows the first 9 — every request is decidable by text:",
+                        "§7/npc politics decide <request-id> approve|deny",
+                        "§7(request ids ride the /npc requests list)"));
+        }
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    private final Map<UUID, String> decideSel = new HashMap<>();
+    private final Map<UUID, String> ambCitizen = new HashMap<>();
+    private final Map<UUID, String> politicsStance = new HashMap<>();
+    private final Map<UUID, Double> supportAmount = new HashMap<>();
+
+    private String factionNameById(String id) {
+        if (id == null || id.isBlank() || !manager.factions().available()) return "?";
+        try {
+            var o = manager.factions().byId(UUID.fromString(id));
+            return o != null ? o.name() : "?";
+        } catch (IllegalArgumentException e) { return "?"; }
+    }
+
+    /** §67 (V-25): the decide detail — approve/deny one citizen request of your NPC faction. */
+    private void openPoliticsDecide(Player p, String requestId) {
+        decideSel.put(p.getUniqueId(), requestId);
+        Map<String, Object> q = null;
+        for (Map<String, Object> e : manager.town().citizenRequests) if (requestId.equals(String.valueOf(e.get("id")))) q = e;
+        if (q == null) { openPolitics(p); return; }
+        Inventory i = inv("Politics Decide", 27);
+        i.setItem(4, item(Material.WRITABLE_BOOK, "§e" + q.get("name") + " — " + q.get("kind"),
+                "§7Wants " + q.get("item") + " x" + q.get("qty"),
+                "§7Reward " + (long) ((Number) q.getOrDefault("reward", 0.0)).doubleValue() + " (escrowed from their purse)",
+                "§7Denying refunds the reward to the citizen"));
+        // 1.5.31 (GUI-flow re-audit S-12 residual): APPROVE conforms to the
+        // confirm standard — EMERALD_BLOCK at 11, BARRIER at 15.
+        i.setItem(11, item(Material.EMERALD_BLOCK, "§aAPPROVE", "§7Grant it — pilgrimages ride the Faith send seam"));
+        i.setItem(15, item(Material.BARRIER, "§cDENY", "§7Refuse it — the escrow refunds"));
+        i.setItem(22, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    /** §67 (V-15): ambassadors — appoint your citizens abroad, expel foreign ambassadors at your court. */
+    private void openAmbassadors(Player p) {
+        Inventory i = inv("Ambassadors", 54);
+        var f = factionOf(p);
+        if (f == null) {
+            i.setItem(22, item(Material.PAPER, "§7Ambassadors serve factions"));
+            i.setItem(49, item(Material.ARROW, "§7Back"));
+            p.openInventory(i);
+            return;
+        }
+        // 1.5.27 (PD-3): both strips page — appoint region 0–17, expel region 27–35.
+        List<NpcRecord> appointable = new ArrayList<>();
+        for (NpcRecord r : manager.records()) {
+            if (r.ownerType() != OwnerType.FACTION || !f.id().toString().equals(r.ownerId())) continue;
+            if (r.state() == com.argutus.npcs.model.NpcState.DEAD || r.state() == com.argutus.npcs.model.NpcState.QUIT) continue;
+            appointable.add(r);
+        }
+        int apage = paginate(i, p, "ambassadors-appoint", appointable.size(), 18, 18, 19);
+        int slot = 0;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(apage, 18); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(apage, 18, appointable.size()); idx++) {
+            NpcRecord r = appointable.get(idx);
+            String post = r.ambassadorTo().isBlank() ? "at home" : "ambassador to " + factionNameById(r.ambassadorTo());
+            i.setItem(slot++, item(Material.PLAYER_HEAD, "§eAppoint: " + r.name(),
+                    "§7" + r.role() + " · now " + post, "§aClick to pick the posting", "§8amb:" + r.name()));
+        }
+        List<NpcRecord> atCourt = new ArrayList<>();
+        for (NpcRecord r : manager.records()) if (f.id().toString().equals(r.ambassadorTo())) atCourt.add(r);
+        int epage = paginate(i, p, "ambassadors-expel", atCourt.size(), 9, 36, 37);
+        int es = 27;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(epage, 9); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(epage, 9, atCourt.size()); idx++) {
+            NpcRecord r = atCourt.get(idx);
+            i.setItem(es++, item(Material.BARRIER, "§eExpel: " + r.name(),
+                    "§7Ambassador of " + factionNameById(r.ownerId()) + " at your court", "§8expel:" + r.name()));
+        }
+        if (appointable.isEmpty() && atCourt.isEmpty()) i.setItem(22, item(Material.PAPER, "§7No citizens to post, no ambassadors at your court"));
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    private void openAmbassadorTarget(Player p, String citizenName) {
+        ambCitizen.put(p.getUniqueId(), citizenName);
+        Inventory i = inv("Ambassador Target", 54);
+        var f = factionOf(p);
+        // 1.5.27 (PD-3): the target picker pages.
+        List<com.argutus.npcs.hook.FactionsHook.FactionInfo> targets = new ArrayList<>();
+        if (manager.factions().available())
+            for (var o : manager.factions().allFactions()) if (f == null || !o.id().equals(f.id())) targets.add(o);
+        int page = paginate(i, p, "ambassador-target", targets.size(), 45, 45, 46);
+        int slot = 0;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(page, 45); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(page, 45, targets.size()); idx++) {
+            var o = targets.get(idx);
+            i.setItem(slot++, item(Material.MAP, "§ePost to: " + o.name(), "§7" + o.governmentId(), "§8id:" + o.id()));
+        }
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    /** §67 (V-26): the faction picker behind Support opposition and Civil-war stance. */
+    private void openPoliticsFactions(Player p, String mode) {
+        Inventory i = inv(mode.equals("support") ? "Support Opposition" : "Civil-War Stance", 54);
+        // 1.5.27 (PD-3): the picker pages (region 0–35; arrows at 36/37).
+        List<com.argutus.npcs.hook.FactionsHook.FactionInfo> npcs = new ArrayList<>();
+        if (manager.factions().available())
+            for (var o : manager.factions().allFactions()) if (manager.phase9().isNpcFaction(o.id().toString())) npcs.add(o);
+        int page = paginate(i, p, mode.equals("support") ? "polfac-support" : "polfac-stance", npcs.size(), 36, 36, 37);
+        int slot = 0;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(page, 36); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(page, 36, npcs.size()); idx++) {
+            var o = npcs.get(idx);
+            i.setItem(slot++, item(Material.MAP, "§e" + o.name(),
+                    "§7" + o.governmentId() + (mode.equals("support") ? " — click to fund its opposition" : " — click to take the stance"),
+                    "§8id:" + o.id()));
+        }
+        if (npcs.isEmpty()) i.setItem(22, item(Material.PAPER, "§7No NPC factions"));
+        if (mode.equals("support")) {
+            double amt = supportAmount.getOrDefault(p.getUniqueId(), 100.0);
+            i.setItem(45, item(Material.GOLD_INGOT, "§eAmount: " + (long) amt, "§7Click to step the amount (treasury, deniable)", "§7Shift-click: type an exact amount (or /npc politics support <faction> <amount>)"));
+        } else {
+            String stance = politicsStance.getOrDefault(p.getUniqueId(), "recognize");
+            i.setItem(45, item(Material.SHIELD, "§eStance: " + stance.toUpperCase(), "§7Click to switch recognize / mediate"));
+        }
         i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
     }
@@ -1061,21 +1806,26 @@ public final class NpcHub implements Listener {
         if (f == null || !manager.phase9().isNpcFaction(f.id().toString())) {
             i.setItem(4, item(Material.BARRIER, "§cNo NPC-faction ballots", "§7Ballots belong to members of NPC factions (§25.10)."));
         } else {
-            for (String line : manager.ballotLines(p)) {
-                if (slot >= 27) break;
+            // 1.5.27 (PD-3): lines and vote buttons both page — /npc vote is uncapped.
+            var blines = manager.ballotLines(p);
+            int lpage = paginate(i, p, "ballots-lines", blines.size(), 18, 18, 19);
+            for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(lpage, 18); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(lpage, 18, blines.size()); idx++) {
+                String line = blines.get(idx);
                 i.setItem(slot++, item(Material.PAPER, "§f" + (line.length() > 48 ? line.substring(0, 48) : line), "§7" + line));
             }
-            slot = 27;
+            List<ItemStack> votes = new ArrayList<>();
             for (var b : manager.phase9().openBallots(f.id().toString())) {
                 for (String opt : b.options) {
-                    if (slot >= 45) break;
-                    ItemStack it = item(Material.PAPER, "§eVote: " + opt,
+                    votes.add(item(Material.PAPER, "§eVote: " + opt,
                             "§7" + b.kind + ": " + (b.question.length() > 40 ? b.question.substring(0, 40) : b.question),
                             "§7Your current ballot: " + b.playerBallots.getOrDefault(p.getUniqueId().toString(), "(abstaining)"),
-                            "§8ballot:" + b.id);
-                    i.setItem(slot++, it);
+                            "§8ballot:" + b.id));
                 }
             }
+            int vpage = paginate(i, p, "ballots-votes", votes.size(), 18, 45, 46);
+            slot = 27;
+            for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(vpage, 18); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(vpage, 18, votes.size()); idx++)
+                i.setItem(slot++, votes.get(idx));
         }
         i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
@@ -1089,27 +1839,46 @@ public final class NpcHub implements Listener {
         if (tid != null && manager.factions().available())
             for (var o : manager.factions().allFactions()) if (o.id().toString().equals(tid)) targetName = o.name();
         List<String> lines = manager.ideologyLines(p, targetName);
+        // 1.5.27 (PD-3): lines and the target picker both page.
+        int lpage = paginate(i, p, "ideology-lines", lines.size(), 18, 18, 19);
         int slot = 0;
-        for (String line : lines) {
-            if (slot >= 27) break;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(lpage, 18); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(lpage, 18, lines.size()); idx++) {
+            String line = lines.get(idx);
             i.setItem(slot++, item(Material.PAPER, "§f" + (line.length() > 48 ? line.substring(0, 48) : line), "§7" + line));
         }
+        List<com.argutus.npcs.hook.FactionsHook.FactionInfo> targets = new ArrayList<>();
+        if (manager.factions().available()) targets.addAll(manager.factions().allFactions());
+        int tpage = paginate(i, p, "ideology-targets", targets.size(), 9, 36, 37);
         slot = 27;
-        if (manager.factions().available()) {
-            for (var o : manager.factions().allFactions()) {
-                if (slot >= 36) break;
-                ItemStack it = item(Material.MAP, "§eTarget: " + o.name(),
-                        "§7" + o.governmentId() + " — click to target campaigns / view",
-                        "§8id:" + o.id());
-                i.setItem(slot++, it);
-            }
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(tpage, 9); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(tpage, 9, targets.size()); idx++) {
+            var o = targets.get(idx);
+            ItemStack it = item(Material.MAP, "§eTarget: " + o.name(),
+                    "§7" + o.governmentId() + " — click to target campaigns / view",
+                    "§8id:" + o.id());
+            i.setItem(slot++, it);
         }
-        i.setItem(45, item(Material.WRITTEN_BOOK, "§eStart campaign", "§7Toward the targeted faction, pushing YOUR government;", "§7needs a channel; cost scales with target population + distance"));
+        i.setItem(45, item(Material.WRITTEN_BOOK, "§eStart campaign", "§7Toward the targeted faction, pushing the campaign ideology below;", "§7needs a channel; cost scales with target population + distance"));
         i.setItem(46, item(Material.BARRIER, "§eStop campaign", "§7Ends your campaign toward the targeted faction"));
-        i.setItem(47, item(Material.SHIELD, "§eCounter-propaganda +10/day", "§7Treasury-funded drift war against incoming pressure"));
+        {
+            // §67 (1.5.25, V-27): the counter is an absolute step-set now (the text
+            // door sets any amount; the ladder is printed on the button).
+            var ef = factionOf(p);
+            var ee = ef == null ? null : manager.sympathyEntry(ef, !manager.phase9().isNpcFaction(ef.id().toString()));
+            double counter = ee == null ? 0 : ee.counterPropagandaPerDay;
+            i.setItem(47, item(Material.SHIELD, "§eCounter-propaganda: " + (long) counter + "/day",
+                    "§7Treasury-funded drift war against incoming pressure",
+                    "§7Click: next step 0 → 10 → 25 → 50 → 100 → 250 → 0 (free amounts: /npc ideology defense counter <n>)"));
+        }
         i.setItem(48, item(Material.IRON_BARS, "§eBorder controls (toggle)", "§7Cuts people vectors — and costs trade"));
         i.setItem(50, item(Material.TNT, "§ePurge movement", "§7A Dread action: sympathy drops fast; grievance + migration-out spike"));
         i.setItem(51, item(Material.PAPER, "§eCensorship (toggle)", "§7Cheap/strong for Fascist/Junta/Theocracy;", "§7Republics pay a LIBERTY COST: citizen strike risk rises"));
+        // §67 (V-27): campaign ideology + purge target are GUI parameters now, not forced defaults.
+        String gov = ideologyGov.getOrDefault(p.getUniqueId(), "");
+        i.setItem(52, item(Material.WRITTEN_BOOK, "§eCampaign ideology: " + (gov.isBlank() ? "your government" : gov),
+                "§7Click to cycle the ideology the campaign pushes (blank = your own government)"));
+        String purge = ideologyPurge.getOrDefault(p.getUniqueId(), "");
+        i.setItem(53, item(Material.TNT, "§ePurge target: " + (purge.isBlank() ? "leading challenger" : purge),
+                "§7Click to cycle the movement the purge hits (blank = the leading challenger)"));
         i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
     }
@@ -1121,39 +1890,46 @@ public final class NpcHub implements Listener {
     public void openEspionage(Player p) {
         Inventory i = inv("Espionage", 54);
         List<String> lines = manager.espionageLines(p);
+        // 1.5.27 (PD-3): lines, agents and targets all page.
+        int lpage = paginate(i, p, "espionage-lines", lines.size(), 12, 12, 13);
         int slot = 0;
-        for (String line : lines) {
-            if (slot >= 18) break;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(lpage, 12); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(lpage, 12, lines.size()); idx++) {
+            String line = lines.get(idx);
             i.setItem(slot++, item(Material.PAPER, "§f" + (line.length() > 48 ? line.substring(0, 48) : line), "§7" + line));
         }
-        slot = 18;
         var f = factionOf(p);
-        if (f != null) {
-            for (NpcRecord a : manager.agentsOf(f.id())) {
-                if (slot >= 27) break;
-                ItemStack it = item(Material.PLAYER_HEAD, "§eAgent: " + a.name(),
-                        "§7Access " + manager.accessOf(a) + " · mission " + (a.coverMission().isBlank() ? "OBSERVE" : a.coverMission()),
-                        "§7Click to select for mission cycling / recall",
-                        "§8agent:" + a.name());
-                i.setItem(slot++, it);
-            }
+        List<NpcRecord> agents = f == null ? List.of() : manager.agentsOf(f.id());
+        int apage = paginate(i, p, "espionage-agents", agents.size(), 9, 36, 37);
+        slot = 18;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(apage, 9); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(apage, 9, agents.size()); idx++) {
+            NpcRecord a = agents.get(idx);
+            ItemStack it = item(Material.PLAYER_HEAD, "§eAgent: " + a.name(),
+                    "§7Access " + manager.accessOf(a) + " · mission " + (a.coverMission().isBlank() ? "OBSERVE" : a.coverMission()),
+                    "§7Click to select for mission cycling / recall",
+                    "§8agent:" + a.name());
+            i.setItem(slot++, it);
         }
+        List<com.argutus.npcs.hook.FactionsHook.FactionInfo> targets = new ArrayList<>();
+        if (manager.factions().available()) targets.addAll(manager.factions().allFactions());
+        int tpage = paginate(i, p, "espionage-targets", targets.size(), 9, 38, 39);
         slot = 27;
-        if (manager.factions().available()) {
-            for (var o : manager.factions().allFactions()) {
-                if (slot >= 36) break;
-                ItemStack it = item(Material.MAP, "§eTarget: " + o.name(),
-                        "§7" + o.governmentId() + " — click to target plant / report pull",
-                        "§8id:" + o.id());
-                i.setItem(slot++, it);
-            }
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(tpage, 9); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(tpage, 9, targets.size()); idx++) {
+            var o = targets.get(idx);
+            ItemStack it = item(Material.MAP, "§eTarget: " + o.name(),
+                    "§7" + o.governmentId() + " — click to target plant / report pull",
+                    "§8id:" + o.id());
+            i.setItem(slot++, it);
         }
         i.setItem(45, item(Material.SPYGLASS, "§ePlant selected citizen", "§7Select a citizen in the Citizens page first,", "§7pick a target above, then plant — they move in and live there"));
         i.setItem(46, item(Material.BARRIER, "§eRecall selected agent", "§7Ends the selected agent's cover and brings them home"));
         i.setItem(47, item(Material.WRITTEN_BOOK, "§eCycle mission (selected agent)", "§7OBSERVE → STEAL FUNDS → STEAL DOCUMENTS → SABOTAGE → BOOST", "§7There is NO assassination mission (§25.11)"));
         i.setItem(48, item(Material.PAPER, "§ePull report (target)", "§7Full report set from your deepest agent there (cooldown applies)"));
         i.setItem(50, item(Material.SHIELD, "§eFund sweeps +25/day", "§7Counter-intelligence in YOUR faction: catch chance scales", "§7with guards/investigators (Technocracy/Fascist bonuses apply)"));
+        // §67 (1.5.25, V-28): a +100 step beside +25; §67 addendum (1.5.26): free amounts via "Set sweep amount…" below.
+        i.setItem(52, item(Material.SHIELD, "§eFund sweeps +100/day", "§7The bigger step — same funding call, +100"));
         i.setItem(51, item(Material.BARRIER, "§eStop sweeps", "§7Sweep funding to zero"));
+        // §67 addendum (1.5.26, V-28): any amount, not just steps of 25 — the text leg's rule.
+        i.setItem(53, item(Material.WRITABLE_BOOK, "§eSet sweep amount…", "§7Type any treasury/day amount in chat (0 stops)", "§7The same free amount /npc spy sweep <n> accepts"));
         i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
     }
@@ -1197,9 +1973,12 @@ public final class NpcHub implements Listener {
         }
         if (f != null) {
             i.setItem(11, item(Material.BRICKS, "§eBuild PORT here", "§7Ports anchor sea routes (town building set)"));
+            // 1.5.27 (PD-3): routes page at 25/page (slots 18–42; arrows at 43/44,
+            // clear of the route-action buttons that may occupy 45–51).
+            int rpage = paginate(i, p, "transport-routes", manager.town().routes.size(), 25, 43, 44);
             int slot = 18;
-            for (Map<String, Object> route : manager.town().routes) {
-                if (slot >= 45) break;
+            for (int ridx = com.argutus.npcs.logic.GuiSteps.pageStart(rpage, 25); ridx < com.argutus.npcs.logic.GuiSteps.pageEnd(rpage, 25, manager.town().routes.size()); ridx++) {
+                Map<String, Object> route = manager.town().routes.get(ridx);
                 String mode = String.valueOf(route.get("mode"));
                 Material icon = switch (mode) {
                     case "BRIDGE" -> Material.OAK_PLANKS; case "TUNNEL" -> Material.STONE;
@@ -1238,7 +2017,9 @@ public final class NpcHub implements Listener {
                 }
             }
         }
-        i.setItem(53, item(Material.ARROW, "§7Back"));
+        // §67 addendum 5 (1.5.30, GUI-flow S-11): Back takes the standard slot 49
+        // (was 53; slot 49 is free in every Transport state).
+        i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
     }
 
@@ -1249,14 +2030,19 @@ public final class NpcHub implements Listener {
         i.setItem(0, item(Material.IRON_SWORD, "§eWar policy: " + manager.warPolicyOf(p),
                 "§7Click to toggle CAPTURE / KILL for your faction's war takings"));
         i.setItem(1, item(Material.BRICKS, "§eRaise a JAIL here", "§7Town building: cells for domestic sentences (stockade point in Stores)"));
-        int slot = 9;
+        // 1.5.27 (PD-3): the prisoner list pages (region 9–44).
+        List<NpcRecord> heldList = new ArrayList<>();
         for (NpcRecord r : manager.records()) {
             Map<String, Object> entry = manager.town().prisoners.get(r.id().toString());
             if (entry == null) continue;
+            if (manager.isHolder(p, entry) || manager.isOriginSide(p, r)) heldList.add(r);
+        }
+        int prpage = paginate(i, p, "prisoners", heldList.size(), 36, 45, 46);
+        int slot = 9;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(prpage, 36); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(prpage, 36, heldList.size()); idx++) {
+            NpcRecord r = heldList.get(idx);
+            Map<String, Object> entry = manager.town().prisoners.get(r.id().toString());
             boolean held = manager.isHolder(p, entry);
-            boolean mine = manager.isOriginSide(p, r);
-            if (!held && !mine) continue;
-            if (slot >= 45) break;
             i.setItem(slot++, item(Material.IRON_BARS, "§e" + r.name(),
                     "§7" + (held ? "Held by you" : "Yours, held abroad") + " · " + r.role()
                             + (Boolean.TRUE.equals(entry.get("thrall")) ? " · THRALL" : "")
@@ -1316,10 +2102,10 @@ public final class NpcHub implements Listener {
 
     public void openFamily(Player p) {
         Inventory i = inv("Family", 54);
-        int slot = 0;
+        // 1.5.27 (PD-3): households page at 36/page (buttons own 45–53; arrows at 36/37).
+        List<ItemStack> households = new ArrayList<>();
         Set<String> shown = new HashSet<>();
         for (NpcRecord r : visibleTo(p)) {
-            if (slot >= 45) break;
             String partner = r.partnerId();
             if (partner.isBlank() || shown.contains(r.id().toString())) continue;
             NpcRecord b = null;
@@ -1331,11 +2117,15 @@ public final class NpcHub implements Listener {
             for (NpcRecord o : manager.records()) {
                 if (r.id().toString().equals(o.parentA()) || r.id().toString().equals(o.parentB())) kids++;
             }
-            i.setItem(slot++, item(Material.PLAYER_HEAD, "§e" + r.name() + " & " + b.name(),
+            households.add(item(Material.PLAYER_HEAD, "§e" + r.name() + " & " + b.name(),
                     "§7Children: " + kids,
                     "§7Ages " + r.ageDays() + " / " + b.ageDays() + " days · health "
                             + (long) r.health() + " / " + (long) b.health()));
         }
+        int fpage = paginate(i, p, "family", households.size(), 36, 36, 37);
+        int slot = 0;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(fpage, 36); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(fpage, 36, households.size()); idx++)
+            i.setItem(slot++, households.get(idx));
         int elders = 0, children = 0;
         for (NpcRecord r : visibleTo(p)) {
             if (manager.isChild(r)) children++;
@@ -1351,7 +2141,7 @@ public final class NpcHub implements Listener {
             i.setItem(47, item(Material.GOLDEN_APPLE, "§eYour household",
                     "§7Spouse: " + (spouse == null ? "none" : spouse.name()),
                     "§7Designated heir: " + (heir == null ? "none" : heir.name()),
-                    "§7Designate with /npc heir <name> — your lineage children are eligible"));
+                    "§7Designate with the button below (or /npc heir <name>)"));
             i.setItem(48, item(Material.RED_BED, "§eMarry a citizen", "§7Propose to any adult unmarried NPC — any role, any faction",
                     "§7They keep their job and become an Ambassador"));
             var myLine = manager.dynastyLineForPlayer(p);
@@ -1362,30 +2152,188 @@ public final class NpcHub implements Listener {
             if (myLine.isEmpty()) lineLore.add("§7No line members yet — marry, and children follow.");
             String spouseName = manager.playerSpouseName(p.getUniqueId());
             if (!spouseName.isBlank()) lineLore.add("§7Married to player: §f" + spouseName);
+            // §67 (1.5.25, V-20): Dynasty & Line KEEPS slot 49 — the Back button
+            // moves to 53 (it used to overwrite the Dynasty button entirely).
+            // 1.5.31 (GUI-flow re-audit S-11): NAMED EXCEPTION, Tyler-ruled —
+            // the household list pages through slot 44 and the button row
+            // 45–53 is fully occupied, so no layout gives Back slot 49 without
+            // displacing Dynasty & Line. The deviation stands by ruling
+            // (SPEC §67 addendum 6), not by oversight.
             i.setItem(49, item(Material.WRITABLE_BOOK, "§eDynasty & Line", lineLore.toArray(new String[0])));
             int pending = manager.town().marriageTransfers.size();
+            // §67 (V-16): the transfers button now OPENS the approval panel.
             i.setItem(50, item(Material.OAK_DOOR, "§eMarriage transfers", "§7Foreign spouses awaiting leader permission: §f" + pending,
-                    "§7/npc transfers approve <name> (leader)"));
+                    "§aClick to review and approve (leader)"));
+            // §67 (V-14): heir designation gets its own picker panel.
+            i.setItem(51, item(Material.GOLDEN_APPLE, "§eDesignate heir…", "§7Pick from your lineage — the same rule as /npc heir"));
+            // §67 (V-17/V-18/V-19): player courtship, fosterage and heraldry get their panel.
+            i.setItem(52, item(Material.PLAYER_HEAD, "§eCourtship & Fosterage…", "§7Propose to a player, accept, divorce · foster a child out,",
+                    "§7accept a ward · your line's arms and shield"));
         }
-        i.setItem(49, item(Material.ARROW, "§7Back"));
+        i.setItem(53, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
     }
 
     /** Marriage proposals (INTERFACE LAW: the GUI door for /npc marry). */
     public void openMarry(Player p) {
         Inventory i = inv("Marry", 54);
-        int slot = 0;
-        for (NpcRecord r : visibleTo(p)) {
-            if (slot >= 45) break;
-            if (r.kind() != com.argutus.npcs.model.NpcKind.CITIZEN) continue;
+        // §67 (1.5.25, V-13): the MANAGER's rule — Tyler's settled Q1 law
+        // (2026-11-27): ANY adult NPC, any role, any faction. This panel used
+        // to narrow eligibility to the viewer's own ACTIVE CITIZENs; the
+        // manager rule is canonical, so the GUI aligns to it.
+        // 1.5.27 (PD-3): the picker pages over the same eligible set.
+        List<NpcRecord> eligible = new ArrayList<>();
+        for (NpcRecord r : manager.records()) {
+            if (r.kind() != com.argutus.npcs.model.NpcKind.CITIZEN && r.kind() != com.argutus.npcs.model.NpcKind.WORKER) continue;
             if (!r.partnerId().isBlank() || manager.isChild(r) || manager.isElder(r)) continue;
-            if (r.state() != com.argutus.npcs.model.NpcState.ACTIVE) continue;
+            if (r.state() == com.argutus.npcs.model.NpcState.DEAD || r.state() == com.argutus.npcs.model.NpcState.QUIT) continue;
+            eligible.add(r);
+        }
+        int page = paginate(i, p, "marry", eligible.size(), 45, 45, 46);
+        int slot = 0;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(page, 45); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(page, 45, eligible.size()); idx++) {
+            NpcRecord r = eligible.get(idx);
             i.setItem(slot++, item(Material.PLAYER_HEAD, "§ePropose: " + r.name(),
                     "§7" + r.race() + " · " + r.role() + " · health " + (long) r.health(),
                     "§7Acceptance rises with a content, paid, healthy citizenry",
                     "§fid:" + r.id()));
         }
-        if (slot == 0) i.setItem(22, item(Material.PAPER, "§7No eligible citizens", "§7Adult unmarried citizens of your faction appear here."));
+        if (eligible.isEmpty()) i.setItem(22, item(Material.PAPER, "§7No eligible citizens", "§7Adult unmarried NPCs of any role and faction appear here."));
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    // ------------------------------------------------------------ §67 family sub-panels
+
+    private final Map<UUID, String> fosterChildSel = new HashMap<>();
+
+    private static String loreVal(ItemStack it, String prefix) {
+        if (it == null || !it.hasItemMeta() || it.getItemMeta().getLore() == null) return null;
+        for (String line : it.getItemMeta().getLore()) if (line.startsWith(prefix)) return line.substring(prefix.length());
+        return null;
+    }
+
+    /** §67 (V-14): heir picker — your lineage records; the manager judges the designation. */
+    private void openHeir(Player p) {
+        Inventory i = inv("Designate Heir", 54);
+        var cur = manager.designatedHeirOf(p.getUniqueId());
+        // 1.5.27 (PD-3): the heir picker pages.
+        List<NpcRecord> lineage = new ArrayList<>();
+        for (NpcRecord r : manager.records()) {
+            if (!r.playerLineage()) continue;
+            if (r.state() == com.argutus.npcs.model.NpcState.DEAD || r.state() == com.argutus.npcs.model.NpcState.QUIT) continue;
+            lineage.add(r);
+        }
+        int page = paginate(i, p, "heir", lineage.size(), 45, 45, 46);
+        int slot = 0;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(page, 45); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(page, 45, lineage.size()); idx++) {
+            NpcRecord r = lineage.get(idx);
+            i.setItem(slot++, item(Material.PLAYER_HEAD, "§e" + r.name(),
+                    "§7" + r.race() + " · " + r.role() + " · age " + r.ageDays() + "d",
+                    cur != null && cur.id().equals(r.id()) ? "§aYour designated heir" : "§aClick to designate",
+                    "§8heir:" + r.name()));
+        }
+        if (lineage.isEmpty()) i.setItem(22, item(Material.PAPER, "§7No lineage children yet", "§7Marry a citizen — children of your line are eligible"));
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    /** §67 (V-16): marriage-transfer approvals — the leader clicks a pending transfer to approve it. */
+    private void openTransfers(Player p) {
+        Inventory i = inv("Marriage Transfers", 54);
+        // 1.5.27 (PD-3): the approvals list pages.
+        List<Map.Entry<String, String>> pending = new ArrayList<>();
+        for (var e : manager.town().marriageTransfers.entrySet()) if (manager.recordById(e.getKey()) != null) pending.add(e);
+        int page = paginate(i, p, "transfers", pending.size(), 45, 45, 46);
+        int slot = 0;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(page, 45); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(page, 45, pending.size()); idx++) {
+            var e = pending.get(idx);
+            var r = manager.recordById(e.getKey());
+            var req = Bukkit.getOfflinePlayer(UUID.fromString(e.getValue()));
+            i.setItem(slot++, item(Material.OAK_DOOR, "§e" + r.name(),
+                    "§7Spouse-to-be of §f" + req.getName(),
+                    "§7Leader approves: the citizen takes an ambassador posting home",
+                    "§8transfer:" + r.name()));
+        }
+        if (pending.isEmpty()) i.setItem(22, item(Material.PAPER, "§7No pending transfers"));
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    /** §67 (V-17/V-18/V-19): player courtship, fosterage and heraldry — the GUI doors of /npc propose|accept|divorce, /npc foster, /npc heraldry. */
+    private void openCourtship(Player p) {
+        Inventory i = inv("Courtship & Fosterage", 54);
+        String spouseName = manager.playerSpouseName(p.getUniqueId());
+        if (!spouseName.isBlank()) {
+            i.setItem(4, item(Material.RED_BED, "§eMarried to " + spouseName, "§7A joint household; the children's line is permanent"));
+            i.setItem(22, item(Material.BARRIER, "§eDivorce", "§7Dissolve the marriage (the children's line is permanent)"));
+        } else {
+            String proposer = manager.town().pendingProposals.get(p.getUniqueId().toString());
+            if (proposer != null) {
+                var op = Bukkit.getOfflinePlayer(UUID.fromString(proposer));
+                i.setItem(4, item(Material.WRITABLE_BOOK, "§e" + op.getName() + " proposes marriage!", "§7Household faction: the proposer's"));
+                i.setItem(22, item(Material.EMERALD, "§aAccept proposal", "§7Wed " + op.getName() + " — a joint household"));
+            } else {
+                // 1.5.27 (PD-3): the propose list pages (region 0–17; arrows at 19/20).
+                List<Player> others = new ArrayList<>();
+                for (Player o : Bukkit.getOnlinePlayers()) if (!o.getUniqueId().equals(p.getUniqueId())) others.add(o);
+                int ppage = paginate(i, p, "courtship-propose", others.size(), 18, 19, 20);
+                int slot = 0;
+                for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(ppage, 18); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(ppage, 18, others.size()); idx++) {
+                    Player o = others.get(idx);
+                    i.setItem(slot++, item(Material.PLAYER_HEAD, "§ePropose: " + o.getName(),
+                            "§7They accept here or with /npc accept", "§8propose:" + o.getName()));
+                }
+                if (others.isEmpty()) i.setItem(4, item(Material.PAPER, "§7No other players online", "§7Proposals need the other player online"));
+            }
+        }
+        // 1.5.27 (PD-3): foster-out and foster-accept share one sequence — it pages as one list (region 27–44; arrows at 47/48).
+        List<ItemStack> fosterItems = new ArrayList<>();
+        String me = "player:" + p.getUniqueId();
+        for (NpcRecord r : manager.records()) {
+            if ((me.equals(r.parentA()) || me.equals(r.parentB())) && manager.isChild(r))
+                fosterItems.add(item(Material.PLAYER_HEAD, "§eFoster out: " + r.name(),
+                        "§7Your minor child — pick a host court next", "§8foster:" + r.name()));
+        }
+        var f = factionOf(p);
+        if (f != null) {
+            for (var e : manager.town().fosterRequests.entrySet()) {
+                if (!e.getValue().equals(f.id().toString())) continue;
+                var child = manager.recordById(e.getKey());
+                if (child == null) continue;
+                fosterItems.add(item(Material.EMERALD, "§eAccept fosterage: " + child.name(),
+                        "§7A ward offered to your court — the host leader accepts", "§8fosterok:" + child.name()));
+            }
+        }
+        int fpage = paginate(i, p, "courtship-foster", fosterItems.size(), 18, 47, 48);
+        int fs = 27;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(fpage, 18); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(fpage, 18, fosterItems.size()); idx++)
+            i.setItem(fs++, fosterItems.get(idx));
+        var arms = manager.armsOf(p);
+        if (!arms.isEmpty()) {
+            i.setItem(45, item(Material.SHIELD, "§eArms of your line",
+                    "§f" + com.argutus.npcs.logic.HeraldryMath.describe(arms), "§7" + arms));
+            i.setItem(46, item(Material.SHIELD, "§eClaim shield", "§7Your arms, painted on a shield"));
+        } else {
+            i.setItem(45, item(Material.PAPER, "§7No arms yet", "§7Marry or have a child to found the line"));
+        }
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    private void openFosterHosts(Player p, String childName) {
+        fosterChildSel.put(p.getUniqueId(), childName);
+        Inventory i = inv("Foster Host", 54);
+        // 1.5.27 (PD-3): the host picker pages.
+        List<com.argutus.npcs.hook.FactionsHook.FactionInfo> hosts = new ArrayList<>();
+        if (manager.factions().available()) hosts.addAll(manager.factions().allFactions());
+        int page = paginate(i, p, "foster-hosts", hosts.size(), 45, 45, 46);
+        int slot = 0;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(page, 45); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(page, 45, hosts.size()); idx++) {
+            var o = hosts.get(idx);
+            i.setItem(slot++, item(Material.MAP, "§eHost: " + o.name(),
+                    "§7" + o.governmentId() + " — its leader accepts the ward", "§8host:" + o.name()));
+        }
         i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
     }
@@ -1394,29 +2342,39 @@ public final class NpcHub implements Listener {
 
     public void openRequests(Player p) {
         Inventory i = inv("Requests & Shadow", 54);
-        int slot = 0;
+        // 1.5.27 (PD-3): both boards are ONE sequence (citizen, then shadow) and it
+        // pages as one list — /npc requests list prints every posting.
+        List<ItemStack> board = new ArrayList<>();
         for (Map<String, Object> q : manager.town().citizenRequests) {
-            if (slot >= 21) break;
-            i.setItem(slot++, item(Material.WRITABLE_BOOK, "§e" + q.get("name") + ("PILGRIMAGE".equals(String.valueOf(q.get("kind"))) ? " seeks PILGRIMAGE to " + q.get("site") : " wants " + q.get("item")),
+            board.add(item(Material.WRITABLE_BOOK, "§e" + q.get("name") + ("PILGRIMAGE".equals(String.valueOf(q.get("kind"))) ? " seeks PILGRIMAGE to " + q.get("site") : " wants " + q.get("item")),
                     "§7Deliver " + q.get("qty") + " x " + q.get("item") + " from your inventory",
                     "§7Reward " + (long) ((Number) q.getOrDefault("reward", 0.0)).doubleValue() + " (escrowed from their purse)",
                     "§8id:" + q.get("id")));
         }
         for (Map<String, Object> q : manager.town().shadowBoard) {
-            if (slot >= 21) break;
-            i.setItem(slot++, item(Material.COAL, "§8Anonymous wants " + q.get("item"),
+            board.add(item(Material.COAL, "§8Anonymous wants " + q.get("item"),
                     "§7Deliver " + q.get("qty") + " x " + q.get("item"),
                     "§cNo escrow protection: the poster may short-pay (scam risk)",
                     "§7Posted reward " + (long) ((Number) q.getOrDefault("reward", 0.0)).doubleValue(),
                     "§8id:" + q.get("id")));
         }
-        int islot = 27;
+        int bpage = paginate(i, p, "requests-board", board.size(), 21, 21, 22);
+        int slot = 0;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(bpage, 21); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(bpage, 21, board.size()); idx++)
+            i.setItem(slot++, board.get(idx));
+        // 1.5.27 (PD-3): the infrastructure queue pages too (region 27–44; arrows at 48/52).
         var f = factionOf(p);
+        List<Map<String, Object>> infra = new ArrayList<>();
         for (Map<String, Object> q : manager.town().infRequests) {
-            if (islot >= 45) break;
             boolean incoming = f != null && f.id().toString().equals(String.valueOf(q.get("target")));
             boolean outgoing = f != null && f.id().toString().equals(String.valueOf(q.get("requester")));
-            if (!incoming && !outgoing) continue;
+            if (incoming || outgoing) infra.add(q);
+        }
+        int ipage = paginate(i, p, "requests-infra", infra.size(), 18, 48, 52);
+        int islot = 27;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(ipage, 18); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(ipage, 18, infra.size()); idx++) {
+            Map<String, Object> q = infra.get(idx);
+            boolean incoming = f != null && f.id().toString().equals(String.valueOf(q.get("target")));
             i.setItem(islot++, item(Material.MAP, "§e" + q.get("type") + " — " + q.get("state"),
                     "§7" + (incoming ? "Incoming (click to select, then decide below)" : "Outgoing"),
                     "§7Offer: " + (long) ((Number) q.getOrDefault("offer", 0.0)).doubleValue(),
@@ -1427,6 +2385,35 @@ public final class NpcHub implements Listener {
             i.setItem(45, item(Material.EMERALD, "§eApprove request", "§7Offer transfers; COMMISSION/EXTENSION builds start"));
             i.setItem(46, item(Material.BARRIER, "§eDeny request", "§7Escrow refunds to the requester"));
         }
+        // §67 (1.5.25, V-22): pilgrimage filing gets its GUI door (was text-only).
+        i.setItem(47, item(Material.BEACON, "§eFile pilgrimage…", "§7Pick any NPC and name the site — the request rides this board (§F13.11)"));
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    /**
+     * §67 (V-22) + §67 addendum (1.5.26): pick an NPC to file a pilgrimage
+     * request for — the TEXT leg's record set (/npc requests pilgrimage
+     * resolves ANY record by name out of manager.records(), any kind, any
+     * owner), so this picker iterates the same set; the click then asks
+     * for the optional site in chat, exactly as text's trailing [site].
+     */
+    private void openPilgrimage(Player p) {
+        Inventory i = inv("Pilgrimage", 54);
+        // 1.5.27 (PD-1, RESIDUAL): the picker pages over the full record set —
+        // the 45-head silent cap is gone; every record the text leg resolves
+        // is reachable here too.
+        List<NpcRecord> records = new ArrayList<>(manager.records());
+        int page = paginate(i, p, "pilgrimage", records.size(), 45, 45, 46);
+        int slot = 0;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(page, 45); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(page, 45, records.size()); idx++) {
+            NpcRecord r = records.get(idx);
+            i.setItem(slot++, item(Material.PLAYER_HEAD, "§e" + r.name(),
+                    "§7" + r.race() + " · " + r.role() + " · age " + r.ageDays() + "d",
+                    "§aClick to file — you will be asked for the site (optional)",
+                    "§8pilgrim:" + r.id()));
+        }
+        if (records.isEmpty()) i.setItem(22, item(Material.PAPER, "§7No NPCs to file for"));
         i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
     }
@@ -1434,6 +2421,27 @@ public final class NpcHub implements Listener {
     // ------------------------------------------------------------ Great Projects (§30 labor view)
 
     private final Map<UUID, String> selectedProject = new HashMap<>();
+    private final Map<UUID, String> projectCompanyMode = new HashMap<>();
+
+    /** §67 (V-29): the company picker behind Set supplier / Set contractor. */
+    private void openProjectCompanies(Player p, String projectId, String mode) {
+        projectCompanyMode.put(p.getUniqueId(), mode);
+        selectedProject.put(p.getUniqueId(), projectId);
+        Inventory i = inv("Project Company", 54);
+        // 1.5.27 (PD-3): the company picker pages.
+        List<com.argutus.npcs.hook.CompaniesHook.CompanyInfo> companies = new ArrayList<>();
+        if (manager.companies().available()) companies.addAll(manager.companies().allCompanies());
+        int page = paginate(i, p, "project-companies", companies.size(), 45, 45, 46);
+        int slot = 0;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(page, 45); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(page, 45, companies.size()); idx++) {
+            var co = companies.get(idx);
+            i.setItem(slot++, item(Material.PAPER, "§e" + co.name(),
+                    "§7Set as the project's " + mode + " (R21)", "§8co:" + co.name()));
+        }
+        if (companies.isEmpty()) i.setItem(22, item(Material.PAPER, "§7No companies exist"));
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
 
     /** Projects panel (INTERFACE LAW twin of /npc project): list, propose types, approve/pause/resume/abandon/demolish. */
     public void openProjects(Player p) {
@@ -1441,8 +2449,11 @@ public final class NpcHub implements Listener {
         var f = factionOf(p);
         int slot = 0;
         if (f != null) {
-            for (var rec : manager.projects().ofFaction(f.id())) {
-                if (slot >= 18) break;
+            // 1.5.27 (PD-3): the project list pages (region 0–17; arrows at 18/19).
+            var recs = manager.projects().ofFaction(f.id());
+            int prpage = paginate(i, p, "projects", recs.size(), 18, 18, 19);
+            for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(prpage, 18); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(prpage, 18, recs.size()); idx++) {
+                var rec = recs.get(idx);
                 var lore = new java.util.ArrayList<String>();
                 for (String l : manager.projectLines(f.id())) if (l.contains(rec.id.substring(0, 8))) lore.add("§7" + l);
                 lore.add("§8id:" + rec.id);
@@ -1451,13 +2462,29 @@ public final class NpcHub implements Listener {
             // Propose row: one button per type (draft; leader approval is its own button/command).
             String[] types = {"ROAD", "WALLS", "CATHEDRAL", "HARBOR", "AQUEDUCT_GRANARY", "HALL", "GREAT_WORK"};
             int tslot = 27;
-            for (String t : types) i.setItem(tslot++, item(Material.PAPER, "§ePropose: " + t, "§7Creates a DRAFT at your designated plot (§30.3)", "§7Bill preview + approval live on /npc project"));
+            for (String t : types) i.setItem(tslot++, item(Material.PAPER, "§ePropose: " + t, "§7Creates a DRAFT at your designated plot (§30.3)", "§7Bill preview + approval live on /npc project", "§7Shift-click: name partners + a dedication first (§67)"));
             String sel = selectedProject.get(p.getUniqueId());
             if (sel != null) {
-                i.setItem(45, item(Material.EMERALD, "§eApprove selected", "§7Leader act; joint = every partner leader (R22); cathedral needs Faith settled (R24)"));
-                i.setItem(46, item(Material.CLOCK, "§ePause/Resume selected", "§7Toggles pause — a paused project does not decay (§30.5)"));
-                i.setItem(47, item(Material.BARRIER, "§eAbandon selected", "§7What stands, stands — a partial ruin (§30.8)"));
-                i.setItem(48, item(Material.TNT, "§eDemolish selected", "§7Ruins/completed only; salvage returns per §30.8"));
+                // §67 addendum 5 (1.5.30, GUI-flow L-3): the panel NAMES the selected
+                // project (header + every action button), and Abandon/Demolish run
+                // the two-click arm — they used to execute on one click, unnamed.
+                var selRec = manager.projects().projects.get(sel);
+                String selName = selRec == null ? sel.substring(0, Math.min(8, sel.length())) : selRec.type;
+                var arm = projectArms.get(p.getUniqueId());
+                boolean abandonArmed = arm != null && arm.isArmed(sel + ":abandon");
+                boolean demolishArmed = arm != null && arm.isArmed(sel + ":demolish");
+                i.setItem(44, item(Material.BRICKS, "§eSelected: " + selName + (selRec == null ? "" : " [" + selRec.state + "]"),
+                        "§7The action buttons below act on THIS project — and no other"));
+                i.setItem(45, item(Material.EMERALD, "§eApprove: " + selName, "§7Leader act; joint = every partner leader (R22); cathedral needs Faith settled (R24)"));
+                i.setItem(46, item(Material.CLOCK, "§ePause/Resume: " + selName, "§7Toggles pause — a paused project does not decay (§30.5)"));
+                i.setItem(47, item(Material.BARRIER, abandonArmed ? "§cAbandon " + selName + " — click again to CONFIRM" : "§eAbandon: " + selName,
+                        "§7What stands, stands — a partial ruin (§30.8)", "§7Two-click: the first click arms, the second abandons"));
+                i.setItem(48, item(Material.TNT, demolishArmed ? "§cDemolish " + selName + " — click again to CONFIRM" : "§eDemolish: " + selName,
+                        "§7Ruins/completed only; salvage returns per §30.8", "§7Two-click: the first click arms, the second demolishes"));
+                // §67 (1.5.25, V-29): supplier / contractor / rededicate — the text project's remaining verbs.
+                i.setItem(50, item(Material.CHEST, "§eSet supplier…", "§7Name the supplying company (R21)"));
+                i.setItem(51, item(Material.ANVIL, "§eSet contractor…", "§7Name the building company (R21)"));
+                i.setItem(52, item(Material.NAME_TAG, "§eRededicate…", "§7Rename the work — the old name stays in the Annals (R25)"));
             }
         } else i.setItem(4, item(Material.PAPER, "§eGreat Projects are faction works."));
         i.setItem(49, item(Material.ARROW, "§7Back"));

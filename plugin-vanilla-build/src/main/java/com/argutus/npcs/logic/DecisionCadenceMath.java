@@ -36,6 +36,23 @@ package com.argutus.npcs.logic;
  * NPC factions are excluded from the second pass entirely
  * (secondPassEligible) — their cadence and the Phase 9 handicap
  * block (incl. the 0.7× build factor) are untouched by §46.
+ *
+ * §55 ADDENDUM (1.5.17): Tyler's ruling 2026-11-29 12:34 EST —
+ * "Decisions every 6 hours." The single 16:00 slot generalizes
+ * to a configurable slot list (director.decision-pass-hours,
+ * default 10/16/22): decisions-only passes at 04 (carried by the
+ * full cycle) / 10 / 16 / 22 Detroit. The beat table above is
+ * unchanged and still the contract — every slot runs the SAME
+ * directorDecisionsPass body the 16:00 slot ran, so the
+ * no-double-pay proof now extends over a four-pass day (pinned
+ * in the tests). The slot due rule below is secondPassDue
+ * generalized per slot, with the same semantics the 16:00 slot
+ * always had: a slot whose hour has arrived fires ONCE on the
+ * next scheduler tick (a missed slot catches up, never skips,
+ * never doubles), decisions never precede the day's full cycle,
+ * and a tick that ran the full cycle defers slots to the next
+ * tick (one pass per tick — multiple due slots drain one per
+ * tick, earliest first).
  */
 public final class DecisionCadenceMath {
     private DecisionCadenceMath() {}
@@ -113,6 +130,104 @@ public final class DecisionCadenceMath {
     /** NPC factions never get the second pass — player factions only. */
     public static boolean secondPassEligible(boolean npcFaction) {
         return !npcFaction;
+    }
+
+    // ---------- §55 (1.5.17): the slot list — decisions every 6 hours ----------
+
+    /** The full daily cycle's Detroit hour. A decisions slot here would duplicate the cycle's own decisions family, so the sanitizer drops it. */
+    public static final int FULL_CYCLE_HOUR = 4;
+
+    /**
+     * Tyler's §59 default (2026-11-29 13:10: "let the npc director
+     * make more decisions more often") — decisions-only passes
+     * HOURLY: every Detroit hour except 4, where the full daily
+     * cycle runs its own decisions family. This SUPERSEDES §55's
+     * every-6-hours default ([10, 16, 22], live less than an hour
+     * as 1.5.17); the slot machinery itself is §55's, unchanged,
+     * and config can still dial any server back to a sparser list.
+     * The brake is unchanged too: spent/sold ledgers reset only
+     * when the day index turns, so the daily budget caps now bind
+     * across all 24 passes combined — the Director may act hourly
+     * but may not SPEND more per day than already allowed.
+     */
+    public static final java.util.List<Integer> DEFAULT_DECISION_PASS_HOURS = java.util.List.of(
+            0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23);
+
+    /**
+     * Sanitize the configured slot list (director.decision-pass-hours)
+     * the codebase's tolerant way: entries outside 0–23 and the
+     * full-cycle hour are dropped, duplicates collapse, the result
+     * is sorted ascending. A null, empty or all-invalid list falls
+     * back to the §59 hourly default — an empty config means "unset", never
+     * "no decisions passes" (the §46 pass must survive a config that
+     * predates the key).
+     */
+    public static java.util.List<Integer> decisionPassHours(java.util.List<Integer> configured) {
+        if (configured == null) return DEFAULT_DECISION_PASS_HOURS;
+        java.util.TreeSet<Integer> clean = new java.util.TreeSet<>();
+        for (Integer h : configured) {
+            if (h == null || h < 0 || h > 23 || h == FULL_CYCLE_HOUR) continue;
+            clean.add(h);
+        }
+        return clean.isEmpty() ? DEFAULT_DECISION_PASS_HOURS : java.util.List.copyOf(clean);
+    }
+
+    /**
+     * The §55 due rule: which decisions slot, if any, fires on this
+     * scheduler tick. Returns the slot hour, or -1 for none.
+     *
+     * Per slot this is secondPassDue verbatim: the slot's hour has
+     * arrived (hourOfDay >= slot), today's full cycle has completed
+     * (decisions never precede the day's economy), the slot has not
+     * already fired today, and the full cycle did not run in this
+     * same tick. When several slots are due (the server was down
+     * across two of them), the EARLIEST fires — one pass per tick,
+     * the rest drain on the following ticks, so a missed slot is
+     * delayed by minutes, never skipped and never doubled.
+     */
+    public static int nextDueSlot(int hourOfDay, java.util.List<Integer> slots,
+                                  java.util.Set<Integer> firedToday,
+                                  boolean fullCycleDoneToday, boolean fullCycleRanThisTick) {
+        if (!fullCycleDoneToday || fullCycleRanThisTick) return -1;
+        for (int slot : slots) {
+            if (slot <= hourOfDay && (firedToday == null || !firedToday.contains(slot))) return slot;
+        }
+        return -1;
+    }
+
+    // ---------- the manual trigger (§47 amendment, 1.5.12) ----------
+
+    /**
+     * Why a faction does or does not receive a decisions pass — ONE
+     * eligibility decision shared by the scheduled 16:00 pass and
+     * the admin manual trigger (/npc director runpass), so the two
+     * can never drift apart. Check order is the historical one:
+     * NPC faction, Director book, mandate, §28 module toggle.
+     */
+    public enum PassEligibility { RUN, SKIP_NPC_FACTION, SKIP_NO_DIRECTOR, SKIP_MANDATE_OFF, SKIP_MODULE_OFF }
+
+    public static PassEligibility passEligibility(boolean npcFaction, boolean hasDirector,
+                                                  boolean mandateOff, boolean moduleEnabled) {
+        if (npcFaction) return PassEligibility.SKIP_NPC_FACTION;
+        if (!hasDirector) return PassEligibility.SKIP_NO_DIRECTOR;
+        if (mandateOff) return PassEligibility.SKIP_MANDATE_OFF;
+        if (!moduleEnabled) return PassEligibility.SKIP_MODULE_OFF;
+        return PassEligibility.RUN;
+    }
+
+    /**
+     * The manual trigger's watermark policy (§47 amendment): a
+     * manual run stamps NOTHING. {@code lastDecisionsDate} belongs
+     * to the scheduled 16:00 pass alone, so after a manual run the
+     * due rule still sees the day's scheduled pass as not-yet-run
+     * and it fires at 16:00 as usual. Manual runs are extra looks,
+     * never a substitute for the scheduled one.
+     *
+     * §55: unchanged in the slot world — a manual run writes no
+     * slot stamp either, so every scheduled slot still fires.
+     */
+    public static boolean manualRunStampsWatermark() {
+        return false;
     }
 
     // ---------- shared daily budgets ----------

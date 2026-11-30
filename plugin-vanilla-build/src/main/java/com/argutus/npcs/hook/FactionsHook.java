@@ -47,6 +47,8 @@ public final class FactionsHook implements RetryableHook {
     private Object manager;
     private Method factionOfMethod, byIdMethod, claimOwnerAtMethod, warsMethod, allFactionsMethod;
     private Method createSystemMethod, claimLimitMethod, mgrSaveMethod, fSetHome, fClaimTimes;
+    private Method activeClaimVetoMethod, pluginGetConfigMethod;
+    private Plugin factionsPlugin;
     private java.lang.reflect.Field claimOwnerField;
     private Method fId, fName, fGov, fDoctrine, fLeader, fClaims, fTreasury, fHasHome, fHomeWorld, fHomeX, fHomeY, fHomeZ;
     private Method fCompositionStatus, fCompositionRace, fCursedActive;
@@ -85,6 +87,7 @@ public final class FactionsHook implements RetryableHook {
                 return false;
             }
             manager = mgrObj;
+            factionsPlugin = plugin;
             Class<?> mgr = manager.getClass();
             factionOfMethod = mgr.getMethod("factionOf", UUID.class);
             byIdMethod = mgr.getMethod("byId", UUID.class);
@@ -94,6 +97,9 @@ public final class FactionsHook implements RetryableHook {
             // Phase 9: system-faction founding + programmatic claims (FactionManager, verified against 1.2.x source).
             try { createSystemMethod = mgr.getMethod("createSystemFaction", String.class, String.class, String.class, UUID.class, java.util.Collection.class); } catch (NoSuchMethodException ignored) { createSystemMethod = null; }
             try { claimLimitMethod = mgr.getMethod("claimLimit", Class.forName("com.argutus.factions.model.Faction")); } catch (ReflectiveOperationException ignored) { claimLimitMethod = null; }
+            // §54 (1.5.16): the ClaimVeto pre-claim read + Factions' own config (tiered claim prices live there).
+            try { activeClaimVetoMethod = mgr.getMethod("activeClaimVeto", String.class, UUID.class, UUID.class); } catch (NoSuchMethodException ignored) { activeClaimVetoMethod = null; }
+            try { pluginGetConfigMethod = plugin.getClass().getMethod("getConfig"); } catch (NoSuchMethodException ignored) { pluginGetConfigMethod = null; }
             try { mgrSaveMethod = mgr.getMethod("save"); } catch (NoSuchMethodException ignored) { mgrSaveMethod = null; }
             try { claimOwnerField = mgr.getDeclaredField("claimOwner"); claimOwnerField.setAccessible(true); } catch (ReflectiveOperationException ignored) { claimOwnerField = null; }
             Class<?> factionClass = Class.forName("com.argutus.factions.model.Faction");
@@ -226,6 +232,21 @@ public final class FactionsHook implements RetryableHook {
         catch (ReflectiveOperationException e) { return null; }
     }
 
+    /**
+     * §71 (1.5.34): the faction id owning a claim KEY ("world:x:z")
+     * straight from the claimOwner index — the Companies HQ claim
+     * key resolves home government through this, with no Location
+     * needed. Null when the claim is unowned or the index is down.
+     */
+    public UUID factionIdAtClaimKey(String claimKey) {
+        if (!resolve() || claimOwnerField == null || claimKey == null || claimKey.isBlank()) return null;
+        try {
+            @SuppressWarnings("unchecked")
+            Map<String, UUID> claimOwner = (Map<String, UUID>) claimOwnerField.get(manager);
+            return claimOwner.get(claimKey);
+        } catch (ReflectiveOperationException e) { return null; }
+    }
+
     // ---------- Phase 9: system factions + programmatic claims ----------
 
     public boolean systemFoundingAvailable() { return available() && createSystemMethod != null; }
@@ -313,6 +334,58 @@ public final class FactionsHook implements RetryableHook {
         } catch (ReflectiveOperationException | RuntimeException e) {
             logger.warning("claimForFaction failed: " + e.getMessage());
             return ClaimResult.UNAVAILABLE;
+        }
+    }
+
+    /**
+     * §54 (1.5.16): the ClaimVeto gate — the FIRST gate of a hand
+     * claim (FactionManager.claimChunk), read through Factions'
+     * public activeClaimVeto. True when a discovered structure's
+     * first-refusal window currently vetoes this faction claiming
+     * the chunk at loc. The claimer player is the faction's leader
+     * (the Director acts for the faction; a charter the leader
+     * personally holds is the holder claiming its own find, exactly
+     * as a hand claim by the leader would read). False when the
+     * veto read is unavailable through the hook — ownership and cap
+     * still bind inside claimForFaction.
+     */
+    public boolean claimVetoed(UUID factionId, UUID claimerPlayerId, Location loc) {
+        if (!resolve() || activeClaimVetoMethod == null || loc == null || loc.getWorld() == null) return false;
+        try {
+            String key = loc.getWorld().getName() + ":" + (loc.getBlockX() >> 4) + ":" + (loc.getBlockZ() >> 4);
+            return activeClaimVetoMethod.invoke(manager, key, factionId, claimerPlayerId) != null;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            logger.warning("activeClaimVeto read failed: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * §54 (1.5.16): what Factions would charge this faction for its
+     * next claim — the TIERED cost, priced LIVE from Factions' own
+     * config (land.claim-cost-tier1/2/3; land.claim-cost is the
+     * tier-3 fallback default, exactly as FactionManager.claimChunk
+     * reads them) and Factions' founding exemption, through
+     * ClaimPurchaseMath's mirror of ClaimCost. Returns -1 when the
+     * price cannot be read — the caller must NOT guess a price.
+     */
+    public double claimCostFor(UUID factionId) {
+        if (!resolve() || factionsPlugin == null || pluginGetConfigMethod == null) return -1;
+        try {
+            Object f = byIdMethod.invoke(manager, factionId);
+            if (f == null) return -1;
+            int claims = ((Set<?>) fClaims.invoke(f)).size();
+            Object cfg = pluginGetConfigMethod.invoke(factionsPlugin);
+            if (cfg == null) return -1;
+            Method getDouble = cfg.getClass().getMethod("getDouble", String.class, double.class);
+            double legacy = ((Number) getDouble.invoke(cfg, "land.claim-cost", 50.0)).doubleValue();
+            double t1 = ((Number) getDouble.invoke(cfg, "land.claim-cost-tier1", 25.0)).doubleValue();
+            double t2 = ((Number) getDouble.invoke(cfg, "land.claim-cost-tier2", 40.0)).doubleValue();
+            double t3 = ((Number) getDouble.invoke(cfg, "land.claim-cost-tier3", legacy)).doubleValue();
+            return com.argutus.npcs.logic.ClaimPurchaseMath.chargeFor(claims, t1, t2, t3);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            logger.warning("claimCostFor failed: " + e.getMessage());
+            return -1;
         }
     }
 

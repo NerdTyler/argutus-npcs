@@ -27,11 +27,26 @@ import java.util.logging.Logger;
  */
 public final class CompaniesHook implements RetryableHook {
 
-    public record CompanyInfo(UUID id, String name, UUID ceo, String industry, double treasury, int memberCount) {}
+    public record CompanyInfo(UUID id, String name, UUID ceo, String industry, double treasury, int memberCount,
+                              String hqClaimKey) {
+        /** Pre-§71 shape: no HQ claim key read (reads as homeless). */
+        public CompanyInfo(UUID id, String name, UUID ceo, String industry, double treasury, int memberCount) {
+            this(id, name, ceo, industry, treasury, memberCount, null);
+        }
+    }
 
     public record ContractInfo(UUID id, String posterType, UUID posterId, String kind, String item,
                                int amount, int delivered, double reward, String state,
-                               UUID acceptorCompany, long createdAt, long expiresAt) {}
+                               UUID acceptorCompany, long createdAt, long expiresAt, String description,
+                               String deliveryPoint) {
+        /** Pre-§70 shape: no delivery point read (reads as unstamped). */
+        public ContractInfo(UUID id, String posterType, UUID posterId, String kind, String item,
+                            int amount, int delivered, double reward, String state,
+                            UUID acceptorCompany, long createdAt, long expiresAt, String description) {
+            this(id, posterType, posterId, kind, item, amount, delivered, reward, state,
+                    acceptorCompany, createdAt, expiresAt, description, null);
+        }
+    }
 
     private final Logger logger;
     private boolean resolved;
@@ -42,6 +57,10 @@ public final class CompaniesHook implements RetryableHook {
             cEmployees, cMemberCount, cSetHome;
     private Method ctState, ctSetState, ctSetDelivered, ctSetAcceptorCompany, ctSetAcceptedAt;
     private Method ctAmount, ctReward, ctAcceptorCompany;
+    private Method ctStampDelivery; // §67 (1.5.25): Companies 1.3.4 delivery rail — resolved SEPARATELY (see stampMethod)
+    private boolean stampResolved;
+    private Method stateLevyM, companyHqClaimKeyM, cHqClaimKey; // §71 (1.5.34): Companies 1.3.14 donation seams — resolved SEPARATELY
+    private boolean donationResolved;
     private Class<?> contractClass, posterTypeClass, kindClass, stateClass;
     private Constructor<?> contractCtor;
 
@@ -137,8 +156,75 @@ public final class CompaniesHook implements RetryableHook {
         try {
             return new CompanyInfo((UUID) cId.invoke(co), (String) cName.invoke(co), (UUID) cCeo.invoke(co),
                     (String) cIndustry.invoke(co), ((Number) cTreasury.invoke(co)).doubleValue(),
-                    ((Number) cMemberCount.invoke(co)).intValue());
+                    ((Number) cMemberCount.invoke(co)).intValue(), hqClaimKeyOf(co));
         } catch (ReflectiveOperationException e) { return null; }
+    }
+
+    // ------------------------------------------------------------ §71 donation seams (Companies 1.3.14)
+
+    /**
+     * §71: resolve the 1.3.14 donation seams in their OWN try/catch
+     * (the stampDelivery pattern) — a pre-1.3.14 jar must never
+     * hard-fail the whole hook; missing seams read as homeless /
+     * levy-refused, never as a hook failure.
+     */
+    private boolean resolveDonation() {
+        if (!resolve()) return false;
+        if (!donationResolved) {
+            donationResolved = true;
+            try { stateLevyM = manager.getClass().getMethod("stateLevy", UUID.class, String.class, double.class); }
+            catch (ReflectiveOperationException e) { stateLevyM = null; }
+            try { companyHqClaimKeyM = manager.getClass().getMethod("companyHqClaimKey", UUID.class); }
+            catch (ReflectiveOperationException e) { companyHqClaimKeyM = null; }
+            try { cHqClaimKey = Class.forName("com.argutus.companies.model.Company").getMethod("hqClaimKey"); }
+            catch (ReflectiveOperationException e) { cHqClaimKey = null; }
+            if (stateLevyM == null || companyHqClaimKeyM == null)
+                logger.info("ArgutusCompanies predates 1.3.14 (no §71 donation seams) — company donations run voluntary-only.");
+        }
+        return true;
+    }
+
+    private String hqClaimKeyOf(Object co) {
+        if (!resolveDonation() || co == null) return null;
+        try {
+            if (cHqClaimKey != null) {
+                Object v = cHqClaimKey.invoke(co);
+                return v == null ? null : String.valueOf(v);
+            }
+            if (companyHqClaimKeyM != null) {
+                Object v = companyHqClaimKeyM.invoke(manager, cId.invoke(co));
+                return v == null ? null : String.valueOf(v);
+            }
+        } catch (ReflectiveOperationException ignored) {}
+        return null;
+    }
+
+    /** §71: a company's HQ claim key ("world:x:z"), or null when it has none (homeless for §71). */
+    public String companyHqClaimKey(UUID companyId) {
+        if (!resolveDonation() || companyId == null) return null;
+        try {
+            Object co = byIdM.invoke(manager, companyId);
+            if (co != null) return hqClaimKeyOf(co);
+            if (companyHqClaimKeyM != null) {
+                Object v = companyHqClaimKeyM.invoke(manager, companyId);
+                return v == null ? null : String.valueOf(v);
+            }
+        } catch (ReflectiveOperationException ignored) {}
+        return null;
+    }
+
+    /**
+     * §71: the Companies state-levy seam — withdraws an assessed
+     * amount honouring ONLY collective/technocracy (Companies
+     * enforces the gate). False ⇒ nothing moved (old jar, wrong
+     * government, or uncovered amount).
+     */
+    public boolean stateLevy(UUID companyId, String governmentId, double amount) {
+        if (!resolveDonation() || stateLevyM == null || companyId == null || amount <= 0) return false;
+        try {
+            Object r = stateLevyM.invoke(manager, companyId, governmentId, amount);
+            return r instanceof Boolean b && b;
+        } catch (ReflectiveOperationException e) { return false; }
     }
 
     public CompanyInfo companyOf(UUID member) {
@@ -257,6 +343,55 @@ public final class CompaniesHook implements RetryableHook {
         }
     }
 
+    /**
+     * §67 (1.5.25) — the Companies 1.3.4 delivery rail: resolve
+     * Contract.stampDelivery(String, String) in its OWN try/catch,
+     * NEVER as part of resolve()'s cached chain — a hard lookup
+     * there would kill the whole hook against a pre-1.3.4 jar.
+     * A missing method means the stamp silently does not happen
+     * (old-jar tolerance), never a hook failure.
+     */
+    static Method findStampDelivery(Class<?> contractClass) {
+        if (contractClass == null) return null;
+        try { return contractClass.getMethod("stampDelivery", String.class, String.class); }
+        catch (ReflectiveOperationException e) { return null; }
+    }
+
+    /** Invoke a resolved stamp method; a null method (old jar) is a silent no-op. */
+    static boolean applyStamp(Method stamp, Object contract, String originTown, String deliveryPoint) {
+        if (stamp == null || contract == null) return false;
+        try { stamp.invoke(contract, originTown, deliveryPoint); return true; }
+        catch (ReflectiveOperationException e) { return false; }
+    }
+
+    private Method stampMethod() {
+        if (!resolve()) return null;
+        if (!stampResolved) {
+            stampResolved = true;
+            ctStampDelivery = findStampDelivery(contractClass);
+            if (ctStampDelivery == null)
+                logger.info("ArgutusCompanies predates 1.3.4 (no Contract.stampDelivery) — Director contracts post unstamped.");
+        }
+        return ctStampDelivery;
+    }
+
+    /**
+     * Stamp a posted contract with its origin town + delivery point
+     * ("world;x;y;z" store string, passed through as-is; Companies
+     * parses for display and arms its deposit-only chest guard).
+     * No-ops silently against pre-1.3.4 Companies.
+     */
+    public void stampDelivery(UUID contractId, String originTown, String deliveryPoint) {
+        Method stamp = stampMethod();
+        if (stamp == null || contractId == null) return;
+        try {
+            Map<?, ?> map = (Map<?, ?>) contractsM.invoke(manager);
+            Object ct = map.get(contractId);
+            if (ct == null) return;
+            if (applyStamp(stamp, ct, originTown, deliveryPoint)) saveM.invoke(manager);
+        } catch (ReflectiveOperationException ignored) {}
+    }
+
     /** Remove a still-OPEN contract from the board (Director undo path). Escrow refund is the caller's job. */
     public boolean cancelOpenContract(UUID contractId) {
         if (!resolve()) return false;
@@ -281,7 +416,12 @@ public final class CompaniesHook implements RetryableHook {
                     item = contractClass.getMethod("item"), amount = contractClass.getMethod("amount"),
                     delivered = contractClass.getMethod("delivered"), reward = contractClass.getMethod("reward"),
                     acceptorCompany = contractClass.getMethod("acceptorCompany"),
-                    createdAt = contractClass.getMethod("createdAt"), expiresAt = contractClass.getMethod("expiresAt");
+                    createdAt = contractClass.getMethod("createdAt"), expiresAt = contractClass.getMethod("expiresAt"),
+                    description = contractClass.getMethod("description");
+            // §70 GAP-3 (1.5.34): the §67 delivery point rides along when the
+            // Companies build carries it (1.3.4+); older builds read as unstamped.
+            Method deliveryPoint = null;
+            try { deliveryPoint = contractClass.getMethod("deliveryPoint"); } catch (NoSuchMethodException ignored) {}
             for (Object ct : map.values()) {
                 String state = String.valueOf(ctState.invoke(ct));
                 if (!"OPEN".equals(state) && !"ACCEPTED".equals(state)) continue;
@@ -290,10 +430,31 @@ public final class CompaniesHook implements RetryableHook {
                         ((Number) amount.invoke(ct)).intValue(), ((Number) delivered.invoke(ct)).intValue(),
                         ((Number) reward.invoke(ct)).doubleValue(), state,
                         (UUID) acceptorCompany.invoke(ct),
-                        ((Number) createdAt.invoke(ct)).longValue(), ((Number) expiresAt.invoke(ct)).longValue()));
+                        ((Number) createdAt.invoke(ct)).longValue(), ((Number) expiresAt.invoke(ct)).longValue(),
+                        (String) description.invoke(ct),
+                        deliveryPoint == null ? null : (String) deliveryPoint.invoke(ct)));
             }
         } catch (ReflectiveOperationException ignored) {}
         return out;
+    }
+
+    /**
+     * §70 GAP-2 (1.5.34): is there a LIVE contract on the board for
+     * this poster + description + item — OPEN or ACCEPTED (the two
+     * states openContracts reads)? The build engine's stall path
+     * verifies the board before honouring its posted-flag dedupe:
+     * no live contract means the flag is stale (filled or expired)
+     * and the stock-out re-posts with a fresh clock.
+     */
+    public boolean liveSupplyContractExists(UUID posterId, String description, String item) {
+        if (posterId == null || description == null || item == null) return false;
+        for (ContractInfo ct : openContracts()) {
+            if (!"FACTION".equals(ct.posterType()) || !posterId.equals(ct.posterId())) continue;
+            if (!"DELIVERY".equals(ct.kind())) continue;
+            if (!description.equals(ct.description()) || !item.equals(ct.item())) continue;
+            return true;
+        }
+        return false;
     }
 
     /** NPC company accepts a contract (no Player actor exists; SPEC §18 deviation). */
