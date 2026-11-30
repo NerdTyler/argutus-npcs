@@ -1129,6 +1129,347 @@ public final class NpcManager implements Listener {
         return out;
     }
 
+    // ------------------------------------------------------------ §72 contribution log + loyalty bonuses (1.5.34)
+
+    /**
+     * §72.7: a government's loyalty law — LoyaltyBonusMath's table
+     * is the fallback; every value is overridden key-by-key from
+     * config (director.loyalty-bonus.&lt;gov&gt;.rate|eligibility|
+     * destination|adherent-split), the §53/§71 shape. The rate is
+     * FLAT 10% (Tyler's settled Q2); the bend is eligibility,
+     * destination and the Theocracy adherent split.
+     */
+    private com.argutus.npcs.logic.LoyaltyBonusMath.Policy loyaltyPolicyOf(String governmentId) {
+        String g = governmentId == null ? "" : governmentId.toLowerCase(Locale.ROOT);
+        var def = com.argutus.npcs.logic.LoyaltyBonusMath.defaultPolicy(g);
+        String base = "director.loyalty-bonus." + g + ".";
+        var eligibility = def.eligibility();
+        String es = plugin.getConfig().getString(base + "eligibility", def.eligibility().name());
+        try { eligibility = com.argutus.npcs.logic.LoyaltyBonusMath.Eligibility.valueOf(es.trim().toUpperCase(Locale.ROOT)); } catch (RuntimeException ignored) {}
+        var destination = def.destination();
+        String ds = plugin.getConfig().getString(base + "destination", def.destination().name());
+        try { destination = com.argutus.npcs.logic.LoyaltyBonusMath.Destination.valueOf(ds.trim().toUpperCase(Locale.ROOT)); } catch (RuntimeException ignored) {}
+        return new com.argutus.npcs.logic.LoyaltyBonusMath.Policy(
+                plugin.getConfig().getDouble(base + "rate", def.ratePct()),
+                eligibility, destination,
+                plugin.getConfig().getBoolean(base + "adherent-split", def.adherentSplit()),
+                def.framing());
+    }
+
+    /**
+     * §72.2: the merged Contributions reading — §72 player
+     * contributors and §71 company donors in ONE value ordering
+     * under the Roll of Honour, each line carrying its species in
+     * its verb ("contributed" / "given"). One provider for every
+     * surface (TownHub town detail, /town info, Director
+     * briefing) so the legs cannot drift (§67 law). Under an
+     * Anarchist receiving government no contributor standing is
+     * kept, so the player half reads empty by construction; the
+     * §71 company half keeps §71's own NONE-credit rule.
+     */
+    public List<String> contributionRollLines(UUID factionId) {
+        var e = phase9().directorIfPresent(factionId.toString());
+        if (e == null) return List.of();
+        var f = factions.byId(factionId);
+        String gov = f == null || f.governmentId() == null ? "" : f.governmentId();
+        if (!com.argutus.npcs.logic.LoyaltyBonusMath.keepsStanding(loyaltyPolicyOf(gov))) {
+            // Anarchist: no player standing — the merged reading is the §71 half alone,
+            // which companyDonorRollLines already suppresses under its NONE credit.
+            return List.of();
+        }
+        return com.argutus.npcs.logic.ContributorMath.mergedLines(e.contributors, e.companyDonors);
+    }
+
+    /** §72.6: a ladder crossing is marked where it happens — milestone activity entry + a Director briefing line. Honour at the crossing, coin on the cadence. */
+    private void markContributionMilestone(NpcFactionStore.DirectorEntry entry, String playerName, Town t,
+                                           double valueBefore, double valueAfter) {
+        String before = com.argutus.npcs.logic.ContributorMath.titleFor(valueBefore);
+        String after = com.argutus.npcs.logic.ContributorMath.titleFor(valueAfter);
+        if (after.isBlank() || after.equals(before)) return;
+        String line = "the town marks " + playerName + "'s rise to " + after + " (" + t.name + ")";
+        NpcFactionStore.logActivity(entry, town.dayIndex, "CONTRIBUTION_MILESTONE", 0, line, "", "");
+        entry.briefing.add("Contribution: " + line + ".");
+    }
+
+    /**
+     * §72.9 THE PLAYER COIN DOOR — one manager path for the text
+     * (/town donate) and GUI (TownHub Donate) legs. Vault-withdraw
+     * the player (real money moves or nothing does — §64's law),
+     * treasuryDeposit the town's faction, book into contributors
+     * at full face value. Minimum 1. Deliberately NOT §71's
+     * /donate: that verb acts for the caller's COMPANY, and a CEO
+     * giving personally must never blur the species (§71.7).
+     * Under an Anarchist receiver the gift lands and is chronicled
+     * but NO standing is kept (§72.9's total exception).
+     */
+    public String donatePlayer(Player p, Town t, double amount) {
+        if (t == null || t.dissolved) return "That town is gone.";
+        if (amount < 1) return "A gift must be worth something — at least 1.";
+        if (t.village || t.factionId == null || t.factionId.isBlank())
+            return t.name + " is a free village — a citizen's gift needs a faction town. Its leaning is earned by a faction leader's own hand (§64).";
+        UUID fid;
+        try { fid = UUID.fromString(t.factionId); } catch (IllegalArgumentException e) { return "That town has no faction to receive a gift."; }
+        if (economy() == null) return "No economy is live — player donations are paused.";
+        if (economy().getBalance(p) < amount)
+            return "Your purse cannot cover " + (long) Math.ceil(amount) + " — nothing was given.";
+        var wr = economy().withdrawPlayer(p, amount);
+        if (wr == null || !wr.transactionSuccess()) return "Payment failed — nothing was given.";
+        if (!factions.treasuryDeposit(fid, amount)) {
+            economy().depositPlayer(p, amount); // landing failed: the gift un-happens whole
+            return "The gift could not land — your purse was refunded and nothing was booked.";
+        }
+        var entry = phase9().directorFor(fid.toString());
+        boolean keeps = com.argutus.npcs.logic.LoyaltyBonusMath.keepsStanding(loyaltyPolicyOf(govOf(t)));
+        if (keeps) {
+            double before = com.argutus.npcs.logic.ContributorMath.valueOf(entry.contributors, p.getUniqueId().toString());
+            entry.contributors = com.argutus.npcs.logic.ContributorMath.recordCoin(entry.contributors,
+                    p.getUniqueId().toString(), p.getName(), amount);
+            markContributionMilestone(entry, p.getName(), t, before,
+                    com.argutus.npcs.logic.ContributorMath.valueOf(entry.contributors, p.getUniqueId().toString()));
+        }
+        NpcFactionStore.logActivity(entry, town.dayIndex, "CONTRIBUTION", amount,
+                p.getName() + " gave " + com.argutus.npcs.logic.ContributorMath.fmt(amount) + " coin to " + t.name, "", "");
+        save();
+        return "Gave " + (long) Math.ceil(amount) + " to " + t.name + "'s faction treasury. "
+                + (keeps ? "Your standing: " + com.argutus.npcs.logic.ContributorMath.fmt(
+                        com.argutus.npcs.logic.ContributorMath.valueOf(entry.contributors, p.getUniqueId().toString())) + " contributed."
+                        : "Under anarchy the gift is mutual aid — no standing is kept.");
+    }
+
+    // ---- §72.3/§72.5: the goods rail (called by ContributionChestListener — a player's hand only)
+
+    /** Aggregated deposit feedback (§72.10): one chat line per (player, town) per 10-second window. */
+    private static final class ContributionFeedback {
+        final Map<String, Integer> items = new LinkedHashMap<>();
+        double credited;
+        boolean unpriced;
+        boolean windowOpen;
+        String townName = "";
+        String factionId = "";
+    }
+    private final Map<String, ContributionFeedback> contributionFeedback = new HashMap<>();
+
+    private void queueContributionFeedback(Player p, Town t, String material, int count, double credited, boolean priced) {
+        String key = p.getUniqueId() + "|" + t.id;
+        var acc = contributionFeedback.computeIfAbsent(key, k -> new ContributionFeedback());
+        acc.items.merge(material, count, Integer::sum);
+        acc.credited += credited;
+        if (!priced) acc.unpriced = true;
+        acc.townName = t.name;
+        acc.factionId = t.factionId;
+        if (!acc.windowOpen) {
+            acc.windowOpen = true;
+            plugin.getServer().getScheduler().runTaskLater(plugin,
+                    () -> flushContributionFeedback(p.getUniqueId(), key), 200L); // 10 s
+        }
+    }
+
+    private void flushContributionFeedback(UUID playerId, String key) {
+        var acc = contributionFeedback.remove(key);
+        if (acc == null) return;
+        Player p = Bukkit.getPlayer(playerId);
+        if (p == null) return; // offline: the book already remembers; chat kindness is for the present
+        var entry = acc.factionId == null || acc.factionId.isBlank() ? null : phase9().directorIfPresent(acc.factionId);
+        double standing = entry == null ? 0
+                : com.argutus.npcs.logic.ContributorMath.valueOf(entry.contributors, playerId.toString());
+        List<String> parts = new ArrayList<>();
+        acc.items.forEach((m, c) -> parts.add(c + "× " + m));
+        String line = "§e" + acc.townName + " records your gift: " + String.join(", ", parts)
+                + " — worth " + com.argutus.npcs.logic.ContributorMath.fmt(acc.credited)
+                + ". §7Your standing: " + com.argutus.npcs.logic.ContributorMath.fmt(standing) + " contributed.";
+        if (acc.unpriced) line += " §7(Some of it the market prices at nothing — the town logs it anyway.)";
+        p.sendMessage(line);
+    }
+
+    /**
+     * §72.3–§72.5: book one player deposit of goods into a town's
+     * designated store. Valued at DEPOSIT-TIME market value
+     * through the §50 layer (live → snapshot shadow → unpriced
+     * books 0 and still logs), credited at full reference (NOT
+     * the 0.5 export rate), netted by the high-water rule and
+     * capped per day. The activity entry books per EVENT; the
+     * chat feedback aggregates (§72.10). Under an Anarchist
+     * receiver the goods land and feed the town but no record
+     * is kept — the chronicle is the only memory.
+     */
+    public void recordGoodsDeposit(Player p, Town t, String material, int count) {
+        if (p == null || t == null || material == null || count <= 0 || t.factionId == null || t.factionId.isBlank()) return;
+        UUID fid;
+        try { fid = UUID.fromString(t.factionId); } catch (IllegalArgumentException e) { return; }
+        var entry = phase9().directorFor(fid.toString());
+        String canon = com.argutus.npcs.hook.MarketPriceHook.canonical(material);
+        Double ref = marketReference(canon);
+        boolean keeps = com.argutus.npcs.logic.LoyaltyBonusMath.keepsStanding(loyaltyPolicyOf(govOf(t)));
+        if (!keeps) {
+            NpcFactionStore.logActivity(entry, town.dayIndex, "CONTRIBUTION", 0,
+                    p.getName() + " stocked " + count + "× " + canon + " into " + t.name + " (mutual aid — no standing kept)", "", "");
+            save();
+            return;
+        }
+        String uuid = p.getUniqueId().toString();
+        double cap = plugin.getConfig().getDouble("director.contribution.daily-value-cap",
+                com.argutus.npcs.logic.ContributorMath.DEFAULT_DAILY_VALUE_CAP);
+        double capLeft = com.argutus.npcs.logic.ContributorMath.capRemaining(entry.contributors, uuid, town.dayIndex, cap);
+        double prevCapUsed = com.argutus.npcs.logic.ContributorMath.capUsedOn(entry.contributors, uuid, town.dayIndex);
+        var net = com.argutus.npcs.logic.ContributorMath.netOf(entry.contributors, uuid, canon);
+        var priced = com.argutus.npcs.logic.ContributorMath.depositCredit(net, count, ref == null ? 0 : ref, capLeft);
+        double before = com.argutus.npcs.logic.ContributorMath.valueOf(entry.contributors, uuid);
+        entry.contributors = com.argutus.npcs.logic.ContributorMath.recordGoods(entry.contributors,
+                uuid, p.getName(), canon, priced.net(), priced.creditedValue(), town.dayIndex);
+        double after = com.argutus.npcs.logic.ContributorMath.valueOf(entry.contributors, uuid);
+        NpcFactionStore.logActivity(entry, town.dayIndex, "CONTRIBUTION", priced.creditedValue(),
+                p.getName() + " gave " + count + "× " + canon + " to " + t.name
+                        + (ref == null ? " (unpriced — booked at 0)" : " — worth " + com.argutus.npcs.logic.ContributorMath.fmt(priced.creditedValue())), "", "");
+        markContributionMilestone(entry, p.getName(), t, before, after);
+        // §72.10 notable days: a giver crossing 100 credited in a day earns a briefing line.
+        double newCapUsed = com.argutus.npcs.logic.ContributorMath.capUsedOn(entry.contributors, uuid, town.dayIndex);
+        if (prevCapUsed < 100 && newCapUsed >= 100)
+            entry.briefing.add("Contribution: " + p.getName() + " has given " + com.argutus.npcs.logic.ContributorMath.fmt(newCapUsed)
+                    + " in goods today (" + t.name + ").");
+        save();
+        queueContributionFeedback(p, t, canon, count, priced.creditedValue(), ref != null);
+    }
+
+    /**
+     * §72.5: book one player withdrawal from a town store into
+     * the giver's netting — it NEVER un-books credited value, but
+     * the same goods can never earn twice. A withdrawal dropping
+     * the net position below its highwater logs a RECLAIMED
+     * entry: the book remembers both directions.
+     */
+    public void recordGoodsWithdrawal(Player p, Town t, String material, int count) {
+        if (p == null || t == null || material == null || count <= 0 || t.factionId == null || t.factionId.isBlank()) return;
+        UUID fid;
+        try { fid = UUID.fromString(t.factionId); } catch (IllegalArgumentException e) { return; }
+        var entry = phase9().directorIfPresent(fid.toString());
+        if (entry == null) return;
+        String canon = com.argutus.npcs.hook.MarketPriceHook.canonical(material);
+        String uuid = p.getUniqueId().toString();
+        var net = com.argutus.npcs.logic.ContributorMath.netOf(entry.contributors, uuid, canon);
+        var res = com.argutus.npcs.logic.ContributorMath.applyWithdrawal(net, count);
+        entry.contributors = com.argutus.npcs.logic.ContributorMath.recordWithdrawal(entry.contributors, uuid, canon, res.net());
+        if (res.reclaimed())
+            NpcFactionStore.logActivity(entry, town.dayIndex, "RECLAIMED", 0,
+                    p.getName() + " took " + count + "× " + canon + " back from " + t.name
+                            + " — the gift stands on the roll; the same goods cannot be given twice", "", "");
+        save();
+    }
+
+    /**
+     * §72.6–§72.8 THE BONUS BEAT — weekly (dayIndex % 7 == 0),
+     * beside the §71 assessment beat in the daily cycle. For each
+     * faction book: the receiving government's row governs
+     * eligibility + destination; the pool is capped at
+     * pool-cap-pct of (treasury − reserve floor); over the pool,
+     * ALL payments defer whole; a short §65.5 runway suspends the
+     * beat entirely; no payment breaches the reserve floor. The
+     * accumulator zeroes ONLY on a successful payment (a failed
+     * deposit retries next beat, never double-pays). The
+     * Collective row pays the §52 town pool of the capital town
+     * and no purse. Companies are NEVER in this population —
+     * the engine reads §72's contributors only (§71's wall).
+     */
+    public void loyaltyBonusDaily() {
+        if (!factions.available()) return;
+        if (!com.argutus.npcs.logic.LoyaltyBonusMath.bonusWeek(town.dayIndex)) return;
+        int runwayThreshold = plugin.getConfig().getInt("director.sustainability-runway-days", 30);
+        double poolCapPct = plugin.getConfig().getDouble("director.loyalty-bonus.pool-cap-pct",
+                com.argutus.npcs.logic.LoyaltyBonusMath.DEFAULT_POOL_CAP_PCT);
+        for (var entry : new ArrayList<>(phase9().directors.values())) {
+            if (entry.contributors.isEmpty()) continue;
+            UUID fid;
+            try { fid = UUID.fromString(entry.factionId); } catch (IllegalArgumentException e) { continue; }
+            var f = factions.byId(fid);
+            if (f == null) continue;
+            var policy = loyaltyPolicyOf(f.governmentId());
+            if (!com.argutus.npcs.logic.LoyaltyBonusMath.keepsStanding(policy)) continue; // anarchist: no beat runs
+            var dash = dashboardFor(f, phase9().isNpcFaction(entry.factionId));
+            if (com.argutus.npcs.logic.LoyaltyBonusMath.suspended(dash.runwayDays(), runwayThreshold)) continue;
+            // Judge the whole beat first: totals decide deferral before a single coin moves.
+            Map<String, Double> due = new LinkedHashMap<>();
+            Map<String, Double> unbonusedAt = new LinkedHashMap<>();
+            for (var s : com.argutus.npcs.logic.ContributorMath.roll(entry.contributors)) {
+                UUID who;
+                try { who = UUID.fromString(s.player()); } catch (IllegalArgumentException e) { continue; }
+                var own = factions.factionOf(who);
+                boolean member = own != null && fid.equals(own.id());
+                if (!com.argutus.npcs.logic.LoyaltyBonusMath.eligible(policy, member)) continue;
+                boolean adherent = ceoAdheresToStateFaith(who, fid);
+                double bonus = com.argutus.npcs.logic.LoyaltyBonusMath.bonusFor(s.unbonused(), policy, adherent);
+                if (bonus > 0) { due.put(s.player(), bonus); unbonusedAt.put(s.player(), s.unbonused()); }
+            }
+            if (due.isEmpty()) continue;
+            double totalDue = due.values().stream().mapToDouble(Double::doubleValue).sum();
+            double capPool = com.argutus.npcs.logic.LoyaltyBonusMath.poolCap(dash.treasury(), dash.reserveFloor(), poolCapPct);
+            if (!com.argutus.npcs.logic.LoyaltyBonusMath.paysWhole(totalDue, capPool)) continue; // defer ALL, zero NOTHING
+            if (com.argutus.npcs.logic.LoyaltyBonusMath.breachesFloor(dash.treasury(), totalDue, dash.reserveFloor())) continue;
+            if (policy.destination() == com.argutus.npcs.logic.LoyaltyBonusMath.Destination.POOL) {
+                Town capital = town.capitalOf(fid.toString());
+                if (capital == null) continue; // nowhere for the commons' thanks to land: defer whole
+                var pool = com.argutus.npcs.store.IndustryData.poolEntry(town.townPools, townKeyOf(capital), fid.toString(), true);
+                // §72.6 (audit fix, 1.5.34 wave): the pool is paid FROM the faction
+                // treasury, exactly like the coin branch below — one withdraw of the
+                // whole total BEFORE any credit. A failed withdraw moves nothing:
+                // no pool credit, and no contributor's accumulator is zeroed, so
+                // the beat retries whole next week (LoyaltyBonusMath.settlePool).
+                boolean withdrawn = factions.treasuryWithdraw(fid, totalDue);
+                var settlement = com.argutus.npcs.logic.LoyaltyBonusMath.settlePool(dash.treasury(),
+                        com.argutus.npcs.store.IndustryData.poolBalance(pool), totalDue, withdrawn);
+                if (!settlement.paid()) continue; // cannot pay: stays unbonused, retries next beat
+                com.argutus.npcs.store.IndustryData.poolCredit(pool, totalDue);
+                for (var en : due.entrySet()) {
+                    entry.contributors = com.argutus.npcs.logic.ContributorMath.clearUnbonused(entry.contributors, en.getKey());
+                    String name = nameOfContributor(entry, en.getKey());
+                    NpcFactionStore.logActivity(entry, town.dayIndex, "CONTRIBUTION_BONUS", en.getValue(),
+                            name + "'s loyalty bonus of " + com.argutus.npcs.logic.ContributorMath.fmt(en.getValue())
+                                    + " went to " + capital.name + "'s town pool — " + policy.framing(), "", "");
+                    tellContributor(en.getKey(), "§e" + capital.name + " thanks you: your loyalty bonus of "
+                            + com.argutus.npcs.logic.ContributorMath.fmt(en.getValue()) + " went to the town pool — " + policy.framing() + ".");
+                }
+                continue;
+            }
+            // Coin rows: treasury out through the shipped offline-deposit seam (§51's shape).
+            for (var en : due.entrySet()) {
+                UUID who = UUID.fromString(en.getKey());
+                double bonus = en.getValue();
+                if (!factions.treasuryWithdraw(fid, bonus)) continue; // cannot pay: stays unbonused, retries next beat
+                var res = economy() == null ? null : economy().depositPlayer(Bukkit.getOfflinePlayer(who), bonus);
+                if (res == null || !res.transactionSuccess()) {
+                    factions.treasuryDeposit(fid, bonus); // the thanks un-happens whole; nothing zeroed
+                    continue;
+                }
+                entry.contributors = com.argutus.npcs.logic.ContributorMath.clearUnbonused(entry.contributors, en.getKey());
+                String name = nameOfContributor(entry, en.getKey());
+                String detail = name + " received a loyalty bonus of " + com.argutus.npcs.logic.ContributorMath.fmt(bonus)
+                        + " — " + policy.framing();
+                if ("technocracy".equalsIgnoreCase(f.governmentId())) // §72.7 DATA row: the line prints the formula's inputs
+                    detail += " [unbonused " + com.argutus.npcs.logic.ContributorMath.fmt(unbonusedAt.get(en.getKey()))
+                            + " × " + com.argutus.npcs.logic.ContributorMath.fmt(
+                                    com.argutus.npcs.logic.LoyaltyBonusMath.effectiveRatePct(policy,
+                                            ceoAdheresToStateFaith(who, fid))) + "% = "
+                            + com.argutus.npcs.logic.ContributorMath.fmt(bonus) + "; pool cap "
+                            + com.argutus.npcs.logic.ContributorMath.fmt(capPool) + "]";
+                NpcFactionStore.logActivity(entry, town.dayIndex, "CONTRIBUTION_BONUS", bonus, detail, "", "");
+                tellContributor(en.getKey(), "§e" + f.name() + " thanks your loyalty: " + com.argutus.npcs.logic.ContributorMath.fmt(bonus)
+                        + " — " + policy.framing() + ".");
+            }
+        }
+        save();
+    }
+
+    private String nameOfContributor(NpcFactionStore.DirectorEntry entry, String playerUuid) {
+        for (var s : com.argutus.npcs.logic.ContributorMath.roll(entry.contributors))
+            if (s.player().equals(playerUuid)) return s.name();
+        var op = Bukkit.getOfflinePlayer(UUID.fromString(playerUuid));
+        return op.getName() == null ? "A contributor" : op.getName();
+    }
+
+    /** §72.10: a payment tells the receiver when online; offline, the deposit lands silently and the book entry waits (§51 precedent). */
+    private void tellContributor(String playerUuid, String line) {
+        Player p = Bukkit.getPlayer(UUID.fromString(playerUuid));
+        if (p != null) p.sendMessage(line);
+    }
+
     /**
      * §71.4: the weekly assessment beat — runs inside the daily
      * cycle beside townPoolDaily, judged only on assessment weeks
@@ -3371,7 +3712,10 @@ public final class NpcManager implements Listener {
         if (unitsError != null) return "Checklist not green: " + unitsError;
         // §68 (1.5.34, S1b): the one-seat-per-town guard binds designation
         // exactly as it binds the queue — the same sentence on both legs.
-        if (type.equals("RULERS_SEAT") && build.seatStanding(null))
+        // Judged for the DESIGNATING faction's own capital town, where a
+        // designated seat lives (audit fix: the shipped call judged global
+        // capital scope, so any faction's seat blocked every designation).
+        if (type.equals("RULERS_SEAT") && build.seatStanding(null, f.id().toString()))
             return "This town already has a ruler's seat — one per town.";
         int capacity = BuildingValidator.capacityFrom(type, counts);
         Map<String, Object> proj = new LinkedHashMap<>();
@@ -4820,6 +5164,13 @@ public final class NpcManager implements Listener {
             b.add(line);
         }
         for (String arrears : companyDonationArrearsLines(f.id())) b.add("Donation arrears: " + arrears);
+        // §72 (1.5.34): the merged Contributions reading rides the briefing under the rolls.
+        List<String> contributions = contributionRollLines(f.id());
+        if (!contributions.isEmpty()) {
+            String line = "Contributions: " + String.join(" · ", contributions.subList(0, Math.min(5, contributions.size())));
+            if (contributions.size() > 5) line += " · (+" + (contributions.size() - 5) + " more)";
+            b.add(line);
+        }
         // §49 (1.5.14): pending annex proposals ride the briefing — a proposal never executes on its own.
         var directorEntry = phase9.directorIfPresent(f.id().toString());
         if (directorEntry != null && !directorEntry.annexQueue.isEmpty()) {
@@ -6317,6 +6668,7 @@ public final class NpcManager implements Listener {
         industryDividendSettlement();
         townPoolDaily();
         donationAssessmentDaily(); // §71 (1.5.34): the weekly company-donation assessment beat
+        loyaltyBonusDaily(); // §72 (1.5.34): the weekly contributor loyalty-bonus beat
     }
 
     /** §57 daily union beat: membership refresh, arrears/contentment tracks, strike transitions, stipends, guild tithes, formation. */
