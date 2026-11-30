@@ -87,6 +87,32 @@ public final class TownCommand implements CommandExecutor, TabCompleter {
                     companyRoll.stream().limit(10).forEach(line -> sender.sendMessage("§f" + line));
                     if (companyRoll.size() > 10) sender.sendMessage("§7…and " + (companyRoll.size() - 10) + " more");
                 }
+                // §72 (1.5.34): the merged Contributions reading under the rolls — one provider
+                // (contributionRollLines), both legs: players and companies in one value ordering.
+                List<String> contributions = manager.contributionRollLines(f.id());
+                if (!contributions.isEmpty()) {
+                    sender.sendMessage("§7Contributions:");
+                    contributions.stream().limit(10).forEach(line -> sender.sendMessage("§f" + line));
+                    if (contributions.size() > 10) sender.sendMessage("§7…and " + (contributions.size() - 10) + " more");
+                }
+            }
+            case "donate" -> {
+                // §72 (1.5.34): the PLAYER coin door — /town donate <town> <amount>, your own
+                // purse to the town's faction, booked as contributor standing. Deliberately
+                // NOT /donate (that verb acts for the caller's COMPANY, §71).
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
+                if (args.length < 3) { sender.sendMessage("Usage: /town donate <town> <amount>"); return true; }
+                double amount;
+                try { amount = Double.parseDouble(args[args.length - 1]); }
+                catch (NumberFormatException e) { sender.sendMessage("Amount must be a number."); return true; }
+                Town t = null;
+                var ownF = factionOf(p);
+                StringBuilder nb = new StringBuilder();
+                for (int i = 1; i < args.length - 1; i++) { if (i > 1) nb.append(' '); nb.append(args[i]); }
+                String townName = nb.toString();
+                if (ownF != null) t = towns.townByName(ownF.id(), townName);
+                if (t == null) t = townAnywhere(townName); // foreign generosity books too (§72.9)
+                sender.sendMessage(manager.donatePlayer(p, t, amount));
             }
             case "needs" -> {
                 // §45 (1.5.10): the Town Needs rollup as text — the GUI panel's parity surface.
@@ -648,19 +674,20 @@ public final class TownCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage("§7/town store <town> material|food|plot §7(leader / that town's mayor — the town detail's store designation as text)");
         sender.sendMessage("§7/town startproject <town> §7(leader / that town's mayor — start the next fully-stocked project from the town's plan; the panel's Approve next project as text)");
         sender.sendMessage("§7/town upgradeapartment <town> §7(leader / that town's mayor — §68: upgrade a completed house plot to an apartment block in place; two-step, the first run prints the bed-dip warning)");
+        sender.sendMessage("§7/town donate <town> <amount> §7— give YOUR OWN coin to a town (§72; books contributor standing — not /donate, which gives company coin, §71). Goods count too: stock the town's material/food chests.");
     }
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         if (args.length == 1) return List.of("help", "list", "info", "needs", "found", "rename", "annex", "village", "give", "givefood", "dissolve", "join", "assign", "mayor",
-                "appoint", "dismiss", "candidates", "vote", "mandate", "mandatecap", "store", "startproject", "upgradeapartment");
+                "appoint", "dismiss", "candidates", "vote", "mandate", "mandatecap", "store", "startproject", "upgradeapartment", "donate");
         // §67 (1.5.25, V-54): the argument-level completions.
         if (sender instanceof Player p) {
             var f = factionOf(p);
             if (args.length == 2) {
                 List<String> out = new java.util.ArrayList<>();
                 switch (args[0].toLowerCase()) {
-                    case "info", "needs", "dissolve", "join", "mayor", "candidates", "dismiss", "rename", "mandate", "mandatecap", "store", "startproject", "upgradeapartment", "appoint", "vote" -> {
+                    case "info", "needs", "dissolve", "join", "mayor", "candidates", "dismiss", "rename", "mandate", "mandatecap", "store", "startproject", "upgradeapartment", "appoint", "vote", "donate" -> {
                         if (f != null) for (Town t : towns.townsOf(f.id())) if (!t.dissolved) out.add(t.name);
                     }
                     case "annex" -> {

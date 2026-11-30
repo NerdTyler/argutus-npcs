@@ -182,7 +182,22 @@ public final class TownHub implements Listener {
                 for (String line : companyRoll.subList(0, Math.min(5, companyRoll.size()))) headLore.add("§f" + line);
                 if (companyRoll.size() > 5) headLore.add("§7… and " + (companyRoll.size() - 5) + " more");
             }
+            // §72 (1.5.34): the merged Contributions reading under the rolls — one provider
+            // (contributionRollLines), both legs: players and companies in one value ordering.
+            List<String> contributions = manager.contributionRollLines(f.id());
+            if (!contributions.isEmpty()) {
+                headLore.add("§7Contributions:");
+                for (String line : contributions.subList(0, Math.min(5, contributions.size()))) headLore.add("§f" + line);
+                if (contributions.size() > 5) headLore.add("§7… and " + (contributions.size() - 5) + " more");
+            }
         }
+        // §72 (1.5.34): the personal Donate door beside the Roll it feeds — the GUI leg of
+        // /town donate; the amount is asked in chat and judged by the one manager path.
+        if (f != null && !t.village)
+            i.setItem(48, item(Material.GOLD_INGOT, "§eDonate…",
+                    "§7Give your own coin to " + t.name + " (§72) — it books",
+                    "§7into your contributor standing at full face value.",
+                    "§7Deliberately not /donate: that verb gives COMPANY coin (§71)."));
         i.setItem(4, item(t.capital ? Material.BEACON : Material.OAK_DOOR, "§e" + t.name, headLore.toArray(new String[0])));
         // §45 (1.5.10): the Town Needs rollup — own-faction members, and admins viewing any town.
         if (mine || p.hasPermission("argutusnpcs.admin"))
@@ -800,6 +815,18 @@ public final class TownHub implements Listener {
             if (name.equals("§7Back")) { openTowns(p); return; }
             if (selected == null) return;
             if (name.contains("Town needs") && selected != null) { openNeeds(p, selected); return; }
+            // §72 (1.5.34): the Donate door — amount by chat prompt, execution through the
+            // same NpcManager.donatePlayer call /town donate makes (refusals identical).
+            if (name.contains("Donate…")) {
+                ChatPrompt.ask(p, "§eDonation amount for " + selected.name + " (your own coin):", text -> {
+                    try {
+                        double amt = Double.parseDouble(text.trim());
+                        p.sendMessage("§a" + manager.donatePlayer(p, selected, amt));
+                    } catch (NumberFormatException ex) { p.sendMessage("§cAmount must be a number."); }
+                    openTown(p, selected);
+                }, () -> openTown(p, selected));
+                return;
+            }
             var tf = manager.factions().available() ? manager.factions().byId(UUID.fromString(selected.factionId)) : null;
             if (name.contains("Material chest") || name.contains("Food chest")) {
                 Block target = p.getTargetBlockExact(6);
