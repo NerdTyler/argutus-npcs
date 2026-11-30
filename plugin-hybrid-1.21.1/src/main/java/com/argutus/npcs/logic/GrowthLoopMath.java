@@ -15,9 +15,13 @@ import java.util.Set;
  * citizens blocks every later expansion step; unemployment or a food
  * deficit pauses expansion and claim-buying; a treasury below its
  * reserve floor forces CONSOLIDATION behavior (housing/food fixes
- * only) whatever the posture says. Player-faction territory is
- * QUEUE-only here — this class has no "buy a claim" step for player
- * factions at any mandate; land is the leader's signature.
+ * only) whatever the posture says. Player-faction territory is the
+ * QUEUE_CLAIM step here — this class still has no separate "buy a
+ * claim" step, but §54 (1.5.16, Tyler's ruling 2026-11-29) reverses
+ * the old "land is the leader's signature, NEVER a purchase" law
+ * for the VICEROY mandate at EXECUTION time: a VICEROY Director
+ * buys the queued step's target outright (ClaimPurchaseMath), and
+ * every other mandate still queues it for the leader's signature.
  *
  * The Director's executable vocabulary is {@link Step} minus the
  * proposal/report steps. It deliberately contains NO war,
@@ -40,7 +44,7 @@ public final class GrowthLoopMath {
         GROW_POPULATION,    // (3) migration pull on honest merits + modest pool hiring
         ASSIGN_JOBS,        // (4) desks/posts/company foundings absorb citizens
         EXPAND_TERRITORY,   // (5) NPC factions only: buy a contiguous claim when pressing + funded
-        QUEUE_CLAIM,        // (5') player factions only: queue a claim for one-click leader approval — NEVER a purchase
+        QUEUE_CLAIM,        // (5') player factions only: expansion claim — queued for leader approval, or (§54) bought outright by a VICEROY Director
         QUEUE_INSTITUTION,  // (6) school/temple/jail/market/dock/roads at thresholds
         FOUND_STATE_COMPANY,// (4b) §25.8 state companies (government-gated, budget-capped)
         REPORT_ONLY         // advisor/consolidation fallback: briefing lines, no execution
@@ -49,13 +53,17 @@ public final class GrowthLoopMath {
     /** Live dashboard facts — what the Director sees (shown to the leader verbatim). */
     public record Dashboard(int citizens, int beds, int foodDays, int unemployed,
                             double treasury, double reserveFloor, int claims, int claimCap,
-                            boolean foodDeficit, boolean projectActive) {
+                            boolean foodDeficit, boolean projectActive, int runwayDays) {
         public int freeBeds() { return beds - citizens; }
         public boolean belowReserveFloor() { return treasury < reserveFloor; }
     }
 
     /** The day's plan: ordered steps to execute + the human-readable pause reasons (empty = unpaused). */
-    public record Plan(List<Step> steps, List<String> pauseReasons, boolean consolidationMode) {}
+    public record Plan(List<Step> steps, List<String> pauseReasons, boolean consolidationMode, boolean runwayMode) {
+        public Plan(List<Step> steps, List<String> pauseReasons, boolean consolidationMode) {
+            this(steps, pauseReasons, consolidationMode, false);
+        }
+    }
 
     public static Stage stageFor(int qualifyingCitizens, int hamletAt, int townAt, int cityAt) {
         return switch (PopulationTiers.tierFor(qualifyingCitizens, hamletAt, townAt, cityAt)) {
@@ -88,6 +96,26 @@ public final class GrowthLoopMath {
     public static Plan decide(Dashboard d, boolean npcFaction, FactionDirectorMath.Mandate mandate,
                               Posture posture, int populationTarget, int foodReserveDays,
                               boolean expansionDay, double claimCost) {
+        return decide(d, npcFaction, mandate, posture, populationTarget, foodReserveDays,
+                expansionDay, claimCost, 0);
+    }
+
+    /**
+     * The loop, with the §65 (1.5.23) runway gate: when the
+     * treasury's runway (SustainabilityMath.runwayDays, carried
+     * on the dashboard) falls below {@code runwayThresholdDays}
+     * (config director.sustainability-runway-days; ≤ 0 disables
+     * the gate), the Director defends the income base before any
+     * expansion — food and housing fixes, job assignment and
+     * state companies still run (they ARE the income base), but
+     * recruitment, territory and institutions pause until the
+     * buffer rebuilds. A priority rule, not new money: the same
+     * vocabulary, re-ordered by the runway. The reserve-floor
+     * consolidation above remains the harder brake beneath it.
+     */
+    public static Plan decide(Dashboard d, boolean npcFaction, FactionDirectorMath.Mandate mandate,
+                              Posture posture, int populationTarget, int foodReserveDays,
+                              boolean expansionDay, double claimCost, int runwayThresholdDays) {
         java.util.List<Step> steps = new java.util.ArrayList<>();
         java.util.List<String> pauses = new java.util.ArrayList<>();
         boolean advisorOnly = !npcFaction && mandate != FactionDirectorMath.Mandate.STEWARD
@@ -112,6 +140,20 @@ public final class GrowthLoopMath {
         if (consolidation) {
             steps.add(Step.REPORT_ONLY);
             return new Plan(List.copyOf(steps), List.copyOf(pauses), true);
+        }
+
+        // §65 runway gate: a short runway re-orders the day around the income
+        // base. Food/housing fixes (already queued above) stay; jobs and state
+        // companies stay (they produce the income); recruitment, territory and
+        // institutions wait for the buffer. Not consolidation — the town is
+        // above its floor and working, just not expanding on a thin purse.
+        if (runwayThresholdDays > 0 && d.runwayDays() < runwayThresholdDays) {
+            pauses.add("runway " + d.runwayDays() + "d is below the sustainability threshold "
+                    + runwayThresholdDays + "d — income base first (food, housing, jobs), "
+                    + "recruitment, territory and institutions paused until the buffer rebuilds");
+            if (d.unemployed() > 0) steps.add(Step.ASSIGN_JOBS);
+            if (viceroy) steps.add(Step.FOUND_STATE_COMPANY);
+            return new Plan(List.copyOf(steps), List.copyOf(pauses), false, true);
         }
 
         // Brakes: unemployment pauses expansion + claims (jobs may still be assigned to fix it).
@@ -144,7 +186,9 @@ public final class GrowthLoopMath {
             else if (!funded) pauses.add("territory: treasury cannot cover claim cost + reserve floor");
             else steps.add(Step.EXPAND_TERRITORY);
         } else if (posture == Posture.GROW && viceroy) {
-            // Player factions: claims are QUEUED for leader approval — never bought (tested invariant).
+            // Player factions: the expansion step is QUEUE_CLAIM — queued for leader approval,
+            // except that §54 (1.5.16) lets a VICEROY Director BUY the step's target outright
+            // at execution (ClaimPurchaseMath.verdict). The plan shape is unchanged.
             if (pressing && foodOk && !unemploymentBrake) steps.add(Step.QUEUE_CLAIM);
             else if (pressing) pauses.add("claims held: food/unemployment brakes apply to the approval queue too");
         }

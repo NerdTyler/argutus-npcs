@@ -62,11 +62,33 @@ public final class NeedsMath {
      * upper-bound view, which is what a needs report should show.)
      */
     public static Map<String, Integer> remainingBill(String[] entries, int placed) {
+        return remainingBill(entries, placed, null);
+    }
+
+    /**
+     * §70 (1.5.34): the bill-aware remainder — a project's needs
+     * are its cursor-remaining entries PLUS its construction bill
+     * (the §70 pending-blocks: entries visited but not standing),
+     * deduped by entry: a pended entry sits behind the cursor, so
+     * it is counted once, from the bill, never twice. Held
+     * entries are part of the bill and count here too — the town
+     * still owes their materials the day the obstruction moves.
+     */
+    public static Map<String, Integer> remainingBill(String[] entries, int placed, List<String> pendingEntries) {
         Map<String, Integer> out = new LinkedHashMap<>();
-        if (entries == null) return out;
-        for (int i = Math.max(0, placed); i < entries.length; i++) {
-            String mat = entryMaterial(entries[i]);
-            if (mat != null) out.merge(mat, 1, Integer::sum);
+        java.util.Set<String> pendingSet = pendingEntries == null ? java.util.Set.of() : new java.util.HashSet<>(pendingEntries);
+        if (entries != null) {
+            for (int i = Math.max(0, placed); i < entries.length; i++) {
+                if (entries[i] != null && pendingSet.contains(entries[i])) continue; // counted from the bill below, never twice
+                String mat = entryMaterial(entries[i]);
+                if (mat != null) out.merge(mat, 1, Integer::sum);
+            }
+        }
+        if (pendingEntries != null) {
+            for (String e : pendingEntries) {
+                String mat = entryMaterial(e);
+                if (mat != null) out.merge(mat, 1, Integer::sum);
+            }
         }
         return out;
     }
@@ -133,7 +155,11 @@ public final class NeedsMath {
     // ------------------------------------------------------------ the report shape
 
     /** One project's needs: its raw template, its state (ACTIVE underway / QUEUED in the town plan), and its per-item lines. */
-    public record ProjectNeed(String template, String state, List<ItemNeed> items) {
+    public record ProjectNeed(String template, String state, List<ItemNeed> items, List<String> heldLines) {
+        /** Pre-§70 shape: no held entries. */
+        public ProjectNeed(String template, String state, List<ItemNeed> items) {
+            this(template, state, items, List.of());
+        }
         public int missingUnits() { return totalMissing(items); }
         public boolean fullyStocked() { return missingUnits() == 0; }
         /** The shortfall as a bill (item → missing) — the shape the Director prices contracts from. */
@@ -158,10 +184,46 @@ public final class NeedsMath {
         public double headroom() { return NeedsMath.headroom(balance, obligations); }
     }
 
+    /**
+     * The care section (§66, 1.5.24): the town's healing capacity and its
+     * tavern, as facts. Hospital beds standing and free, whether a healer
+     * staffs them, whether the temple door stands open, how many citizens
+     * are abed injured right now, and the tavern's presence/state/operator.
+     * Reported, never gated: under the settled recovery law a town with no
+     * hospital is viable — slower and more fragile, not broken.
+     */
+    public record CareNeed(int hospitalBeds, int hospitalBedsFree, boolean healerStaffed,
+                           boolean templePath, int injuredCitizens,
+                           boolean tavernPresent, boolean tavernOpen, String tavernOperator) {
+        public boolean anyCare() { return hospitalBeds > 0 || templePath; }
+    }
+
+    /**
+     * The lodging section (§69, 1.5.34): the town's tourist lodging as
+     * facts — a hotel standing (and its rooms + operator), how many
+     * B&Bs stand open and who keeps them, tonight's occupancy
+     * (lodged / capacity), and lifetime guest-nights. Reported, never
+     * gated, exactly like Care: a lodging-less town is a town whose
+     * visitors sleep informal, not an unmet need — the Report's
+     * allMet verdict ignores it.
+     */
+    public record LodgingNeed(boolean hotelStanding, int hotelRooms, String hotelOperator,
+                              int bnbCount, int bnbOpen, List<String> bnbKeepers,
+                              int capacity, int lodgedTonight, int guestNights) {
+        public static LodgingNeed none() { return new LodgingNeed(false, 0, "", 0, 0, List.of(), 0, 0, 0); }
+        public boolean anyLodging() { return hotelStanding || bnbCount > 0; }
+    }
+
     /** The whole rollup for one town. */
     public record Report(String townName, String factionName,
                          List<ProjectNeed> activeProjects, List<ProjectNeed> queuedProjects,
-                         FoodNeed food, MoneyNeed money) {
+                         FoodNeed food, MoneyNeed money, CareNeed care, LodgingNeed lodging) {
+        /** Pre-§69 shape: no lodging section (reads as no lodging). */
+        public Report(String townName, String factionName,
+                      List<ProjectNeed> activeProjects, List<ProjectNeed> queuedProjects,
+                      FoodNeed food, MoneyNeed money, CareNeed care) {
+            this(townName, factionName, activeProjects, queuedProjects, food, money, care, LodgingNeed.none());
+        }
         public List<ProjectNeed> allProjects() {
             List<ProjectNeed> out = new ArrayList<>(activeProjects);
             out.addAll(queuedProjects);

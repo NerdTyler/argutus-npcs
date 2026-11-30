@@ -28,6 +28,10 @@ public final class BuildingValidator {
             case "TEMPLE", "SHRINE", "CATHEDRAL" -> Set.of("altar");
             case "PORT" -> Set.of("dock");
             case "EMBASSY" -> Set.of("desk", "banner", "archive");
+            // §68 (1.5.34, S9): the ruler's seat needs its office — a desk point
+            // (the counter/desk-row interior in the validator's vocabulary);
+            // its bed is judged by designationUnitsOk below.
+            case "RULERS_SEAT" -> Set.of("desk");
             default -> Set.of();
         };
     }
@@ -66,6 +70,17 @@ public final class BuildingValidator {
             case "PRISON", "JAIL" -> counts.getOrDefault("cells", 0);
             case "SCHOOL" -> counts.getOrDefault("desks", 0);
             case "CITIZEN_HOUSE", "HUT" -> counts.getOrDefault("beds", 0);
+            // §68 (1.5.34, S9): a designated apartment's capacity IS its bed
+            // count, like a designated hospital's; the seat's is its bed too.
+            case "APARTMENT_BLOCK", "RULERS_SEAT" -> counts.getOrDefault("beds", 0);
+            // §66 (1.5.24): a designated hospital's capacity IS its bed count;
+            // a designated tavern's capacity is its seating (the seats count).
+            case "HOSPITAL" -> counts.getOrDefault("beds", 0);
+            // §69 (1.5.34, L2): a designated hotel's capacity is its counted
+            // beds, like a designated hospital's; LodgingMath clamps the
+            // counted beds into the rooms band (min 4, cap 12) at read time.
+            case "HOTEL" -> counts.getOrDefault("beds", 0);
+            case "TAVERN" -> counts.getOrDefault("seats", 0);
             case "TEMPLE", "SHRINE", "CATHEDRAL" -> Math.max(1, counts.getOrDefault("seats", 0));
             default -> 0;
         };
@@ -79,6 +94,29 @@ public final class BuildingValidator {
     public static double prisonSecurity(double avgWallStrength, boolean cellsSeparated, boolean guardPost) {
         double s = avgWallStrength * 0.6 + (cellsSeparated ? 0.2 : 0) + (guardPost ? 0.15 : 0);
         return Math.min(MAX_SECURITY, Math.max(0.05, s));
+    }
+
+    /**
+     * §68 (1.5.34, S9): the unit-count truth of a designation — an
+     * APARTMENT_BLOCK designation must actually hold the 6 units its
+     * template promises (beds read from the structure, the house rule),
+     * and a RULERS_SEAT must hold at least one bed (the residence) —
+     * its desk is a required point above. Other types carry no
+     * unit-count condition. Returns a refusal line, or null when the
+     * structure holds what the template promises.
+     */
+    public static String designationUnitsError(String type, Map<String, Integer> counts) {
+        int beds = counts == null ? 0 : counts.getOrDefault("beds", 0);
+        return switch (type == null ? "" : type.toUpperCase()) {
+            case "APARTMENT_BLOCK" -> beds >= PropertyMath.unitsForTemplate("APARTMENT_BLOCK") ? null
+                    : "An apartment block must hold its 6 units — found " + beds + " bed(s) in the footprint";
+            case "RULERS_SEAT" -> beds >= 1 ? null
+                    : "The ruler's seat needs a bed in its residence wing — found none in the footprint";
+            case "HOTEL" -> beds >= LodgingMath.DESIGNATED_HOTEL_MIN_ROOMS ? null
+                    : "A hotel must hold at least " + LodgingMath.DESIGNATED_HOTEL_MIN_ROOMS
+                            + " guest beds — found " + beds + " bed(s) in the footprint";
+            default -> null;
+        };
     }
 
     /** Designation rights: leader/officer of the owning faction, or company officer on its tenancy. */

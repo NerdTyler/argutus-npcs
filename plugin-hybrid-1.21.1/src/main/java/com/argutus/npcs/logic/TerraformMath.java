@@ -59,6 +59,20 @@ public final class TerraformMath {
     public static final Set<String> NEVER_REMOVE = Set.of("BEDROCK", "WATER", "LAVA");
 
     /**
+     * Vegetation the ground scan looks through — hoisted here in
+     * §70 (1.5.34) from SitePrep's private copy so prep and the
+     * build step's per-cell foliage clearing read ONE definition
+     * (the §70.3 shared foliage set lives in BuildMath, built on
+     * this list + the whitelist's natural logs/leaves).
+     */
+    public static final Set<String> VEGETATION = Set.of(
+            "SHORT_GRASS", "TALL_GRASS", "FERN", "LARGE_FERN", "DEAD_BUSH", "SNOW",
+            "DANDELION", "POPPY", "BLUE_ORCHID", "ALLIUM", "AZURE_BLUET", "RED_TULIP",
+            "ORANGE_TULIP", "WHITE_TULIP", "PINK_TULIP", "OXEYE_DAISY", "CORNFLOWER",
+            "LILY_OF_THE_VALLEY", "SUNFLOWER", "LILAC", "ROSE_BUSH", "PEONY",
+            "TORCHFLOWER", "PITCHER_PLANT", "VINE", "GLOW_LICHEN", "SWEET_BERRY_BUSH");
+
+    /**
      * Default removable naturals (config director.terraform.whitelist
      * replaces this list wholesale when present). Logs and leaves of
      * every natural wood type; stripped logs are NOT natural (an axe

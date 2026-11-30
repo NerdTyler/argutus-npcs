@@ -22,6 +22,17 @@ public final class Templates {
             case "MARKET_STALL" -> new int[]{3, 3, 2};
             case "WATCHTOWER" -> new int[]{3, 3, 6};
             case "WAREHOUSE" -> new int[]{7, 7, 4};
+            // §66 (1.5.24): HOSPITAL — a ward hall on the town-hall footprint;
+            // TAVERN — a broad low hall, one step up from a shop.
+            case "HOSPITAL" -> new int[]{9, 7, 4};
+            // §69 (1.5.34): HOTEL — the town's grand commercial house, 13×9×5.
+            case "HOTEL" -> new int[]{13, 9, 5};
+            case "TAVERN" -> new int[]{7, 5, 3};
+            // §68 (1.5.34): APARTMENT_BLOCK — an 11×9 two-storey shell, wall
+            // height 5 (≈390 layout blocks, 6 units); RULERS_SEAT — the
+            // TOWN_HALL/HOSPITAL 9×7×4 shell (≈245 blocks, 1 reserved unit).
+            case "APARTMENT_BLOCK" -> new int[]{11, 9, 5};
+            case "RULERS_SEAT" -> new int[]{9, 7, 4};
             case "TOWN_HALL", "MARKET_HALL", "PORT" -> new int[]{9, 7, 4};
             // v1.1 catalog (Tyler 2026-11-27): SCHOOL (education), SHRINE/CATHEDRAL
             // (churches — TEMPLE already above; Faith registers holy-site tiers),
@@ -77,6 +88,44 @@ public final class Templates {
         }
         if (template.equals("WATCHTOWER")) {
             out.add("1," + (h + 2) + ",1,TORCH");
+        }
+        // §66 (1.5.24): the ward's bed pairs (the white/red wool reads as bedding,
+        // the same convention as the citizen houses) and the tavern's working
+        // heart — barrels and a brewing stand behind the counter row.
+        if (template.equals("HOSPITAL")) {
+            out.add("1,1,3,WHITE_WOOL"); out.add("2,1,3,RED_WOOL");
+            out.add("1,1,5,WHITE_WOOL"); out.add("2,1,5,RED_WOOL");
+            out.add((w - 3) + ",1,3,WHITE_WOOL"); out.add((w - 2) + ",1,3,RED_WOOL");
+            out.add((w - 3) + ",1,5,WHITE_WOOL"); out.add((w - 2) + ",1,5,RED_WOOL");
+        }
+        // §68 (1.5.34): the apartment's bed pairs (the house/ward wool
+        // convention, three pairs for six units) and the seat's residence
+        // wing — a bed pair beside the counter row that reads as the
+        // office's desk front (S3: the office is part of the floor plan).
+        if (template.equals("APARTMENT_BLOCK")) {
+            out.add("1,1,3,WHITE_WOOL"); out.add("2,1,3,RED_WOOL");
+            out.add("1,1,5,WHITE_WOOL"); out.add("2,1,5,RED_WOOL");
+            out.add((w - 3) + ",1,3,WHITE_WOOL"); out.add((w - 2) + ",1,3,RED_WOOL");
+            out.add((w - 3) + ",1,5,WHITE_WOOL"); out.add((w - 2) + ",1,5,RED_WOOL");
+        }
+        if (template.equals("RULERS_SEAT")) {
+            out.add("1,1,3,WHITE_WOOL"); out.add("2,1,3,RED_WOOL");
+            out.add("1,1,5,WHITE_WOOL"); out.add("2,1,5,RED_WOOL");
+        }
+        // §69 (1.5.34): the hotel's guest-room bed pairs — four pairs for
+        // eight guest rooms, the house/ward wool convention at hotel scale.
+        if (template.equals("HOTEL")) {
+            out.add("1,1,3,WHITE_WOOL"); out.add("2,1,3,RED_WOOL");
+            out.add("1,1,5,WHITE_WOOL"); out.add("2,1,5,RED_WOOL");
+            out.add("1,1,7,WHITE_WOOL"); out.add("2,1,7,RED_WOOL");
+            out.add((w - 3) + ",1,3,WHITE_WOOL"); out.add((w - 2) + ",1,3,RED_WOOL");
+            out.add((w - 3) + ",1,5,WHITE_WOOL"); out.add((w - 2) + ",1,5,RED_WOOL");
+            out.add((w - 3) + ",1,7,WHITE_WOOL"); out.add((w - 2) + ",1,7,RED_WOOL");
+        }
+        if (template.equals("TAVERN")) {
+            out.add("1,1," + (d - 2) + ",BARREL");
+            out.add((w - 2) + ",1," + (d - 2) + ",BARREL");
+            out.add((w / 2) + ",1," + (d - 2) + ",BREWING_STAND");
         }
         return out;
     }
