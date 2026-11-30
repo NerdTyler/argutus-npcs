@@ -45,13 +45,8 @@ import java.util.logging.Logger;
  */
 public final class SitePrep {
 
-    /** Vegetation the ground scan looks through (mirrors BuildEngine's replaceable set + snow layer). */
-    private static final Set<String> VEGETATION = Set.of(
-            "SHORT_GRASS", "TALL_GRASS", "FERN", "LARGE_FERN", "DEAD_BUSH", "SNOW",
-            "DANDELION", "POPPY", "BLUE_ORCHID", "ALLIUM", "AZURE_BLUET", "RED_TULIP",
-            "ORANGE_TULIP", "WHITE_TULIP", "PINK_TULIP", "OXEYE_DAISY", "CORNFLOWER",
-            "LILY_OF_THE_VALLEY", "SUNFLOWER", "LILAC", "ROSE_BUSH", "PEONY",
-            "TORCHFLOWER", "PITCHER_PLANT", "VINE", "GLOW_LICHEN", "SWEET_BERRY_BUSH");
+    /** Vegetation the ground scan looks through — §70 (1.5.34) hoisted the set to TerraformMath.VEGETATION (one definition, shared with the build step). */
+    private static final Set<String> VEGETATION = TerraformMath.VEGETATION;
 
     private final JavaPlugin plugin;
     private final Logger logger;
@@ -344,6 +339,35 @@ public final class SitePrep {
                 ctx.world.dropItemNaturally(dropAt, new ItemStack(mat, left)); // logs are worth dropping; earth vanishes
             }
         });
+    }
+
+    // ------------------------------------------------------------ §70 per-step foliage gate (1.5.34)
+
+    /** §70.3: the terraform master switch + the faction's own toggle — a faction that turned prep off gets pending foliage, not a builder who fells against orders. */
+    public boolean terraformOn(FactionsHook.FactionInfo f) {
+        if (f == null || !masterOn()) return false;
+        return terraformToggle == null || terraformToggle.apply(f.id());
+    }
+
+    /** §70.3: at least one protection layer can judge cells in this world (prep's posture: protection is not optional). */
+    public boolean protectionReady(FactionsHook.FactionInfo f, World world) {
+        if (f == null || world == null) return false;
+        boolean registryActive = registryWanted() && core != null && core.available();
+        boolean seedActive = seedWanted() && oracle.available(world);
+        return registryActive || seedActive;
+    }
+
+    /**
+     * §70.3: TerraformMath's removal verdict for ONE cell, judged
+     * with the project's faction facts — the same predicate prep
+     * uses, per step. Null = the cell may be cleared; any non-null
+     * reason (including NO_PROTECTION_LAYER when the gate stands
+     * down) means the entry pends as held, never a halt.
+     */
+    public String foliageRejection(FactionsHook.FactionInfo f, World world, int x, int y, int z) {
+        Ctx ctx = gate(f, world);
+        if (ctx == null) return "NO_PROTECTION_LAYER";
+        return TerraformMath.removalRejection(ctx.facts(x, y, z), ctx.whitelist, ctx.registryActive, ctx.seedActive);
     }
 
     // ------------------------------------------------------------ entry points

@@ -288,6 +288,7 @@ public final class MercCommand implements CommandExecutor, TabCompleter {
         s.sendMessage("§eArgutus Mercenaries (§29) — one board, one law, posted prices");
         s.sendMessage("/merc — the board (GUI) · /merc board — the board as text");
         s.sendMessage("/merc hire <band> <garrison|field|escort|bodyguard> <days> [target] [roe] — sign at the posted price");
+        s.sendMessage("/merc fleet <band> <blockade|convoy|portguard> <days> [enemy faction] — naval service (§29.11; the board's Fleet buttons sign the same)");
         s.sendMessage("/merc renew <contract> <days> · /merc release <contract> · /merc contracts — yours, both directions");
         s.sendMessage("/merc join <band> · /merc leave · /merc standing · /merc calls · /merc answer — sell your sword (§29.6)");
         s.sendMessage("/merc found <name> — found your own band (§29.10); it never touches your company membership");
@@ -329,39 +330,113 @@ public final class MercCommand implements CommandExecutor, TabCompleter {
         p.sendMessage(err == null ? "§aFleet service signed. " + merc.displayName(b) + " sails for you — unpaid, they sail HOME, and the debt is public (§29.11)." : "§c" + err);
     }
 
+    /** §67 addendum 3 (1.5.28, FA-8): band completion offers BOTH forms the
+     *  parser resolves — the id and the name (spaces as underscores, the
+     *  bandArg convention) — for every band that isn't dissolved. */
+    private List<String> bandCompletions() {
+        List<String> out = new ArrayList<>();
+        for (var b : mercStore().bands.values()) {
+            if ("DISSOLVED".equals(b.state)) continue;
+            out.add(b.id);
+            if (b.name != null && !b.name.isBlank()) out.add(b.name.replace(' ', '_'));
+        }
+        return out;
+    }
+
+    /** §67 addendum 3 (1.5.28, FA-8): the caller's own hirer identities —
+     *  the principals renewContract/releaseContract will accept from them
+     *  (the manager re-judges the hirer at execution; completion offers
+     *  exactly the contracts one of these principals signed). */
+    private List<String[]> hirerIdentities(Player p) {
+        List<String[]> out = new ArrayList<>();
+        out.add(new String[]{"PLAYER", p.getUniqueId().toString()});
+        if (manager.factions().available()) {
+            var f = manager.factions().factionOf(p.getUniqueId());
+            if (f != null) out.add(new String[]{"FACTION", f.id().toString()});
+        }
+        if (manager.companies().available()) {
+            var co = manager.companies().companyOf(p.getUniqueId());
+            if (co != null) out.add(new String[]{"COMPANY", co.id().toString()});
+        }
+        return out;
+    }
+
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         if (args.length == 1) return List.of("board", "hire", "fleet", "renew", "release", "contracts", "join", "leave", "standing",
                 "calls", "answer", "accept-captain", "offers", "accept", "decline", "found", "band", "status", "help");
-        if (args.length == 2 && args[0].equalsIgnoreCase("hire")) {
-            List<String> out = new ArrayList<>();
-            for (var b : mercStore().bands.values()) if (!"DISSOLVED".equals(b.state)) out.add(b.id);
-            return out;
-        }
+        if (args.length == 2 && args[0].equalsIgnoreCase("hire")) return bandCompletions();
         if (args.length == 3 && args[0].equalsIgnoreCase("hire")) return List.of("garrison", "field", "escort", "bodyguard");
-        if (args.length == 2 && args[0].equalsIgnoreCase("fleet")) {
+        // §67 addendum 3 (1.5.28, FA-8): hire target (arg 5) by contract type —
+        // field names its enemy faction, garrison one of your faction's claim
+        // keys; escort's target is free route text and bodyguard has none.
+        if (args.length == 5 && args[0].equalsIgnoreCase("hire") && sender instanceof Player hp) {
             List<String> out = new ArrayList<>();
-            for (var b : mercStore().bands.values()) if (!"DISSOLVED".equals(b.state)) out.add(b.id);
+            if (args[2].equalsIgnoreCase("field") && manager.factions().available())
+                for (var f : manager.factions().allFactions()) out.add(f.name());
+            else if (args[2].equalsIgnoreCase("garrison") && manager.factions().available()) {
+                var f = manager.factions().factionOf(hp.getUniqueId());
+                if (f != null) out.addAll(manager.factions().claimKeys(f.id()));
+            }
             return out;
         }
+        // §67 addendum 3 (1.5.28, FA-8): the ROE slot — the parser reads the
+        // LAST argument as the ROE whenever one is present; field targets are
+        // multi-token names, so their continuation rides along here too.
+        if (args.length >= 6 && args[0].equalsIgnoreCase("hire")) {
+            List<String> out = new ArrayList<>(List.of("WEAPONS_FREE", "SOLDIERS_ONLY", "CAPTURE_PREFERRED"));
+            if (args[2].equalsIgnoreCase("field") && manager.factions().available())
+                for (var f : manager.factions().allFactions()) out.add(f.name());
+            return out;
+        }
+        if (args.length == 2 && args[0].equalsIgnoreCase("fleet")) return bandCompletions();
         if (args.length == 3 && args[0].equalsIgnoreCase("fleet")) return List.of("blockade", "convoy", "portguard");
+        if (args.length == 5 && args[0].equalsIgnoreCase("fleet") && args[2].equalsIgnoreCase("blockade")
+                && manager.factions().available()) {
+            List<String> out = new ArrayList<>();
+            for (var f : manager.factions().allFactions()) out.add(f.name());
+            return out;
+        }
         if (args.length == 2 && (args[0].equalsIgnoreCase("renew") || args[0].equalsIgnoreCase("release"))) {
+            // §67 addendum 3 (1.5.28, FA-8): scoped to the caller's actionable
+            // set — live contracts signed by one of the caller's own principals.
             List<String> out = new ArrayList<>();
-            for (var c : mercStore().contracts.values()) if (c.live()) out.add(c.id);
+            if (sender instanceof Player cp) {
+                var ids = hirerIdentities(cp);
+                for (var c : mercStore().contracts.values()) {
+                    if (!c.live()) continue;
+                    for (String[] id : ids) if (id[0].equals(c.hirerKind) && id[1].equals(c.hirerId)) { out.add(c.id); break; }
+                }
+            }
             return out;
         }
-        if (args.length == 2 && args[0].equalsIgnoreCase("join")) {
-            List<String> out = new ArrayList<>();
-            for (var b : mercStore().bands.values()) if (!"DISSOLVED".equals(b.state)) out.add(b.id);
-            return out;
-        }
+        if (args.length == 2 && args[0].equalsIgnoreCase("join")) return bandCompletions();
         if (args.length == 2 && (args[0].equalsIgnoreCase("accept") || args[0].equalsIgnoreCase("decline"))) {
+            // §67 addendum 3 (1.5.28, FA-8): only the caller's own band's
+            // PENDING offers — the set /merc offers lists and answerOffer accepts.
             List<String> out = new ArrayList<>();
-            for (var o : mercStore().offers) if ("PENDING".equals(o.state)) out.add(o.id);
+            if (sender instanceof Player cp) {
+                var b = merc.bandCaptainedBy(cp);
+                if (b != null) for (var o : mercStore().offers)
+                    if (o.bandId.equals(b.id) && "PENDING".equals(o.state)) out.add(o.id);
+            }
             return out;
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("band")) return List.of("recruit", "officer", "release", "depose", "vote", "disband");
         if (args.length == 3 && args[0].equalsIgnoreCase("band") && args[1].equalsIgnoreCase("vote")) return List.of("yes", "no");
+        // 1.5.27 (PD-5): officer/release take a member name — offer the same
+        // names the manager calls resolve (officer: sellswords + citizen roster;
+        // release: sellsword members only, exactly as captainReleaseMember reads).
+        if (args.length == 3 && args[0].equalsIgnoreCase("band")
+                && (args[1].equalsIgnoreCase("officer") || args[1].equalsIgnoreCase("release")) && sender instanceof Player cp) {
+            var b = merc.bandCaptainedBy(cp);
+            if (b == null) return List.of();
+            List<String> out = new ArrayList<>();
+            for (var m : mercStore().membersOf(b.id)) out.add(m.name);
+            if (args[1].equalsIgnoreCase("officer"))
+                for (String cid : b.roster) { var r = manager.recordById(cid); if (r != null) out.add(r.name()); }
+            return out;
+        }
         return List.of();
     }
 }
