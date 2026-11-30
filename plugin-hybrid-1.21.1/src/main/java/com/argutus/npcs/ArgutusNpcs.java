@@ -42,6 +42,9 @@ public final class ArgutusNpcs extends JavaPlugin {
         boolean faithOk = faith.available();
         manager = new NpcManager(this, factions, companies, faith);
         manager.enable();
+        // §72 (1.5.34): the contribution goods rail — a fail-closed chest listener on the
+        // towns' designated stores (player hands only; protection untouched, never un-cancels).
+        getServer().getPluginManager().registerEvents(new ContributionChestListener(manager), this);
         NpcHub hub = new NpcHub(manager);
         getServer().getPluginManager().registerEvents(hub, this);
         // §67 (1.5.25): the chat-prompt listener — GUI doors that need a typed name

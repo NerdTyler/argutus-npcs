@@ -13100,3 +13100,287 @@ Version unchanged at 1.5.34 / 1.5.34-hybrid1. NOT staged and
 NOT deployed — §71 is stage four of the 1.5.34 wave; the
 cumulative set stages at the wave's end on Tyler's order.
 No GitHub push.
+
+## 72. Contribution log + loyalty bonuses — the city remembers, and thanks (NPCs 1.5.34 / 1.5.34-hybrid1, 2026-11-30, BUILT — final stage of the 1.5.34 wave; the wave's cumulative staging follows this section)
+
+Tyler's order (main chat, 2026-11-29 18:36 EST): "start having
+the cities log it and give out bonus's for loyalty, even just
+putting stuff in the chest for the city or faction to sell."
+The design brief (CONTRIBUTION-LOYALTY-DESIGN.md) is folded in
+here as built. **Settled questions (Tyler's "finish it all",
+2026-11-30): Q1 — titles inherit §71's: the §41 words
+(Benefactor · Patron · Pillar · Founder) on the shared ladder
+250 / 1,000 / 2,500 / 7,500 cumulative credited value,
+delegated to CompanyDonorMath.titleFor so the vocabulary
+cannot drift. Q2 — the bonus rate is FLAT 10%; the bend lives
+in eligibility, destination and framing. Q3 — standing is
+PER-FACTION; the per-town memory of each act lives in the
+faction's activity book, naming the town.**
+
+### 72.1 The book — a third ledger, one reading
+
+DirectorEntry gains `contributors` (player UUID →
+{name, value, acts, first, unbonused, net, capday, capused}),
+persisted in npc-factions.yml beside the untouched §41
+`donors` and §71 `companyDonors`; pre-1.5.34 books load
+absent = empty. Pure logic in the new ContributorMath (the
+brief's "ContributionMath" name is taken by §25's Phase 9
+membership scoring, which is not bent either — named here so
+the divergence is on the record). PLAYERS only: citizens
+cannot contribute (no citizen has a deposit act; the Director
+never books contributions for itself, its citizens, or its
+state companies), and companies are never in this ledger.
+One merged reading, NpcManager.contributionRollLines: §72
+player contributors and §71 company donors in ONE value
+ordering (value descending, first-gift seniority breaks
+ties), each line carrying its species in its verb —
+"<Title> <name> — <value> contributed" (player) /
+"<Title> <Company> — <total> given" (§71's line, unchanged).
+The reading prints as a "Contributions:" section under the
+rolls on TownHub town detail, /town info, and the Director
+briefing — one provider, both legs (§67 law). §71's own
+framed Company Roll section keeps its §71 surfaces beside it.
+
+### 72.2 The goods rail — putting stuff in the chest counts
+
+A new ContributionChestListener (registered in ArgutusNpcs)
+observes the towns' designated stores — the material AND
+food refs resolved through TownStore.storeFor(t) per town;
+household stores are not town stores. It observes at HIGHEST
+with ignoreCancelled=true and NEVER un-cancels: Factions'
+claim protection decides who may open the chest at all, and
+§72 credits only deposits the world already allowed. The
+pure classifier ContributionChestMath is fail-closed (any
+action it does not recognize credits NOTHING): cursor
+placements (PLACE_ALL/ONE/SOME) credit the placed count;
+shift-click from the player's inventory credits what
+actually lands, computed from the pre-click chest (space
+from existing stacks + empty slots; a full chest credits 0);
+drags credit per-slot deltas (new − old over the store's raw
+slots), exact by construction; swaps and hotbar swaps net
+both directions in the same event; pickups, COLLECT_TO_CURSOR
+and shift-click OUT are withdrawals feeding the netting.
+Hoppers, droppers, other plugins and the Director's own
+hauls have no player and credit nothing —
+InventoryMoveItemEvent is never read (pinned by the
+listener's handler list). Settled fact respected: no test or
+default makes one chest both material and food for the same
+town — the §50 surplus exporter reads the material chest and
+prices everything in it; §72 does not change store
+designation.
+
+### 72.3 Valuation — deposit-time market value
+
+A goods contribution books at DEPOSIT-TIME market value
+through the shipped §50 layer — the manager's marketReference
+(live MarketPriceHook price → the daily snapshot shadow →
+no price), canonical name mapping inherited from the hook
+(WOOL → WHITE_WOOL) — at the moment the items land, credited
+at FULL market reference, NOT the 0.5 export rate (the gift
+measures what it is worth to the town: consumed goods
+displace purchases at or above reference; only the surplus
+slice ever realizes 0.5×). Unpriced materials book at 0 and
+are still logged (activity entry + netting state + the
+feedback line's "the market prices it at nothing") — no
+FLAT_REFERENCE floor is invented for honour.
+
+### 72.4 Anti-cycling — high-water netting + the daily cap
+
+Per (faction, giver, material), the contributor record's
+`net` map holds {deposited, withdrawn, highwater}: credited
+value books ONLY on the amount by which the giver's net
+position (deposited − withdrawn) rises ABOVE its previous
+highwater, priced at that moment's reference. A withdrawal
+never un-books value already credited (the gift stood) — but
+re-depositing the same goods refills toward the highwater
+and books exactly 0 until genuinely new goods push past it.
+Town consumption (the exporter selling, BuildEngine
+consuming, citizens eating) is not a withdrawal and never
+touches a giver's counters. A withdrawal that drops a net
+position below its highwater logs a RECLAIMED activity
+entry — the book remembers both directions. Backstop:
+credited GOODS value per giver per faction is capped per
+day (director.contribution.daily-value-cap, default 500);
+deposits past the cap still land and advance the netting,
+booking 0 further credit that day. Coin gifts are exempt —
+coin cannot cycle. The named residual hole stands as the
+brief left it (two colluding insiders; bounded by the cap
+and visible in the book); no cross-player stock provenance
+was invented.
+
+### 72.5 The bonus engine — loyalty, paid weekly, in coin
+
+On the weekly beat (loyaltyBonusDaily, in the daily cycle
+beside the §71 assessment beat, judged when dayIndex % 7
+== 0), each contributor with unbonused ≥ 50
+(director.loyalty-bonus.min-unbonused) is due rate ×
+unbonused from LoyaltyBonusMath's table (config family
+director.loyalty-bonus.<gov-id>.{rate, eligibility,
+destination, adherent-split}, key-by-key fallback). Payment
+rides the shipped offline-deposit seam (the §51 settlement
+sweep's economy().depositPlayer), treasury-funded through
+Factions' treasuryWithdraw; the accumulator zeroes ONLY on
+a successful deposit — a failed payment refunds the treasury
+whole and retries next beat, never double-pays. Milestone
+payments at ladder crossings are REJECTED (the weekly
+percentage already pays on the same value): a crossing is
+marked where it happens — a CONTRIBUTION_MILESTONE activity
+entry and a Director briefing line. Perks are REJECTED for
+v1 (no rent relief, no purchase priority, no fee waivers —
+coin only, as the brief ruled). **Companies are NOT bonused
+— §71's wall:** the engine reads ONLY §72's contributors; a
+§71 gift "comes back never," and a company's reward is its
+standing on the roll.
+
+### 72.6 The government bend — the eleven rows
+
+Posture reads the RECEIVING faction's government. The rate
+is flat 10% on every row but the Theocracy's split:
+
+| Gov | Eligibility | Destination | Framing |
+|---|---|---|---|
+| Republic | everyone | coin | fully public — bonus lines print on the public register beside the gifts |
+| Fascist | faction MEMBERS only (foreign gifts book, never bonused) | coin | "The State's gratitude" |
+| Monarchy | everyone | coin | royal bounty, paid in the crown's name |
+| Theocracy | everyone, SPLIT: state-faith adherents 10%, others 5% (adherence read by §71's state-faith seam) | coin | alms-return |
+| Collective | everyone — NO individual payment | the week's pool deposits into the §52 town pool of the capital town | the commons thanks the commons |
+| Oligarchy | everyone | coin | payments printed on the ranked ledger (the CONTRIBUTION_BONUS activity entry) |
+| Anarchist | — | NONE: no contributor standing kept (activity chronicle only), so no bonus beat runs | mutual aid is its own reward |
+| Warband | everyone | coin | announced gift-exchange |
+| Junta | faction MEMBERS only | coin | council-framed, recorded beside the member's name |
+| Feudal | everyone | coin | the liege's generosity, reported up to the faction book (the activity entry) |
+| Technocracy | everyone | coin, exactly 10%, auto-paid | DATA — the payment line prints the formula's inputs (unbonused × rate = bonus; pool cap) |
+
+### 72.7 §65 agreement — capped three ways, self-suspending
+
+(1) Proportionality: a bonus is at most 10% of value the
+town actually received and still holds un-thanked. (2) The
+weekly pool cap: total bonuses in one beat ≤ 10% of
+(treasury − reserve floor) (director.loyalty-bonus.pool-
+cap-pct, default 10, floor from the shipped dashboard's
+reserveFloor read); if the computed bonuses exceed the
+pool, ALL defer whole — nothing is paid, nothing is zeroed.
+(3) The runway suspension: no beat runs while the faction's
+runway (dashboardFor's SustainabilityMath read) is below
+director.sustainability-runway-days (30, the §65.5
+threshold), and no payment may take the treasury to or
+below the reserve floor. No locked §65 number moves.
+
+### 72.8 Edges and surfaces
+
+**Player coin (the completeness rail):** /town donate
+<town> <amount> (TownCommand, beside /town info) and a
+Donate… action on the TownHub town detail (amount by chat
+prompt) — one manager path, NpcManager.donatePlayer:
+Vault-withdraw the player (real money moves or nothing
+does), treasuryDeposit the town's faction, book at full
+face value; minimum 1; free villages refused (§64's leaning
+stays a faction leader's own hand). Both legs refuse
+identically (no town, amount ≤ 0 / < 1, insufficient balance
+books nothing). Deliberately NOT §71's /donate — two verbs,
+two books. **Foreign generosity books always**; the bonus
+follows the receiving government's eligibility row.
+**Dissolution:** §49/Factions law; §72 adds no erasure.
+**Deposit feedback (§72.10):** one aggregated chat line per
+(player, town) per 10-second window — summed items, credited
+value, standing; withdrawals never trigger it; unpriced
+deposits report the market's nothing inside the same line.
+The activity entry (CONTRIBUTION, amount = credited value)
+books per deposit EVENT — the book is exact even where the
+chat is kind. A giver whose credited goods value in a day
+crosses 100 earns a Director briefing line. **The bonus
+read:** a CONTRIBUTION_BONUS activity entry per payment
+(giver, amount, framing — Technocracy prints the formula's
+inputs); the receiver is told by chat when online, and an
+offline loyalist's deposit lands silently with the entry
+waiting in the book (§51 precedent).
+
+### 72.9 Build record
+
+Files: logic/ContributorMath.java + logic/ContributionChestMath.java
++ logic/LoyaltyBonusMath.java (new, pure),
+ContributionChestListener.java (new; registered in
+ArgutusNpcs.java), store/NpcFactionStore.java (DirectorEntry
+contributors ledger + persistence), NpcManager.java
+(loyaltyPolicyOf, contributionRollLines, donatePlayer,
+recordGoodsDeposit / recordGoodsWithdrawal, the aggregated
+feedback window, markContributionMilestone, loyaltyBonusDaily
+in the daily cycle, briefing Contributions line),
+command/TownCommand.java (/town donate + Contributions
+section + help + completion), gui/TownHub.java (Donate…
+action + Contributions lore), resources/plugin.yml (town
+usage gains donate), resources/config.yml (contribution +
+loyalty-bonus families). Tests: 1013 → **1037 per variant**
+(+24: Section72Test — deposit-time valuation incl. the
+snapshot shadow selection and unpriced-books-0-and-logs, the
+canonical name mapping, high-water netting incl.
+re-deposit = 0 and partial-refill, withdrawal never
+un-booking lifetime value, the 500/day cap at exactly 500
+with coin exempt, ladder boundaries shared with §71, merged
+roll ordering with species verbs, per-faction separation,
+the classifier table incl. full-chest shift-click = 0 and
+exact cursor/drag amounts, bonus math (flat 10%, the 50
+dust minimum, pool cap defer-all, runway suspension, floor
+breach), the eleven-row table verbatim, the Theocracy 10/5
+split, Fascist/Junta member gating, Collective pool routing,
+Anarchist no-standing, companies never in the bonus
+population; ContributionSeamTest — the manager surface
+signatures both legs call, and the listener's handler list
+pinning InventoryMoveItemEvent as never read). Sources
+byte-identical across variants except plugin.yml (version
+line only). Version unchanged at 1.5.34 / 1.5.34-hybrid1 —
+**§72 completes the 1.5.34 wave's SPEC sections (§68–§72);
+the cumulative wave set is staged at staged-wave1/ on
+Tyler's order.** No GitHub push.
+
+### 72.10 Audit-fix addendum — Wave 1 audit (2026-11-30)
+
+A fresh-eyes audit of §§68–72 found three LARGE holes; all
+three are fixed in this addendum, version unchanged at
+1.5.34 / 1.5.34-hybrid1, staged set at staged-wave1/
+replaced. Tests: 1037 → **1044 per variant** (+7 pins).
+Sources byte-identical across variants except plugin.yml
+(version line only). NOT deployed.
+
+- **L1 — §72 Collective loyalty bonus minted money.** The
+  POOL branch of NpcManager.loyaltyBonusDaily credited the
+  capital's §52 town pool with NO treasury debit anywhere.
+  It now withdraws the whole total from the faction treasury
+  FIRST, exactly like the coin branch below it
+  (LoyaltyBonusMath.settlePool is the pure verdict): on
+  withdraw failure nothing moves — no pool credit, no
+  zeroed unbonused accumulators — and the beat retries whole
+  next week. Pins: Section72Test
+  collectivePoolBonusIsPaidFromTheTreasury (treasury debited
+  exactly the credited amount; accumulators zeroed only on
+  success) + collectivePoolBonusWithFailedWithdrawMovesNothing.
+- **L2 — §70 "outside own claims" held class unimplemented.**
+  BuildMath's classifier knew only a DIFFERENT faction's
+  claim, so a solid in an UNCLAIMED footprint cell was
+  cleared in-step instead of pending HELD. The claim fact is
+  now "not the building town's own claim"
+  (BuildMath.outsideOwnClaim, threaded from BuildEngine:
+  claimOwner null OR foreign ⇒ outside): unclaimed and
+  foreign cells pend HELD with the obstruction named (held
+  reason OUTSIDE_OWN_CLAIM); own-claim cells keep the
+  shipped FOLIAGE/CLEAR/OPEN behaviour. Pins: Section70Test
+  P8b (unclaimed solid HELD, named) + P8c (own claim CLEARs,
+  foreign still HELD); P8's held-reason assertion corrected
+  to the renamed class, verdict unchanged.
+- **L3 — §68 seat guard scoped per-world, not per-town.**
+  SeatMath.seatStanding counted ANY unstamped seat against
+  every capital-scope query and never read faction-id, so
+  one faction's designated seat blocked all other factions'
+  designations and every other capital's Director seat
+  start. The verdict now keys on the town and its faction:
+  a seat counts against a town when its town-id stamp equals
+  the town's id, or it is an unstamped (designated) seat
+  whose faction-id is the town's owning faction AND the
+  town is that faction's capital; the designate leg
+  (NpcManager.designateBuilding) judges the designating
+  faction's OWN capital, not global scope. Pins:
+  Section68Test twoFactionsCanEachDesignateASeat +
+  oneTownCannotGainASecondSeatViaThePlannerPath +
+  oneTownCannotGainASecondSeatViaDesignation; the
+  seatStandingScopes unstamped assertions corrected to the
+  per-faction scope (they had encoded the bug).
