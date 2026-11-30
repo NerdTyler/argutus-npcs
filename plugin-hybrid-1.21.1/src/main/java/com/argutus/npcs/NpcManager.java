@@ -5271,6 +5271,18 @@ public final class NpcManager implements Listener {
         for (var proj : queue) {
             if (proj.shortfall().isEmpty()) continue;
             var first = proj.shortfall().entrySet().iterator().next();
+            // §50 hotfix (1.5.35): resolve the raw bill key through the ONE shared
+            // resolver BEFORE any money moves — a variant-FAMILY key (WOOL, which
+            // is not a Material in either target API) posts one contract per
+            // concrete layout variant with the plan's counts; an unresolvable key
+            // posts NOTHING for the entry and logs SEVERE naming template + key.
+            var plan = com.argutus.npcs.logic.MaterialVariants.planEntry(proj.template(),
+                    build.queueGovFor(f, null), first.getKey(), first.getValue());
+            if (!plan.severes().isEmpty()) {
+                for (String sev : plan.severes()) plugin.getLogger().severe(sev);
+                return;
+            }
+            if (plan.posts().isEmpty()) return;
             double reward = Math.min(plugin.getConfig().getDouble("director.material-contract-cap", 200), first.getValue() * 2.0);
             // §52 (1.5.15): the project's player escrow spends FIRST — budget gates and the
             // treasury only ever see the unfunded remainder; a failed post refunds both sides.
@@ -5289,21 +5301,42 @@ public final class NpcManager implements Listener {
                 if (escrow != null) PropertyData.escrowRefundDraw(escrow, drawn);
                 return;
             }
-            UUID ct = companies.postDeliveryContract("FACTION", f.id(), f.name(), f.governmentId(),
-                    first.getKey(), first.getValue(), "Director materials for " + proj.template() + " in " + f.name(), reward, 72);
-            if (ct == null) {
+            // One contract per resolved concrete line; the total reward splits
+            // across the lines by quantity, and a failed line refunds exactly
+            // its own treasury/escrow shares (a total failure refunds all,
+            // exactly as the single-contract path did).
+            var shares = com.argutus.npcs.logic.MaterialVariants.splitReward(reward, plan.posts());
+            double refunded = 0;
+            int postedCount = 0;
+            for (int i = 0; i < plan.posts().size(); i++) {
+                var line = plan.posts().get(i);
+                double lineReward = shares.get(i);
+                UUID ct = companies.postDeliveryContract("FACTION", f.id(), f.name(), f.governmentId(),
+                        line.item(), line.qty(), "Director materials for " + proj.template() + " in " + f.name(), lineReward, 72);
+                if (ct == null) { refunded += lineReward; continue; }
+                stampDirectorContract(ct, f, "material");
+                postedCount++;
+                if (entry != null) {
+                    NpcFactionStore.logActivity(entry, town.dayIndex, "POST_BUY_CONTRACT", lineReward,
+                            "Materials for " + proj.template() + ": " + line.qty() + " " + line.item(), "CONTRACT", ct.toString());
+                } else if (npcEntry != null) {
+                    NpcFactionStore.logFaction(npcEntry, town.dayIndex, "Posted a materials contract for " + proj.template() + " (" + line.qty() + " " + line.item() + ").");
+                }
+            }
+            if (postedCount == 0) {
                 if (treasuryDue > 0) factions.treasuryDeposit(f.id(), treasuryDue);
                 if (escrow != null) PropertyData.escrowRefundDraw(escrow, drawn);
                 return;
             }
-            stampDirectorContract(ct, f, "material");
-            if (entry != null) {
-                entry.spentToday += treasuryDue;
-                NpcFactionStore.logActivity(entry, town.dayIndex, "POST_BUY_CONTRACT", reward,
-                        "Materials for " + proj.template() + ": " + first.getValue() + " " + first.getKey(), "CONTRACT", ct.toString());
-            } else if (npcEntry != null) {
-                NpcFactionStore.logFaction(npcEntry, town.dayIndex, "Posted a materials contract for " + proj.template() + " (" + first.getValue() + " " + first.getKey() + ").");
+            double spent = treasuryDue;
+            if (refunded > 0 && reward > 0) {
+                double tShare = treasuryDue * refunded / reward;
+                double eShare = drawn * refunded / reward;
+                if (tShare > 0) factions.treasuryDeposit(f.id(), tShare);
+                if (escrow != null && eShare > 0) PropertyData.escrowRefundDraw(escrow, eShare);
+                spent = treasuryDue - tShare;
             }
+            if (entry != null) entry.spentToday += spent;
             return;
         }
     }
