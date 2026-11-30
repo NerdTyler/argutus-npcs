@@ -130,6 +130,74 @@ public final class SiteSurvey {
         return scanColumn(w, x, z).groundY();
     }
 
+    // ------------------------------------------------------------ plot sampling (§47)
+
+    /** Natural ground materials — the pre-§47 planner's natural-top set, read as GROUND after the scan steps through cover. */
+    private static final Set<String> NATURAL_GROUND = Set.of("GRASS_BLOCK", "DIRT", "COARSE_DIRT", "ROOTED_DIRT",
+            "PODZOL", "MYCELIUM", "STONE", "ANDESITE", "DIORITE", "GRANITE", "GRAVEL", "SAND", "RED_SAND",
+            "SANDSTONE", "RED_SANDSTONE", "SNOW", "SNOW_BLOCK", "ICE", "PACKED_ICE", "CLAY", "TERRACOTTA",
+            "BEDROCK", "MOSS_BLOCK", "MUD");
+
+    /**
+     * Facts for one 11×11 build plot (§47): ground height range with
+     * the canopy EXCLUDED (the same scan discipline as scanColumn —
+     * down through air, logs, leaves and vegetation), liquid
+     * presence, structure occupancy, and whether trees stand on it.
+     * Occupancy is judged on the GROUND the scan lands on: a worked
+     * or built material there (planks, farmland, paths, wall blocks,
+     * torches…) means a structure — never demolish a build for a
+     * plot. A log the scan stops at counts as worked wood ONLY when
+     * no sampled column in the footprint carries a canopy (a forest
+     * has leaves somewhere; a log cabin does not) — so a trunk at a
+     * forest's edge still reads as a tree, not a building.
+     */
+    public record PlotSample(boolean liquidPresent, boolean occupied, boolean treesPresent,
+                             int groundMinY, int groundMaxY, int groundSamples) {}
+
+    private record PlotColumn(int groundY, int liquid, String groundMaterial, boolean canopy, boolean logTop) {}
+
+    private PlotColumn scanPlotColumn(World w, int x, int z) {
+        int y = w.getHighestBlockYAt(x, z);
+        boolean canopy = false;
+        while (y > w.getMinHeight()) {
+            Block b = w.getBlockAt(x, y, z);
+            Material t = b.getType();
+            if (t == Material.AIR || t == Material.CAVE_AIR || t == Material.VOID_AIR) { y--; continue; }
+            String name = t.name();
+            if (TerraformMath.isLeaves(name)) { canopy = true; y--; continue; }
+            if (TerraformMath.isLog(name)) {
+                if (canopy) { y--; continue; }   // trunk under its own canopy: tree — step through
+                return new PlotColumn(y, 0, name, false, true);   // log with no canopy above in this column
+            }
+            if (VEGETATION.contains(name)) { y--; continue; }
+            if (t == Material.WATER) return new PlotColumn(y, 1, name, canopy, false);
+            if (t == Material.LAVA) return new PlotColumn(y, 2, name, canopy, false);
+            return new PlotColumn(y, 0, name, canopy, false);
+        }
+        return new PlotColumn(y, 0, "AIR", canopy, false);
+    }
+
+    /** Sample the 11×11 plot whose origin (min corner) is (ox, oz). Caller guarantees the chunks are available. */
+    public PlotSample samplePlot(World w, int ox, int oz) {
+        List<PlotColumn> cols = new ArrayList<>(36);
+        for (int dx = 0; dx <= 10; dx += 2)
+            for (int dz = 0; dz <= 10; dz += 2)
+                cols.add(scanPlotColumn(w, ox + dx, oz + dz));
+        boolean anyCanopy = cols.stream().anyMatch(PlotColumn::canopy);
+        boolean liquid = false, occupied = false;
+        int minY = Integer.MAX_VALUE, maxY = Integer.MIN_VALUE, samples = 0;
+        for (PlotColumn c : cols) {
+            if (c.liquid() != 0) { liquid = true; continue; }
+            samples++;
+            if (c.groundY() < minY) minY = c.groundY();
+            if (c.groundY() > maxY) maxY = c.groundY();
+            if (!NATURAL_GROUND.contains(c.groundMaterial())) occupied = true;
+            if (c.logTop() && !anyCanopy) occupied = true;   // worked wood (a cabin), not a forest edge
+        }
+        return new PlotSample(liquid, occupied, anyCanopy,
+                samples == 0 ? 0 : minY, samples == 0 ? 0 : maxY, samples);
+    }
+
     /** Sample the plot facts at a candidate. Caller guarantees the plot chunks are available. */
     public SiteSurveyMath.Facts sampleFacts(World w, int x, int z, Set<String> foreignChunks,
                                             boolean insideSpawnProtection) {
@@ -188,6 +256,113 @@ public final class SiteSurvey {
         catch (RuntimeException e) { return false; }
     }
 
+    // ------------------------------------------------------------ village scan (§64, 1.5.22)
+
+    /**
+     * What a village looks like to the census: the bell (the civic
+     * anchor — a village without its bell is not read as a village),
+     * real beds in real houses, and the workstation census the
+     * Director plans against. Detection is honest about its basis:
+     * beds/bells/lecterns/barrels/smokers/furnaces are block
+     * entities (cheap, exact); the remaining workstations are
+     * counted by a bounded block scan over the 3×3-chunk footprint
+     * around the center, loaded/generated chunks only — an
+     * unloaded chunk contributes nothing (unknown is not zero,
+     * §60's rule; the daily rescan corrects undercounts).
+     */
+    public record VillageScan(int beds, int houses, List<String> bedRefs, String bellRef,
+                              java.util.Map<String, Integer> census, boolean churchPresent) {}
+
+    private static final java.util.Map<String, String> WORKSTATION_CENSUS = java.util.Map.ofEntries(
+            java.util.Map.entry("SMITHING_TABLE", "smithy"), java.util.Map.entry("BLAST_FURNACE", "smithy"),
+            java.util.Map.entry("GRINDSTONE", "smithy"),
+            java.util.Map.entry("LOOM", "shepherd"), java.util.Map.entry("BARREL", "fisher"),
+            java.util.Map.entry("SMOKER", "butcher"), java.util.Map.entry("CAULDRON", "tannery"),
+            java.util.Map.entry("FLETCHING_TABLE", "fletcher"), java.util.Map.entry("STONECUTTER", "mason"),
+            java.util.Map.entry("CARTOGRAPHY_TABLE", "cartographer"), java.util.Map.entry("COMPOSTER", "farms"));
+
+    /** Scan the 3×3 chunks around (x,z) for a village. Returns null when no bell or too few beds are found. */
+    public VillageScan scanVillage(World w, int x, int z, int minBeds) {
+        int ccx = x >> 4, ccz = z >> 4;
+        List<int[]> bedPts = new ArrayList<>();
+        List<String> bedRefs = new ArrayList<>();
+        String bellRef = null;
+        boolean church = false;
+        int brewingStands = 0, barrelTiles = 0; // §66 (1.5.24): the tavern census heuristic counts both
+        java.util.Map<String, Integer> census = new java.util.LinkedHashMap<>();
+        int farmland = 0;
+        for (int cx = ccx - 1; cx <= ccx + 1; cx++) {
+            for (int cz = ccz - 1; cz <= ccz + 1; cz++) {
+                boolean available;
+                try { available = w.isChunkLoaded(cx, cz) || w.isChunkGenerated(cx, cz); }
+                catch (RuntimeException e) { available = false; }
+                if (!available) continue;
+                org.bukkit.Chunk chunk;
+                try { chunk = w.getChunkAt(cx, cz); } catch (RuntimeException e) { continue; }
+                for (org.bukkit.block.BlockState state : chunk.getTileEntities()) {
+                    String type = state.getType().name();
+                    if (type.equals("BELL")) {
+                        if (bellRef == null) bellRef = BuildEngine.locRef(state.getLocation());
+                    } else if (type.endsWith("_BED") || type.equals("BED")) {
+                        bedPts.add(new int[]{state.getX(), state.getZ()});
+                        bedRefs.add(BuildEngine.locRef(state.getLocation()));
+                    } else if (type.equals("BREWING_STAND")) {
+                        church = true;
+                        brewingStands++;
+                    } else if (type.equals("BARREL")) {
+                        barrelTiles++;
+                    } else if (type.equals("LECTERN")) {
+                        census.merge("library", 1, Integer::sum);
+                    }
+                }
+                // Bounded workstation/farmland block scan (ground band only).
+                int baseY = Math.max(w.getMinHeight(), groundY(w, cx * 16 + 8, cz * 16 + 8) - 6);
+                int topY = Math.min(w.getMaxHeight() - 1, baseY + 24);
+                for (int bx = cx * 16; bx < cx * 16 + 16; bx++) {
+                    for (int bz = cz * 16; bz < cz * 16 + 16; bz++) {
+                        for (int by = baseY; by <= topY; by++) {
+                            String name = w.getBlockAt(bx, by, bz).getType().name();
+                            String key = WORKSTATION_CENSUS.get(name);
+                            if (key != null) census.merge(key, 1, Integer::sum);
+                            else if (name.equals("FARMLAND")) farmland++;
+                        }
+                    }
+                }
+            }
+        }
+        if (bellRef == null || bedRefs.size() < Math.max(1, minBeds)) return null;
+        // Houses: bed clusters — beds within 10 blocks of each other are one house's.
+        int houses = 0;
+        List<int[]> rest = new ArrayList<>(bedPts);
+        while (!rest.isEmpty()) {
+            houses++;
+            int[] seed = rest.remove(rest.size() - 1);
+            List<int[]> cluster = new ArrayList<>(List.of(seed));
+            for (int i = 0; i < cluster.size(); i++) {
+                int[] c = cluster.get(i);
+                for (int j = rest.size() - 1; j >= 0; j--) {
+                    int[] p = rest.get(j);
+                    if (Math.abs(p[0] - c[0]) <= 10 && Math.abs(p[1] - c[1]) <= 10) { cluster.add(p); rest.remove(j); }
+                }
+            }
+        }
+        if (farmland > 0) census.merge("farms", Math.max(census.getOrDefault("farms", 0), (farmland + 39) / 40), Integer::sum);
+        // §66 (1.5.24): the village TAVERN, read the way the census reads everything —
+        // from what's standing. One brewing stand is the cleric's (the church above);
+        // a SECOND brewing stand, or a brewing stand among three or more barrels,
+        // is a working brew-house: the village tavern. Named heuristic, stated in
+        // SPEC §66.10 — the census never invents a building it cannot point at.
+        if (brewingStands >= 2 || (brewingStands >= 1 && barrelTiles >= 3)) census.put("tavern", 1);
+        // §69 (1.5.34, L6): LODGING, read the way the census reads everything —
+        // spare beds in village houses beyond the resident households (the
+        // house count is the census's resident proxy), capped at 4. Lodging
+        // is a SERVICE, not culture: it never originates a draw (§64's law).
+        census.put("lodging", com.argutus.npcs.logic.LodgingMath.villageSpareBeds(bedRefs.size(), houses));
+        if (church) census.put("church", 1);
+        census.put("houses", houses);
+        return new VillageScan(bedRefs.size(), houses, bedRefs, bellRef, census, church);
+    }
+
     // ------------------------------------------------------------ the capital survey
 
     /**
@@ -197,8 +372,12 @@ public final class SiteSurvey {
      * success; the first budget-deferred index when starvation
      * cut the window short, so deferred ground is revisited);
      * exhausted = the window reached the max-radius edge.
+     * §64: village = the village census when the returned site IS
+     * a village (a village site is PREFERRED over an earlier raw
+     * site within the same window — VillageMath.preferredSite).
      */
-    public record Result(Location location, long endCursor, int evaluated, int deferred, boolean exhausted) {}
+    public record Result(Location location, long endCursor, int evaluated, int deferred, boolean exhausted,
+                         VillageScan village) {}
 
     public Result surveyCapital(World world, int centerX, int centerZ, long cursor,
                                 SiteSurveyMath.Budget budget, Set<String> foreignChunks) {
@@ -215,6 +394,11 @@ public final class SiteSurvey {
         }
         int evaluated = 0, deferred = 0;
         long firstDeferred = -1;
+        // §64: the first SUITABLE raw site is remembered, not returned at
+        // once — a village later in the same window is preferred over it
+        // (VillageMath.preferredSite). Determinism, budget and cursor law
+        // are unchanged; the window is simply walked to its end.
+        Location firstSuitable = null; long firstSuitableIndex = -1;
         for (int idx : SiteSurveyMath.evaluationOrder(gen)) {
             long candIndex = window.get(idx);
             int[] off = SiteSurveyMath.spiralOffset(candIndex);
@@ -238,11 +422,20 @@ public final class SiteSurvey {
             if (SiteSurveyMath.judge(facts, terraformCap())
                     == SiteSurveyMath.Verdict.SUITABLE) {
                 int gy = groundY(world, x, z);
-                return new Result(new Location(world, x, gy + 1, z), candIndex + 1, evaluated, deferred, exhausted);
+                Location loc = new Location(world, x, gy + 1, z);
+                // §64: is this site a villager village? (Its footprint already
+                // passed the foreign-claims gate — a claimed village is blocked
+                // by the same cheap judge above, exactly as for any founding.)
+                VillageScan scan = null;
+                try { scan = scanVillage(world, x, z, plugin.getConfig().getInt("villages.min-beds", 3)); }
+                catch (RuntimeException e) { /* a bad scan never kills the survey */ }
+                if (scan != null) return new Result(loc, candIndex + 1, evaluated, deferred, exhausted, scan);
+                if (firstSuitable == null) { firstSuitable = loc; firstSuitableIndex = candIndex; }
             }
         }
+        if (firstSuitable != null) return new Result(firstSuitable, firstSuitableIndex + 1, evaluated, deferred, exhausted, null);
         long endCursor = firstDeferred >= 0 ? firstDeferred : start + window.size();
-        return new Result(null, endCursor, evaluated, deferred, exhausted);
+        return new Result(null, endCursor, evaluated, deferred, exhausted, null);
     }
 
     // ------------------------------------------------------------ one-site judging (town founding)

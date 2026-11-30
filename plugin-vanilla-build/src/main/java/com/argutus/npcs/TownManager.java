@@ -2,12 +2,15 @@ package com.argutus.npcs;
 
 import com.argutus.npcs.build.BuildEngine;
 import com.argutus.npcs.hook.FactionsHook;
+import com.argutus.npcs.logic.AnnexMath;
 import com.argutus.npcs.logic.ElectionMath;
 import com.argutus.npcs.logic.ExplorationMath;
 import com.argutus.npcs.logic.FactionDirectorMath;
 import com.argutus.npcs.logic.LocRef;
+import com.argutus.npcs.logic.NpcTownNameMath;
 import com.argutus.npcs.logic.PopulationTiers;
 import com.argutus.npcs.logic.TownMath;
+import com.argutus.npcs.logic.TownNameMath;
 import com.argutus.npcs.model.NpcKind;
 import com.argutus.npcs.model.NpcRecord;
 import com.argutus.npcs.model.NpcRole;
@@ -91,8 +94,29 @@ public final class TownManager {
      * NOT touched — OFF silences decisions for this town only, ON
      * resumes them. The flip is written to the faction's Director log
      * with the town's name. Returns an error string, or null.
+     * §67 addendum 3 (1.5.28, FA-2): the FACTION-LEADER gate the text
+     * leg always enforced (/npc director ai) lives HERE, at the one
+     * write path — the TownHub button rendered under it, and a stale
+     * panel can no longer flip a switch the text door would refuse.
      */
-    public String setTownAi(Town t, boolean on, String actorName) {
+    public String setTownAi(Town t, FactionsHook.FactionInfo f, UUID actor, boolean on, String actorName) {
+        if (!isLeader(f, actor)) return "Only the faction leader flips a town's AI switch.";
+        return applyTownAi(t, on, actorName);
+    }
+
+    /**
+     * §67 addendum 3 (1.5.28, FA-2): the admin path of /npc director
+     * ai — flipping ANOTHER faction's town. Its gate is the
+     * argutusnpcs.admin permission, judged at execution in the
+     * command (the only place a CommandSender exists; console has
+     * no faction role to judge here). Named so the ungated write is
+     * never reachable by accident from a player surface.
+     */
+    public String setTownAiAsAdmin(Town t, boolean on, String actorName) {
+        return applyTownAi(t, on, actorName);
+    }
+
+    private String applyTownAi(Town t, boolean on, String actorName) {
         if (t.aiEnabled == on) return "Faction AI is already " + (on ? "ON" : "OFF") + " for " + t.name + ".";
         t.aiEnabled = on;
         var f = manager.factions().available() ? manager.factions().byId(UUID.fromString(t.factionId)) : null;
@@ -124,6 +148,336 @@ public final class TownManager {
     public Town capitalOf(UUID factionId) {
         Town t = manager.town().capitalOf(factionId.toString());
         return t != null ? t : ensureCapital(factionId);
+    }
+
+    // ------------------------------------------------------------ §48 town naming
+
+    /** Every live (non-dissolved) town name on the server, optionally skipping one town — the §48 uniqueness field. */
+    public List<String> allTownNames(Town exclude) {
+        List<String> out = new ArrayList<>();
+        for (Town t : manager.town().towns) {
+            if (t.dissolved || t == exclude) continue;
+            out.add(t.name);
+        }
+        return out;
+    }
+
+    /**
+     * §48: judge a PROPOSED town name — TownNameMath validity first,
+     * then server-wide uniqueness (excluding `exclude`, the town
+     * being renamed). Returns the exact refusal, or null when the
+     * (normalised) name may be used. Pure refusal: no charge, no
+     * state change ever happens behind a non-null return.
+     */
+    public String townNameError(String rawName, Town exclude) {
+        String n = TownNameMath.normalize(rawName);
+        return switch (TownNameMath.validate(n)) {
+            case OK -> TownNameMath.collides(n, allTownNames(exclude))
+                    ? "A town named '" + n + "' already exists — town names are unique across the whole server."
+                    : null;
+            case TOO_SHORT -> "A town name is required (at least " + TownNameMath.MIN_LENGTH + " characters) — give the town a name.";
+            case TOO_LONG -> "Town names are at most " + TownNameMath.MAX_LENGTH + " characters — '" + n + "' is " + n.length() + ".";
+            case BAD_CHARS -> "Town names may only use letters, numbers, spaces, hyphens, apostrophes and periods.";
+            case NO_LETTER -> "A town name must contain at least one letter.";
+        };
+    }
+
+    /**
+     * §48: rename a town (the CAPITAL included — that is the point:
+     * capitals get names distinct from their faction). Validation +
+     * uniqueness bind exactly as at founding. On success the rename
+     * is written to the faction's Director book and posted as an
+     * event, like a founding. Returns an error string, or null.
+     * §67 addendum 7 (1.5.32, audit-fix NEW-B): the FACTION-LEADER
+     * gate lives HERE, at the one write path — the FA-2 placement
+     * setTownAi/setMandateCap already use. Both legs always checked
+     * it at their edges (the command's usage gate, the hub's render
+     * gate); the manager is now the gate of record, so no future
+     * caller inherits an ungated rename.
+     */
+    public String renameTown(Town t, FactionsHook.FactionInfo f, UUID actor, String rawNewName, String actorName) {
+        if (!isLeader(f, actor)) return "Only the faction leader renames towns.";
+        String err = townNameError(rawNewName, t);
+        if (err != null) return err;
+        String newName = TownNameMath.normalize(rawNewName);
+        if (TownNameMath.sameName(newName, t.name)) return t.name + " is already named '" + newName + "'.";
+        String oldName = t.name;
+        t.name = newName;
+        if (f != null) {
+            logDirector(f, "TOWN_RENAMED", 0, actorName + " renamed " + oldName + " to " + newName + ".");
+            manager.postEvent("TOWN_RENAMED", f.name() + " renamed the town of " + oldName + " to " + newName + ".");
+        }
+        manager.save();
+        return null;
+    }
+
+    // ------------------------------------------------------------ §49 annexation
+
+    /** The town cap founding uses, recomputed for an annexer (same law, same config). */
+    private int townCapOf(FactionsHook.FactionInfo f) {
+        return TownMath.townCapFor(manager.tierOf(f.id()),
+                manager.plugin().getConfig().getInt("towns.max-towns-hamlet", 1),
+                manager.plugin().getConfig().getInt("towns.max-towns-town", 2),
+                manager.plugin().getConfig().getInt("towns.max-towns-city", 3));
+    }
+
+    /** True while an exploration party of this town is in flight (parties name a town only as their ORIGIN — "from-town"). */
+    public boolean partyOut(Town t) {
+        for (Map<String, Object> p : manager.town().parties) if (t.id.equals(String.valueOf(p.get("from-town")))) return true;
+        return false;
+    }
+
+    /**
+     * §49: gather the live facts for annexing `t` into `annexer`'s
+     * faction and judge them with AnnexMath. The center-claim deed
+     * is read through the Factions hook AT CALL TIME — every caller
+     * (propose, confirm, Director, approval, execution) re-judges,
+     * so no stale deed ever carries a transfer.
+     */
+    public AnnexMath.Verdict annexVerdict(Town t, FactionsHook.FactionInfo annexer) {
+        Location center = BuildEngine.parseLoc(t.centerRef);
+        var owner = center == null ? null : manager.factions().claimOwnerAt(center);
+        var victim = manager.factions().available() ? manager.factions().byId(UUID.fromString(t.factionId)) : null;
+        return AnnexMath.judge(new AnnexMath.Facts(
+                t.factionId.equals(annexer.id().toString()),
+                owner != null && owner.id().equals(annexer.id()),
+                t.capital,
+                victim != null,
+                townsOf(annexer.id()).size() >= townCapOf(annexer),
+                partyOut(t)));
+    }
+
+    /** The exact refusal for annexing `t` into `annexer`'s faction, or null when the annexation may proceed. */
+    public String annexError(Town t, FactionsHook.FactionInfo annexer) {
+        if (t != null && t.village) return manager.villages().villageAnnexError(t, annexer); // §64: free villages judge on the leaning ledger
+        if (t == null) return "No such town.";
+        if (annexer == null) return "You are not in a faction.";
+        if (!enabled()) return "The towns system is disabled (towns.enabled).";
+        if (t.dissolved) return "That town is dissolved — there is nothing left to annex.";
+        var victim = manager.factions().available() ? manager.factions().byId(UUID.fromString(t.factionId)) : null;
+        String victimName = victim != null ? victim.name() : victimFactionName(t.factionId);
+        return switch (annexVerdict(t, annexer)) {
+            case OK -> null;
+            case OWN_TOWN -> t.name + " is already yours.";
+            case LIVING_CAPITAL -> t.name + " is the capital of " + victimName
+                    + " — a living faction's capital cannot be annexed. Destroy the faction first; then its capital is a free city.";
+            case CENTER_NOT_OWNED -> "Your faction does not own the claim under " + t.name
+                    + "'s center — conquer the ground first; the town follows the land.";
+            case AT_CAP -> "Your faction is at its town cap (" + townCapOf(annexer) + ") for its capital tier.";
+            case PARTY_OUT -> t.name + " has an exploration party out — annexation waits until the party returns or is lost.";
+        };
+    }
+
+    /** Best-known display name for a faction that may be dead: Factions name, else the NPC-faction book, else the raw id. */
+    private String victimFactionName(String factionId) {
+        var npcEntry = phase9().npcFaction(factionId);
+        return npcEntry != null && !npcEntry.name.isBlank() ? npcEntry.name : factionId;
+    }
+
+    /**
+     * §49: annex `t` into `annexer`'s faction. Re-judges every gate
+     * first (a refusal changes NOTHING); on success the whole
+     * transfer set moves and ONE save flushes it — town record
+     * (faction, capital flag, NEW id for an annexed capital; the
+     * NAME is kept — renaming it is the annexer's §48 right),
+     * its citizens (owner reassigned, jobs/purses/anchors
+     * untouched; townId remapped only in the capital case), its
+     * store (chest/plot refs travel under the recomputed store
+     * key), its non-capital Director book, and its build projects'
+     * town/store references. The mayor seat falls VACANT and any
+     * open election dies with the old rule. Returns an error
+     * string, or null.
+     */
+    public String annexTown(Town t, FactionsHook.FactionInfo annexer, String actorName) {
+        if (t != null && t.village) return manager.villages().annexVillage(t, annexer, actorName); // §64: village union / seizure
+        String err = annexError(t, annexer);
+        if (err != null) return err;
+        var victim = manager.factions().available() ? manager.factions().byId(UUID.fromString(t.factionId)) : null;
+        String victimName = victim != null ? victim.name() : victimFactionName(t.factionId);
+        String oldFactionId = t.factionId;
+        String oldTownId = t.id;
+        String oldKey = storeKey(t);
+        var plan = AnnexMath.plan(t.capital, oldTownId, UUID.randomUUID().toString());
+        List<NpcRecord> citizens = recordsOfTown(t, null); // collected BEFORE the faction changes
+
+        // Citizens: ownership moves; only the capital remap rewrites a townId.
+        for (NpcRecord r : citizens) {
+            r.setTownId(AnnexMath.transferredTownId(r.townId(), r.ownerId(), oldTownId, plan));
+            r.setOwnerId(annexer.id().toString());
+        }
+        // The victim's players assigned to this town fall back to their own capital.
+        for (var e : phase9().membersOf(oldFactionId)) if (oldTownId.equals(e.townId)) e.townId = "";
+
+        // The town record itself (storeKey reads the mutated fields from here on).
+        t.factionId = annexer.id().toString();
+        if (plan.remapTownId()) t.id = plan.townIdAfter();
+        manager.propertyOnAnnex(oldTownId, t.id, annexer.id().toString()); // §52 (1.5.15): units/escrows/positions follow the town
+        t.capital = plan.capitalAfter();
+        clearMayor(t);
+        t.vacantSinceDay = day();
+        t.electionOpen = false; t.votes.clear(); t.candidates.clear();
+        String newKey = storeKey(t);
+
+        // The town's store (material/food/plot refs) travels under its new key.
+        Map<String, String> store = manager.town().stores.remove(oldKey);
+        if (store != null) {
+            store.put("owner", newKey);
+            Map<String, String> existing = manager.town().stores.get(newKey);
+            if (existing != null && existing != store) existing.putAll(store);
+            else manager.town().stores.put(newKey, store);
+        }
+        // A NON-capital town's Director book travels (re-keyed, mandate intact).
+        // An annexed CAPITAL starts a fresh town book under its new key — the dead
+        // faction's faction-level Director book stays with the dead faction's records.
+        if (!plan.remapTownId()) {
+            var book = phase9().townDirectorIfPresent(oldFactionId, oldTownId);
+            if (book != null) {
+                phase9().townDirectors.remove(oldFactionId + "|" + oldTownId);
+                book.factionId = annexer.id().toString();
+                phase9().townDirectors.put(annexer.id() + "|" + t.id, book);
+            }
+        }
+        // Build projects follow the town: id remap (capital case) + store-key re-point.
+        for (Map<String, Object> pr : manager.town().projects) {
+            if (oldTownId.equals(String.valueOf(pr.get("town-id")))) pr.put("town-id", t.id);
+            if (oldKey.equals(String.valueOf(pr.get("store-key")))) pr.put("store-key", newKey);
+        }
+
+        logDirector(annexer, "TOWN_ANNEXED", 0, actorName + " annexed " + t.name + " from " + victimName
+                + " — " + citizens.size() + " citizen(s), its stores and its name came with it; the mayor seat is vacant.");
+        if (victim != null) logDirector(victim, "TOWN_LOST", 0, annexer.name() + " annexed " + t.name
+                + " — the town, its citizens and its stores are theirs now.");
+        manager.postEvent("TOWN_ANNEXED", annexer.name() + " annexed the town of " + t.name
+                + (victim != null ? " from " + victim.name() : "") + ".");
+        // §64: an annexed village-origin town changes holders — its copied
+        // culture is untouched, but the heritage bookkeeping follows the holder.
+        if (t.villageOrigin) manager.villages().onHolderChange(t, annexer.id().toString(), annexer.governmentId());
+        manager.save();
+        return null;
+    }
+
+    // ------------------------------------------------------------ §49 the Director annexes
+
+    /**
+     * §49: does this faction have a HUMAN member? The codebase's
+     * established test — the Factions member map, the same check
+     * the alliance-ratification ballot uses (§25.10). NPC citizens
+     * are NPCs-plugin records, never Factions members, so they
+     * never count as humans here.
+     */
+    public boolean hasHumanMember(FactionsHook.FactionInfo f) {
+        return !manager.factions().playerMembers(f.id()).isEmpty();
+    }
+
+    /**
+     * §49: the Director's annexation evaluation for ONE faction —
+     * called ONLY from decision passes (§46 machinery: the 16:00
+     * pass and the manual runpass for player factions; the same
+     * pass's annex sweep for NPC factions), never from the daily
+     * economy cycle. The §44 capital AI switch gates it (annexation
+     * is a capital-seated Director decision). Permission split
+     * (AnnexMath.permission): no human member → the Director
+     * annexes autonomously (at most ONE town per pass); any human
+     * member → it only FILES proposals, which never execute on
+     * their own.
+     */
+    public void directorAnnexPass(FactionsHook.FactionInfo f) {
+        if (!enabled() || !manager.factions().available()) return;
+        if (!capitalAiEnabled(f.id())) return; // §44: a silenced capital silences its Director's conquests too
+        var permission = AnnexMath.permission(true, hasHumanMember(f));
+        if (permission == AnnexMath.Permission.NONE) return;
+        for (Town t : new ArrayList<>(manager.town().towns)) {
+            if (t.village) continue; // §64: free villages are the VillageManager's beat, never the §49 path
+            if (t.dissolved || t.factionId.equals(f.id().toString())) continue;
+            if (annexVerdict(t, f) != AnnexMath.Verdict.OK) continue;
+            if (permission == AnnexMath.Permission.AUTONOMOUS) {
+                if (annexTown(t, f, "the Director") == null) return; // one annexation per pass
+            } else {
+                proposeAnnexation(f, t);
+            }
+        }
+    }
+
+    /** File one annex proposal for a human-member faction: the Director book queue (player factions) or the faction book (NPC factions with human members). Deduped; never executes. */
+    private void proposeAnnexation(FactionsHook.FactionInfo f, Town t) {
+        String victimName = victimFactionName(t.factionId);
+        var liveVictim = manager.factions().byId(UUID.fromString(t.factionId));
+        if (liveVictim != null) victimName = liveVictim.name();
+        if (phase9().isNpcFaction(f.id().toString())) {
+            // An NPC faction WITH human members: no Director book exists for the
+            // claimQueue pattern, so the proposal rides the faction book — visible
+            // in its log and proposals list; a human leader annexes by command.
+            var entry = phase9().npcFaction(f.id().toString());
+            if (entry == null) return;
+            String detail = "Annex " + t.name + " (from " + victimName + ")?";
+            for (String pr : entry.proposals) if (pr.contains("|ANNEX|") && pr.contains(detail)) return;
+            entry.proposals.add(day() + "|director|ANNEX|" + detail
+                    + " The faction has human members — the Director does not annex alone; the leader may /town annex it.");
+            while (entry.proposals.size() > 50) entry.proposals.remove(0);
+            NpcFactionStore.logFaction(entry, day(), "The Director proposes annexing " + t.name + " from " + victimName
+                    + " — the faction has human members, so it does not annex alone (a leader may /town annex it).");
+            manager.save();
+            return;
+        }
+        var entry = phase9().directorIfPresent(f.id().toString());
+        if (entry == null) return;
+        if (!fileAnnexProposal(entry, t)) return;
+        logDirector(f, "ANNEX_PROPOSAL", 0, "The Director proposes annexing " + t.name + " from " + victimName
+                + " — your faction owns the ground under its center. Approve with /npc director approveannex; it never executes on its own.");
+        manager.save();
+    }
+
+    /** Queue an annex proposal on a Director book (deduped by town, capped like the claim queue). Returns false when already queued or the queue is full. */
+    public boolean fileAnnexProposal(NpcFactionStore.DirectorEntry entry, Town t) {
+        for (String q : entry.annexQueue) if (AnnexMath.queueTownId(q).equals(t.id)) return false;
+        if (entry.annexQueue.size() >= AnnexMath.MAX_QUEUE) return false;
+        entry.annexQueue.add(AnnexMath.queueEntry(t.id, day()));
+        return true;
+    }
+
+    /** The pending annex proposals of a Director book, head first: "townId,day" entries resolved to towns (nulls dropped). */
+    public List<Town> annexProposals(NpcFactionStore.DirectorEntry entry) {
+        List<Town> out = new ArrayList<>();
+        for (String q : entry.annexQueue) out.add(townById(AnnexMath.queueTownId(q)));
+        return out;
+    }
+
+    /**
+     * §49: leader approval of the head annex proposal — the
+     * approveclaim pattern. EVERY gate is re-judged at execution
+     * time; a proposal whose gates no longer hold LAPSES (dropped,
+     * with the refusal as the reason) instead of executing stale.
+     * Returns an error/refusal string, or null on annexation.
+     */
+    public String approveAnnexProposal(org.bukkit.entity.Player leader) {
+        var f = manager.factions().available() ? manager.factions().factionOf(leader.getUniqueId()) : null;
+        if (f == null || !isLeader(f, leader.getUniqueId())) return "Only a faction leader can approve annexations.";
+        var entry = phase9().directorFor(f.id().toString());
+        if (entry.annexQueue.isEmpty()) return "No annexation is proposed.";
+        Town t = townById(AnnexMath.queueTownId(entry.annexQueue.get(0)));
+        if (t == null || t.dissolved) {
+            entry.annexQueue.remove(0);
+            manager.save();
+            return "That town is gone — the proposal is dropped.";
+        }
+        String err = annexError(t, f);
+        entry.annexQueue.remove(0);
+        if (err != null) { manager.save(); return "The proposal for " + t.name + " lapses: " + err; }
+        return annexTown(t, f, leader.getName());
+    }
+
+    /** §49: leader denial of the head annex proposal — dropped, logged, never executed. Returns null on success. */
+    public String denyAnnexProposal(org.bukkit.entity.Player leader) {
+        var f = manager.factions().available() ? manager.factions().factionOf(leader.getUniqueId()) : null;
+        if (f == null || !isLeader(f, leader.getUniqueId())) return "Only a faction leader can deny annexations.";
+        var entry = phase9().directorFor(f.id().toString());
+        if (entry.annexQueue.isEmpty()) return "No annexation is proposed.";
+        Town t = townById(AnnexMath.queueTownId(entry.annexQueue.get(0)));
+        entry.annexQueue.remove(0);
+        NpcFactionStore.logActivity(entry, day(), "ANNEX_DENIED", 0,
+                leader.getName() + " denied the proposed annexation of " + (t != null ? t.name : "a town") + ".", "-", "-");
+        manager.save();
+        return null;
     }
 
     /** All live (non-DEAD/QUIT) records of a town; kind == null means citizens + workers. */
@@ -253,7 +607,9 @@ public final class TownManager {
         Town t = new Town();
         t.id = UUID.randomUUID().toString();
         t.factionId = f.id().toString();
-        t.name = name == null || name.isBlank() ? (f.name() + " Town") : name.trim();
+        // §48: player/NPC founding arrives here pre-validated via dispatchFounding;
+        // the "<Faction> Town" fallback is defensive only (internal callers), never a player path.
+        t.name = name == null || name.isBlank() ? (f.name() + " Town") : TownNameMath.normalize(name);
         t.centerRef = BuildEngine.locRef(center);
         t.capital = false;
         t.foundedDay = day();
@@ -283,20 +639,32 @@ public final class TownManager {
         return null;
     }
 
-    /** Leader-only dissolution of a non-capital town: citizens fall back to the capital. */
-    public String dissolveTown(Town t, String actorName) {
+    /**
+     * Leader-only dissolution of a non-capital town: citizens fall
+     * back to the capital.
+     * §67 addendum 7 (1.5.32, audit-fix NEW-B): the leader rule is
+     * judged HERE, at the write path — the FA-2 placement. The two
+     * shipped callers (the command's two-step, the hub's arm) are
+     * the leader's own legs and keep their edge checks as mirrors;
+     * the manager is the gate of record. No admin overload exists:
+     * unlike setTownAi, no non-leader caller of dissolveTown has
+     * ever shipped.
+     */
+    public String dissolveTown(Town t, FactionsHook.FactionInfo f, UUID actor, String actorName) {
         if (t == null) return "No such town.";
+        if (!isLeader(f, actor)) return "Only the faction leader dissolves towns.";
         if (t.capital) return "The capital cannot be dissolved.";
         Town capital = capitalOf(UUID.fromString(t.factionId));
         for (NpcRecord r : recordsOfTown(t, null)) relocateToTown(r, capital);
         // Parties from the dissolved town are cancelled — their members never left.
         manager.town().parties.removeIf(p -> t.id.equals(String.valueOf(p.get("from-town"))));
+        manager.propertyOnDissolve(t); // §52 (1.5.15): escrow refunds, position settlement, unit removal
         t.dissolved = true;
         t.mayorKind = "NONE"; t.mayorId = ""; t.mayorName = "";
         t.electionOpen = false; t.votes.clear(); t.candidates.clear();
-        var f = manager.factions().available() ? manager.factions().byId(UUID.fromString(t.factionId)) : null;
-        if (f != null) logDirector(f, "TOWN_DISSOLVED", 0, actorName + " dissolved " + t.name + "; its citizens returned to " + capital.name + ".");
-        manager.postEvent("TOWN_DISSOLVED", (f != null ? f.name() : "A faction") + " dissolved the town of " + t.name + ".");
+        var tf = manager.factions().available() ? manager.factions().byId(UUID.fromString(t.factionId)) : null;
+        if (tf != null) logDirector(tf, "TOWN_DISSOLVED", 0, actorName + " dissolved " + t.name + "; its citizens returned to " + capital.name + ".");
+        manager.postEvent("TOWN_DISSOLVED", (tf != null ? tf.name() : "A faction") + " dissolved the town of " + t.name + ".");
         manager.save();
         return null;
     }
@@ -360,6 +728,25 @@ public final class TownManager {
     /** Who may run a town's surfaces/actions: its mayor, or the faction leader. */
     public boolean canManage(Town t, FactionsHook.FactionInfo f, UUID player) {
         return isLeader(f, player) || isMayor(t, player);
+    }
+
+    /**
+     * §67 addendum (1.5.26, NEW-2): the ONE path that designates a town's
+     * stores (material/food chest, build plot) — the canManage gate
+     * (faction leader or this town's mayor) lives here, so both legs
+     * inherit it. Before this, the GUI rendered the buttons under
+     * canManage but the /town store text leg required only faction
+     * membership and storeFor(t) writes were ungated downstream.
+     * locRef is the already-resolved BuildEngine.locRef string (the
+     * chest at the player's gaze, or the player's own position for the
+     * plot) — resolving it stays a surface concern; judging + writing
+     * is the manager's.
+     */
+    public String designateStore(Town t, FactionsHook.FactionInfo f, UUID player, String kind, String locRef) {
+        if (!canManage(t, f, player)) return "Only the faction leader or " + t.name + "'s mayor designates its stores.";
+        storeFor(t).put(kind, locRef);
+        manager.save();
+        return null;
     }
 
     /**
@@ -671,6 +1058,12 @@ public final class TownManager {
      * at dispatch and not refunded by a turned-back party (§36.3).
      */
     public String dispatchFounding(FactionsHook.FactionInfo f, Town origin, Location site, String newName, String founderName) {
+        // §48: the name gate binds FIRST — before the founding gates and
+        // before either charter charge (immediate founding withdraws in
+        // foundTownNow; the party path withdraws below at dispatch).
+        String nameErr = townNameError(newName, null);
+        if (nameErr != null) return nameErr;
+        newName = TownNameMath.normalize(newName);
         String err = foundingError(f, site);
         if (err != null) return err;
         if (!siteNeedsParty(f, site)) {
@@ -822,8 +1215,14 @@ public final class TownManager {
 
     // ------------------------------------------------------------ mandates
 
-    /** The leader sets a town's mandate CAP; the mayor sets the town Director's mandate up to it. */
-    public String setMandateCap(Town t, String level) {
+    /**
+     * The leader sets a town's mandate CAP; the mayor sets the town Director's mandate up to it.
+     * §67 addendum 3 (1.5.28, FA-2): the LEADER gate the text leg always
+     * enforced (/town mandatecap) lives HERE — the TownHub cap button
+     * rendered under it, and the manager now re-judges it at execution.
+     */
+    public String setMandateCap(Town t, FactionsHook.FactionInfo f, UUID actor, String level) {
+        if (!isLeader(f, actor)) return "Only the faction leader sets mandate caps.";
         try {
             t.mandateCap = FactionDirectorMath.Mandate.valueOf(level.toUpperCase()).name();
             var entry = directorFor(t);
@@ -834,8 +1233,16 @@ public final class TownManager {
         } catch (Exception e) { return "Unknown mandate level: " + level; }
     }
 
-    /** Mayor (or leader) sets the town Director's mandate — clamped by the leader's cap. Returns null on success. */
-    public String setTownMandate(Town t, String level) {
+    /**
+     * Mayor (or leader) sets the town Director's mandate — clamped by the leader's cap. Returns null on success.
+     * §67 addendum 3 (1.5.28, FA-2): the canManage gate (faction leader or
+     * this town's mayor) the text leg always enforced (/town mandate)
+     * lives HERE, at the one write path — the TownHub button rendered
+     * under it, and a stale panel can no longer set a mandate the text
+     * door would refuse. The refusal sentence is the text leg's own.
+     */
+    public String setTownMandate(Town t, FactionsHook.FactionInfo f, UUID actor, String level) {
+        if (!canManage(t, f, actor)) return "Only the town's mayor or the faction leader sets its mandate.";
         FactionDirectorMath.Mandate want;
         try { want = FactionDirectorMath.Mandate.valueOf(level.toUpperCase()); }
         catch (Exception e) { return "Unknown mandate level: " + level; }
@@ -847,14 +1254,22 @@ public final class TownManager {
         return null;
     }
 
-    /** Mayor approves the next project from the town plan: planner queue head, built from the TOWN chest. */
-    public String startNextProject(Town t, FactionsHook.FactionInfo f) {
+    /**
+     * Mayor approves the next project from the town plan: planner queue head, built from the TOWN chest.
+     * §67 addendum (1.5.26, NEW-1): the canManage gate (faction leader or this
+     * town's mayor) is judged HERE, at the one start path — the panel button
+     * rendered under it, and the new /town startproject text twin calls the
+     * same gated method, so neither leg can start a project the other refuses.
+     */
+    public String startNextProject(Town t, FactionsHook.FactionInfo f, UUID actor) {
+        if (!canManage(t, f, actor)) return "Only the faction leader or " + t.name + "'s mayor starts its projects.";
         if (manager.build().activeProjectForTown(t.id) != null) return t.name + " already has a project underway.";
         var store = storeFor(t);
         if (!LocRef.valid(store.getOrDefault("plot", ""))) return "No build plot is marked for " + t.name + " yet.";
         Inventory inv = BuildEngine.chestInventoryAt(store.getOrDefault("material", ""));
         var queue = com.argutus.npcs.logic.TownPlanner.buildQueue(townTier(t), f.governmentId(), f.doctrineId(),
-                industriesOfTown(t), BuildEngine.chestTotals(inv));
+                industriesOfTown(t), BuildEngine.chestTotals(inv),
+                citizensOfTown(t).size(), manager.townHoused(t));
         for (var p : queue) {
             if (manager.build().completedCountForTown(t.id, p.template()) > 0) continue;
             if (!p.shortfall().isEmpty()) continue;
@@ -953,7 +1368,15 @@ public final class TownManager {
             var entry = directorFor(t);
             var mandate = npcFaction ? FactionDirectorMath.Mandate.VICEROY : entry.mandate;
             if (!FactionDirectorMath.mandateAllows(mandate, FactionDirectorMath.Action.QUEUE_BUILDING)) continue;
-            manager.build().checkAutoStartScoped(f, townTier(t), industriesOfTown(t), storeKey(t), t.id);
+            // §62 (1.5.20): citizens + housed counts threaded — a NONE-tier town's
+            // founding bootstrap houses are visible to its own build pass.
+            manager.build().checkAutoStartScoped(f, townTier(t), industriesOfTown(t), storeKey(t), t.id,
+                    citizensOfTown(t).size(), manager.townHoused(t));
+            // §68 (1.5.34, A4b): the Director's in-place densification — with
+            // no project underway it may upgrade a completed house to an
+            // apartment block, ONLY when spare beds cover the −2 dip
+            // (the guard lives in NpcManager.directorAutoUpgrade).
+            if (manager.build().activeProjectForTown(t.id) == null) manager.directorAutoUpgrade(t, f);
         }
     }
 
@@ -1029,7 +1452,10 @@ public final class TownManager {
             }
             return;
         }
-        String name = f.name() + " " + (townsOf(f.id()).size() + 1);
+        // §48: themed NPC name (government pool, deterministic, collision-walked) —
+        // never the pre-§48 "<Faction> N" placeholder again.
+        String name = NpcTownNameMath.pick(f.governmentId(), f.id().toString(), f.name(),
+                townsOf(f.id()).size(), day(), allTownNames(null));
         String err = dispatchFounding(f, capital, best, name, "the Director");
         var entry = phase9().npcFaction(f.id().toString());
         if (entry != null) NpcFactionStore.logFaction(entry, day(),

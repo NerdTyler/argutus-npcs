@@ -9,8 +9,11 @@ import com.argutus.npcs.hook.NpcEvents;
 import com.argutus.npcs.logic.*;
 import com.argutus.npcs.model.*;
 import com.argutus.npcs.store.EspionageStore;
+import com.argutus.npcs.store.IndustryData;
 import com.argutus.npcs.store.NpcFactionStore;
 import com.argutus.npcs.store.NpcStore;
+import com.argutus.npcs.store.PriceBackupStore;
+import com.argutus.npcs.store.PropertyData;
 import com.argutus.npcs.store.TownStore;
 import net.milkbowl.vault.economy.Economy;
 import org.bukkit.*;
@@ -65,7 +68,7 @@ public final class NpcManager implements Listener {
     private final com.argutus.npcs.hook.CrownHook crown;
     private final com.argutus.npcs.hook.JusticeHook justice;
     final com.argutus.npcs.store.EspionageStore esp;
-    final com.argutus.npcs.store.MercenaryStore merc;
+    final com.argutus.npcs.store.MercenaryStore mercStore;
     private final com.argutus.npcs.hook.MilitaryHook military;
     final com.argutus.npcs.store.ProjectStore projectStore;
     private final com.argutus.npcs.hook.ArtifactsHook artifacts;
@@ -77,9 +80,26 @@ public final class NpcManager implements Listener {
     private com.argutus.npcs.hook.HookRetryDriver hookDriver;
     private final BuildEngine build;
     private final TownManager towns;
+    private final TourismManager tourism; // §63 (1.5.21): secular tourism trips
+    private final VillageManager villages; // §64 (1.5.22): village founding + village polities
+    private final HealingManager healing; // §66 (1.5.24): injury, healing stations, taverns
+    private com.argutus.npcs.build.SiteSurvey.VillageScan lastSurveyVillage; // §64: set by findCapitalLocation
     // §39 (1.5.4, MED-5): the Vault economy is a RetryableHook seam,
     // not an enable-time field — see VaultEconomyHook.
     private final com.argutus.npcs.hook.VaultEconomyHook vaultEconomy;
+    // §50/§51 (1.5.15): the DivinityEconomy market seam + the price backup store (snapshots, shadow, §51 ledger).
+    private final com.argutus.npcs.hook.MarketPriceHook marketPrices;
+    private final PriceBackupStore priceBackup;
+    // §56 (1.5.18): the DivinityEconomy TRANSACTION seam (the sell side §50 never had).
+    private final com.argutus.npcs.hook.DivinityTradeHook divinityTrade;
+    // §56/§57 transients (in-memory only, rebuilt every daily cycle): wages actually paid per
+    // town industry today (the revenue ledger's wages line), union locals whose premium missed
+    // today, technocracy council premium % per town industry, and the decisions slot the
+    // Director is currently running in (warband burst pacing reads it).
+    private final Map<String, Double> industryWagesToday = new HashMap<>();
+    private final Set<String> unionPremiumMissedToday = new HashSet<>();
+    private final Map<String, Integer> councilPremiumCache = new HashMap<>();
+    private int currentSlotHour = 4;
     private final com.argutus.npcs.hook.FactionsSubSeams factionsSubSeams;
     private final com.argutus.npcs.hook.CrownSubSeams crownSubSeams;
     // §42 (1.5.7): the shared site survey (capital seeding + §36 town
@@ -111,7 +131,7 @@ public final class NpcManager implements Listener {
         this.crown = new com.argutus.npcs.hook.CrownHook(plugin.getLogger());
         this.justice = new com.argutus.npcs.hook.JusticeHook(plugin.getLogger());
         this.esp = new com.argutus.npcs.store.EspionageStore(plugin.getDataFolder());
-        this.merc = new com.argutus.npcs.store.MercenaryStore(plugin.getDataFolder());
+        this.mercStore = new com.argutus.npcs.store.MercenaryStore(plugin.getDataFolder());
         this.military = new com.argutus.npcs.hook.MilitaryHook(plugin.getLogger());
         this.mercenary = new MercenaryManager(this);
         this.projectStore = new com.argutus.npcs.store.ProjectStore(plugin.getDataFolder());
@@ -125,6 +145,9 @@ public final class NpcManager implements Listener {
         this.citizenInvestor = new CitizenInvestor(this);
         // §39 (1.5.4): Vault seam + sub-seam driver adapters (MED-3/4/5, LOW-1).
         this.vaultEconomy = new com.argutus.npcs.hook.VaultEconomyHook(plugin.getLogger());
+        this.marketPrices = new com.argutus.npcs.hook.MarketPriceHook(plugin);
+        this.divinityTrade = new com.argutus.npcs.hook.DivinityTradeHook(plugin);
+        this.priceBackup = new PriceBackupStore(plugin.getDataFolder());
         this.factionsSubSeams = new com.argutus.npcs.hook.FactionsSubSeams(factions);
         this.crownSubSeams = new com.argutus.npcs.hook.CrownSubSeams(this.crown);
         this.store = new NpcStore(plugin.getDataFolder());
@@ -135,7 +158,20 @@ public final class NpcManager implements Listener {
                     var e = phase9.directorIfPresent(fid.toString());
                     return e == null || e.terraform; // §35: no Director entry (NPC factions) = terraform ON, per the ruling's default
                 });
+        // §68 (1.5.34, §68.4): the seat's runway gate — the Director starts no
+        // ruler's seat while the faction's runway is under the §65 threshold
+        // (the same config the GrowthLoop gate reads; ≤ 0 disables the gate).
+        this.build.setSeatRunwayGate(fid -> {
+            int threshold = plugin.getConfig().getInt("director.sustainability-runway-days", 30);
+            if (threshold <= 0) return false;
+            var gateFaction = factions.byId(fid);
+            if (gateFaction == null) return false;
+            return dashboardFor(gateFaction, phase9.isNpcFaction(fid.toString())).runwayDays() < threshold;
+        });
         this.towns = new TownManager(this); // §36 (1.5.0): multiple towns per faction
+        this.tourism = new TourismManager(this); // §63 (1.5.21)
+        this.villages = new VillageManager(this); // §64 (1.5.22)
+        this.healing = new HealingManager(this); // §66 (1.5.24)
         this.siteSurvey = new com.argutus.npcs.build.SiteSurvey(plugin, factions); // §42 (1.5.7)
     }
 
@@ -170,6 +206,9 @@ public final class NpcManager implements Listener {
 
     public BuildEngine build() { return build; }
     public TownManager towns() { return towns; }
+    public TourismManager tourism() { return tourism; }
+    public VillageManager villages() { return villages; }
+    public HealingManager healing() { return healing; }
     public JavaPlugin plugin() { return plugin; }
     public FactionsHook factions() { return factions; }
     public CompaniesHook companies() { return companies; }
@@ -177,17 +216,33 @@ public final class NpcManager implements Listener {
     public com.argutus.npcs.hook.CrownHook crown() { return crown; }
     public com.argutus.npcs.hook.JusticeHook justice() { return justice; }
     public com.argutus.npcs.store.EspionageStore espionage() { return esp; }
-    public com.argutus.npcs.store.MercenaryStore mercStore() { return merc; }
+    public com.argutus.npcs.store.MercenaryStore mercStore() { return mercStore; }
     public com.argutus.npcs.store.ProjectStore projects() { return projectStore; }
     public com.argutus.npcs.hook.ArtifactsHook artifacts() { return artifacts; }
     public com.argutus.npcs.hook.MilitaryHook military() { return military; }
     public com.argutus.npcs.hook.CoreHook core() { return core; }
     public MercenaryManager mercenary() { return mercenary; }
     public Economy economy() { return vaultEconomy.economy(); }
+    public com.argutus.npcs.hook.MarketPriceHook marketPrices() { return marketPrices; }
+    public com.argutus.npcs.hook.DivinityTradeHook divinityTrade() { return divinityTrade; }
+    public PriceBackupStore priceBackup() { return priceBackup; }
     public Random rng() { return random; }
     public TownStore town() { return town; }
     public NpcFactionStore phase9() { return phase9; }
     public Collection<NpcRecord> records() { return records.values(); }
+
+    /**
+     * §67 addendum (1.5.26): display names of one faction's LIVING
+     * citizens (kind CITIZEN, owned by the faction, not DEAD/QUIT), in
+     * record order — the enumeration other plugins' hooks complete
+     * from (Tournaments' champion tab-completion had only counts and
+     * by-name lookups, re-audit V13). Additive: no existing signature
+     * changes; consumers resolve it reflectively and degrade to an
+     * empty list against older builds.
+     */
+    public java.util.List<String> citizenNames(java.util.UUID factionId) {
+        return com.argutus.npcs.logic.CitizenRoster.citizenNames(records.values(), factionId);
+    }
     public PopulationTiers.Tier tierOf(UUID factionId) { return factionTiers.getOrDefault(factionId, PopulationTiers.Tier.NONE); }
 
     public void enable() {
@@ -195,9 +250,11 @@ public final class NpcManager implements Listener {
         for (NpcRecord r : store.load()) records.put(r.id(), r);
         town.load();
         phase9.load();
+        priceBackup.load();
+        propertyBackfill(); // §52 (1.5.15): pre-existing completed houses mint units + tenant matches on first load
         towns.migrate(); // §36: capital synthesis over the loaded state — stores/projects untouched
         esp.load();
-        merc.load();
+        mercStore.load();
         projectStore.load();
         // §39 (1.5.4, MED-5): no enable-time economy resolution — the
         // VaultEconomyHook re-resolves on use and via the retry driver,
@@ -241,7 +298,7 @@ public final class NpcManager implements Listener {
     public java.util.List<com.argutus.npcs.hook.RetryableHook> retryableHooks() {
         return java.util.List.of(factions, companies, faith, crown, justice, artifacts,
                 military, tradition, core, citizenInvestor.market(),
-                vaultEconomy, factionsSubSeams, crownSubSeams);
+                vaultEconomy, factionsSubSeams, crownSubSeams, marketPrices, divinityTrade);
     }
 
     /**
@@ -263,7 +320,7 @@ public final class NpcManager implements Listener {
         for (var f : factions.allFactions()) {
             recalcTier(f);
             checkNpcCompanies(f);
-            if (towns.capitalAiEnabled(f.id())) build.checkAutoStart(f, tierOf(f.id()), industriesOfFaction(f.id()));
+            if (towns.capitalAiEnabled(f.id())) autoStartFor(f);
         }
     }
 
@@ -273,8 +330,9 @@ public final class NpcManager implements Listener {
             try { projectStore.save(); } catch (Exception ignored) {}
             town.save();
             phase9.save();
+            priceBackup.save();
             esp.save();
-            merc.save();
+            mercStore.save();
         } catch (IOException e) {
             plugin.getLogger().warning("Failed to save NPC data: " + e.getMessage());
         }
@@ -309,7 +367,7 @@ public final class NpcManager implements Listener {
             case FACTION -> factions.available() && factions.treasuryWithdraw(UUID.fromString(ownerId), amount);
             case COMPANY -> companies.available() && companies.companyTreasuryWithdraw(UUID.fromString(ownerId), amount);
             case BAND -> {
-                var band = merc.band(ownerId);
+                var band = mercStore.band(ownerId);
                 if (band == null || band.purse < amount) yield false;
                 band.purse = Math.round((band.purse - amount) * 100.0) / 100.0;
                 yield true;
@@ -326,7 +384,7 @@ public final class NpcManager implements Listener {
             case FACTION -> { if (factions.available()) factions.treasuryDeposit(UUID.fromString(ownerId), amount); }
             case COMPANY -> { if (companies.available()) companies.companyTreasuryDeposit(UUID.fromString(ownerId), amount); }
             case BAND -> {
-                var band = merc.band(ownerId);
+                var band = mercStore.band(ownerId);
                 if (band != null) band.purse = Math.round((band.purse + amount) * 100.0) / 100.0;
             }
         }
@@ -344,7 +402,7 @@ public final class NpcManager implements Listener {
                 yield c == null ? 0 : c.treasury();
             }
             case BAND -> {
-                var band = merc.band(ownerId);
+                var band = mercStore.band(ownerId);
                 yield band == null ? 0 : band.purse;
             }
         };
@@ -707,7 +765,7 @@ public final class NpcManager implements Listener {
         if (kind == NpcKind.CITIZEN) NpcEvents.citizenJoined(plugin, r.name(), player.getName(), detail);
         else NpcEvents.hired(plugin, r.name(), player.getName(), detail);
         // "As soon as possible": a fresh citizen can tip a faction to Town tier and trigger founding.
-        if (f != null) { recalcTier(f); checkNpcCompanies(f); if (towns.capitalAiEnabled(f.id())) build.checkAutoStart(f, tierOf(f.id()), industriesOfFaction(f.id())); }
+        if (f != null) { recalcTier(f); checkNpcCompanies(f); if (towns.capitalAiEnabled(f.id())) autoStartFor(f); }
         return null;
     }
 
@@ -828,7 +886,7 @@ public final class NpcManager implements Listener {
         // Mirror the citizen-hire wake-up: a fresh citizen can tip a tier or complete an industry.
         recalcTier(f);
         checkNpcCompanies(f);
-        if (towns.capitalAiEnabled(f.id())) build.checkAutoStart(f, tierOf(f.id()), industriesOfFaction(f.id()));
+        if (towns.capitalAiEnabled(f.id())) autoStartFor(f);
         save();
         return null;
     }
@@ -844,6 +902,283 @@ public final class NpcManager implements Listener {
         var e = phase9().directorIfPresent(factionId.toString());
         if (e == null) return List.of();
         return com.argutus.npcs.logic.DonorMath.rollLines(e.donors);
+    }
+
+    // ------------------------------------------------------------ §71 company donations (1.5.34)
+
+    /**
+     * §71: a government's donation law — DonationPolicyMath's table
+     * is the fallback; every value is overridden key-by-key from
+     * config (director.donation-policy.&lt;gov&gt;.posture|
+     * assess-pct|floor|cap-pct|landing|credit), the §53 shape.
+     */
+    private com.argutus.npcs.logic.DonationPolicyMath.Policy donationPolicyOf(String governmentId) {
+        String g = governmentId == null ? "" : governmentId.toLowerCase(Locale.ROOT);
+        var def = com.argutus.npcs.logic.DonationPolicyMath.defaultPolicy(g);
+        String base = "director.donation-policy." + g + ".";
+        var posture = def.posture();
+        String ps = plugin.getConfig().getString(base + "posture", def.posture().name());
+        try { posture = com.argutus.npcs.logic.DonationPolicyMath.Posture.valueOf(ps.trim().toUpperCase(Locale.ROOT)); } catch (RuntimeException ignored) {}
+        var landing = def.landing();
+        String ls = plugin.getConfig().getString(base + "landing", def.landing().name());
+        try { landing = com.argutus.npcs.logic.DonationPolicyMath.Landing.valueOf(ls.trim().toUpperCase(Locale.ROOT)); } catch (RuntimeException ignored) {}
+        var credit = def.credit();
+        String cs = plugin.getConfig().getString(base + "credit", def.credit().name());
+        try { credit = com.argutus.npcs.logic.DonationPolicyMath.Credit.valueOf(cs.trim().toUpperCase(Locale.ROOT)); } catch (RuntimeException ignored) {}
+        return new com.argutus.npcs.logic.DonationPolicyMath.Policy(posture,
+                plugin.getConfig().getDouble(base + "assess-pct", def.assessPct()),
+                plugin.getConfig().getDouble(base + "floor", def.floor()),
+                plugin.getConfig().getDouble(base + "cap-pct", def.capPct()),
+                landing, credit, def.autoDebit(), def.faithTithe());
+    }
+
+    /**
+     * §71.3: the government of a company's HOME — the faction
+     * owning its HQ claim (Companies' hqClaimKey via the hook,
+     * resolved through the Factions claim index). Null HQ key or
+     * an unowned claim ⇒ HOMELESS: voluntary rows only, no
+     * assessment can reach a company with no seat.
+     */
+    public String companyHomeGovernment(CompaniesHook.CompanyInfo company) {
+        if (company == null) return null;
+        String key = company.hqClaimKey() != null ? company.hqClaimKey() : companies.companyHqClaimKey(company.id());
+        if (key == null || key.isBlank()) return null;
+        UUID owner = factions.factionIdAtClaimKey(key);
+        if (owner == null) return null;
+        var f = factions.byId(owner);
+        return f == null ? null : f.governmentId();
+    }
+
+    /** §71.3: the faction owning a company's HQ claim (its home faction), or null when homeless. */
+    public UUID companyHomeFaction(CompaniesHook.CompanyInfo company) {
+        if (company == null) return null;
+        String key = company.hqClaimKey() != null ? company.hqClaimKey() : companies.companyHqClaimKey(company.id());
+        if (key == null || key.isBlank()) return null;
+        return factions.factionIdAtClaimKey(key);
+    }
+
+    /** Land a landed gift per the RECEIVING row: the §52 town pool, or the faction treasury. */
+    private boolean landCompanyGift(Town target, UUID factionId, double amount,
+                                      com.argutus.npcs.logic.DonationPolicyMath.Policy receiverPolicy) {
+        if (receiverPolicy.landing() == com.argutus.npcs.logic.DonationPolicyMath.Landing.POOL) {
+            var pool = com.argutus.npcs.store.IndustryData.poolEntry(town.townPools, townKeyOf(target), factionId.toString(), true);
+            com.argutus.npcs.store.IndustryData.poolCredit(pool, amount);
+            return true;
+        }
+        return factions.treasuryDeposit(factionId, amount);
+    }
+
+    /** Book a completed gift into the receiving faction's company-donor ledger + activity book. */
+    private void bookCompanyGift(NpcFactionStore.DirectorEntry entry, CompaniesHook.CompanyInfo company,
+                                 double amount, String form, String standing) {
+        String ceoName = "";
+        if (company.ceo() != null) {
+            var ceoPlayer = org.bukkit.Bukkit.getOfflinePlayer(company.ceo());
+            ceoName = ceoPlayer.getName() == null ? "" : ceoPlayer.getName();
+            if (ceoName.isBlank()) {
+                var rec = records.get(company.ceo());
+                if (rec != null) ceoName = rec.name();
+            }
+        }
+        entry.companyDonors = com.argutus.npcs.logic.CompanyDonorMath.recordGift(entry.companyDonors,
+                company.id().toString(), company.name(), amount, ceoName, standing);
+        NpcFactionStore.logActivity(entry, town.dayIndex, "COMPANY_GIFT", amount,
+                company.name() + " gave " + com.argutus.npcs.logic.CompanyDonorMath.fmt(amount) + " (" + form + ")", "", "");
+    }
+
+    /**
+     * §71: the coin verb — a company's CEO gives treasury coin to
+     * a TOWN. One manager path for the text (/donate) and GUI
+     * (HousingBoard Give) legs. Refusal voice mirrors §56.5's
+     * investCompany. A gift forms NO escrow, NO position and NO
+     * refund right (§71.7) — the money is the faction's from the
+     * moment it lands. Free villages are refused as targets.
+     * Paying into a faction the company owes donation arrears to
+     * cures those arrears (the assessment-payment path is this
+     * same verb, §71.9).
+     */
+    public String donateCompany(Player p, CompaniesHook.CompanyInfo company, Town t, double amount) {
+        if (amount < 1) return "A gift must be worth something — at least 1.";
+        if (!companies.available()) return "Companies are not live — company donations are paused.";
+        var live = companies.byId(company.id());
+        if (live == null) return "That company is gone.";
+        if (!p.getUniqueId().equals(live.ceo())) return "Only the leader of " + live.name() + " can commit its treasury.";
+        if (t == null || t.dissolved) return "That town is gone.";
+        if (t.village || t.factionId == null || t.factionId.isBlank())
+            return t.name + " is a free village — companies cannot give to a village. Its leaning is earned by a faction leader's own hand (§64).";
+        UUID fid;
+        try { fid = UUID.fromString(t.factionId); } catch (IllegalArgumentException e) { return "That town has no faction to receive a gift."; }
+        var receiverPolicy = donationPolicyOf(govOf(t));
+        if (live.treasury() < amount) return live.name() + "'s treasury cannot cover " + (long) Math.ceil(amount) + ".";
+        if (!companies.companyTreasuryWithdraw(live.id(), amount)) return "Payment failed — nothing was given.";
+        if (!landCompanyGift(t, fid, amount, receiverPolicy)) {
+            companies.companyTreasuryDeposit(live.id(), amount); // landing failed: the gift un-happens whole
+            return "The gift could not land — the treasury was refunded and nothing was booked.";
+        }
+        var entry = phase9().directorFor(fid.toString());
+        String standing = receiverPolicy.credit() == com.argutus.npcs.logic.DonationPolicyMath.Credit.TEMPLE
+                ? (ceoAdheresToStateFaith(p.getUniqueId(), fid) ? "faithful" : "alms") : null;
+        bookCompanyGift(entry, live, amount, com.argutus.npcs.logic.DonationPolicyMath.FORM_COIN, standing);
+        double cured = com.argutus.npcs.logic.DonationPolicyMath.arrearsTotal(entry.donationArrears, live.id().toString());
+        if (cured > 0 && amount >= cured) entry.donationArrears.removeIf(e ->
+                live.id().toString().equals(com.argutus.npcs.logic.DonationPolicyMath.arrearsCompany(e)));
+        save();
+        String where = receiverPolicy.landing() == com.argutus.npcs.logic.DonationPolicyMath.Landing.POOL
+                ? t.name + "'s commons pool" : t.name + "'s faction treasury";
+        return "Gave " + (long) Math.ceil(amount) + " from " + live.name() + "'s treasury to " + where
+                + ". A gift comes back never — no escrow, no position, no refund."
+                + (cured > 0 && amount >= cured ? " Its donation arrears stand cured." : "");
+    }
+
+    /**
+     * §71.6 THE RECORD SEAM — the exact public signature
+     * ArgutusCompanies 1.3.14 resolves reflectively on this manager
+     * (CompanyManager.bookCompanyGift → NpcsHook.recordCompanyGift →
+     * getMethod("recordCompanyGift", UUID, UUID, double, String)).
+     * Companies calls it AFTER its own act completes (a loan
+     * write-off's debt has died, a waiver's escrow has refunded):
+     * the money already moved on Companies' rails, so this books
+     * HONOUR ONLY — the receiving faction's company-donor ledger.
+     * Forms are Companies' DonationMath strings: "COIN",
+     * "WRITE_OFF", "WAIVER" — anything else (raw goods included)
+     * books nothing. Returns false when the booking was refused.
+     */
+    public boolean recordCompanyGift(UUID factionId, UUID companyId, double amount, String form) {
+        if (factionId == null || companyId == null) return false;
+        if (!com.argutus.npcs.logic.DonationPolicyMath.countsAsGift(form, amount)) return false;
+        var company = companies.available() ? companies.byId(companyId) : null;
+        String name = company != null ? company.name() : "A dissolved company";
+        var entry = phase9().directorFor(factionId.toString());
+        var stub = company != null ? company
+                : new CompaniesHook.CompanyInfo(companyId, name, null, "", 0, 0);
+        bookCompanyGift(entry, stub, amount, form.trim().toUpperCase(Locale.ROOT), null);
+        save();
+        return true;
+    }
+
+    /** Whether a CEO adheres to a faction's state faith (the Theocracy tithe read). */
+    private boolean ceoAdheresToStateFaith(UUID ceo, UUID factionId) {
+        if (ceo == null || factionId == null) return false;
+        String stateFaith = faith != null && faith.available() ? faith.stateFaithOf(factionId) : null;
+        if (stateFaith == null || stateFaith.isBlank()) return false;
+        // NPC CEOs read off the Faith npc seam; player CEOs adhere when their own
+        // faction IS the receiving faction (their state faith is its faith).
+        String npcFaith = faith.faithOfNpc(ceo, null);
+        if (npcFaith != null) return stateFaith.equalsIgnoreCase(npcFaith);
+        var own = factions.factionOf(ceo);
+        return own != null && factionId.equals(own.id());
+    }
+
+    /**
+     * §71.5: a faction's company roll as formatted lines, framed by
+     * the RECEIVING faction's credit row (the provider applies the
+     * framing so the text and GUI legs cannot drift). A dissolved
+     * company's line persists with a "(dissolved)" marker.
+     * Anarchist receivers keep NO roll (activity-log entry only);
+     * Collective receivers thank THE COLLECTIVE, not companies.
+     */
+    public List<String> companyDonorRollLines(UUID factionId) {
+        var e = phase9().directorIfPresent(factionId.toString());
+        if (e == null || e.companyDonors.isEmpty()) return List.of();
+        var f = factions.byId(factionId);
+        String gov = f == null || f.governmentId() == null ? "" : f.governmentId();
+        var policy = donationPolicyOf(gov);
+        if (policy.credit() == com.argutus.npcs.logic.DonationPolicyMath.Credit.NONE) return List.of();
+        var roll = com.argutus.npcs.logic.CompanyDonorMath.roll(e.companyDonors);
+        if (roll.isEmpty()) return List.of();
+        if (policy.credit() == com.argutus.npcs.logic.DonationPolicyMath.Credit.COLLECTIVE) {
+            return List.of("The Collective — " + com.argutus.npcs.logic.CompanyDonorMath.fmt(
+                    com.argutus.npcs.logic.CompanyDonorMath.rollTotal(e.companyDonors)) + " given to the commons");
+        }
+        List<String> out = new ArrayList<>();
+        for (var g : roll) {
+            String line = com.argutus.npcs.logic.CompanyDonorMath.rollEntry(g);
+            boolean dissolved = companies.available() && companies.byId(UUID.fromString(g.company())) == null;
+            if (dissolved) line += " (dissolved)";
+            line = switch (policy.credit()) {
+                case STATE_ABSORBED -> line + " — by direction of the State";
+                case PERSONAL -> line + (g.ceoName().isBlank() ? "" : " · led by " + g.ceoName()) + " — by royal notice";
+                case LOYALTY -> line + (g.ceoName().isBlank() ? "" : " · led by " + g.ceoName()) + " — in loyalty to the liege";
+                case TEMPLE -> line + (g.standing().isBlank() ? "" : " · tithe-standing: " + g.standing()) + " — the Temple gives thanks";
+                case ANNOUNCED -> line + " — counted a friend of the band";
+                case RANKED -> line; // ranked by coin: the roll's own order IS the framing
+                default -> line;
+            };
+            if (com.argutus.npcs.logic.DonationPolicyMath.rollShame(gov)
+                    && com.argutus.npcs.logic.DonationPolicyMath.arrearsTotal(e.donationArrears, g.company()) > 0)
+                line += " · IN ARREARS";
+            out.add(line);
+        }
+        return out;
+    }
+
+    /** §71: a faction's open donation arrears as briefing lines ("<Company> owes <n> in assessed giving"). */
+    public List<String> companyDonationArrearsLines(UUID factionId) {
+        var e = phase9().directorIfPresent(factionId.toString());
+        if (e == null || e.donationArrears.isEmpty()) return List.of();
+        Map<String, Double> byCompany = new LinkedHashMap<>();
+        for (String a : e.donationArrears)
+            byCompany.merge(com.argutus.npcs.logic.DonationPolicyMath.arrearsCompany(a),
+                    com.argutus.npcs.logic.DonationPolicyMath.arrearsAmount(a), Double::sum);
+        List<String> out = new ArrayList<>();
+        for (var en : byCompany.entrySet()) {
+            var co = companies.available() ? companies.byId(UUID.fromString(en.getKey())) : null;
+            out.add((co != null ? co.name() : "A dissolved company") + " owes "
+                    + com.argutus.npcs.logic.CompanyDonorMath.fmt(en.getValue()) + " in assessed giving (arrears)");
+        }
+        return out;
+    }
+
+    /**
+     * §71.4: the weekly assessment beat — runs inside the daily
+     * cycle beside townPoolDaily, judged only on assessment weeks
+     * (dayIndex % 7 == 0). Posture reads the company's HOME
+     * government; the obligation lands in the home faction's book.
+     * Auto-debit rows (collective sweep, technocracy formula) move
+     * through Companies' stateLevy seam and book as gifts at once;
+     * issued rows (fascist, junta, theocracy tithe) book ARREARS —
+     * +5 seizure-risk in this book per missed week (Companies
+     * 1.3.14 exposes no seizure-risk write seam; the index lives
+     * here until one ships — see SPEC §71) — never a board
+     * exclusion. Homeless companies and NPC state companies are
+     * never assessed (the rail is player-CEO-shaped, §71.7).
+     */
+    public void donationAssessmentDaily() {
+        if (!companies.available() || !factions.available()) return;
+        if (!com.argutus.npcs.logic.DonationPolicyMath.assessmentWeek(town.dayIndex)) return;
+        for (var company : companies.allCompanies()) {
+            if (company.ceo() == null || records.containsKey(company.ceo())) continue; // NPC state companies do not donate in v1
+            String homeGov = companyHomeGovernment(company);
+            if (homeGov == null) continue; // homeless: voluntary rows only
+            var policy = donationPolicyOf(homeGov);
+            if (!com.argutus.npcs.logic.DonationPolicyMath.assessed(policy)) continue;
+            UUID homeFaction = companyHomeFaction(company);
+            if (homeFaction == null) continue;
+            boolean adherent = !policy.faithTithe() || ceoAdheresToStateFaith(company.ceo(), homeFaction);
+            double due = com.argutus.npcs.logic.DonationPolicyMath.assessmentAmount(company.treasury(), policy, adherent);
+            if (due <= 0) continue;
+            var entry = phase9().directorFor(homeFaction.toString());
+            if (policy.autoDebit() && com.argutus.npcs.logic.DonationPolicyMath.autoDebitAllowed(homeGov)) {
+                if (companies.stateLevy(company.id(), homeGov, due)) {
+                    Town cap = town.capitalOf(homeFaction.toString());
+                    boolean landed = cap != null && landCompanyGift(cap, homeFaction, due, policy);
+                    if (!landed) factions.treasuryDeposit(homeFaction, due); // pool needs a capital town; treasury is the honest fallback
+                    bookCompanyGift(entry, company, due, com.argutus.npcs.logic.DonationPolicyMath.FORM_COIN, null);
+                    continue;
+                }
+                // levy refused (old jar / uncovered): fall through to arrears — assessed, not taken.
+            }
+            if (!com.argutus.npcs.logic.DonationPolicyMath.arrearsBookedOn(entry.donationArrears, company.id().toString(), town.dayIndex)) {
+                entry.donationArrears.add(com.argutus.npcs.logic.DonationPolicyMath.arrearsEntry(
+                        company.id().toString(), due, town.dayIndex));
+                entry.donationRisk.merge(company.id().toString(),
+                        com.argutus.npcs.logic.DonationPolicyMath.SEIZURE_RISK_PER_MISS, Integer::sum);
+                NpcFactionStore.logActivity(entry, town.dayIndex, "DONATION_ARREARS", due,
+                        company.name() + " missed its assessed giving of "
+                                + com.argutus.npcs.logic.CompanyDonorMath.fmt(due) + " (" + homeGov + ")", "", "");
+            }
+        }
+        save();
     }
 
     /** §38: resolve a name for /npc release — the releaser's own household first, then any record (the gate explains the rest). */
@@ -895,6 +1230,7 @@ public final class NpcManager implements Listener {
         // Respawn records anchored in this chunk whose entity is missing.
         for (NpcRecord r : records.values()) {
             if (r.state() == NpcState.QUIT || r.state() == NpcState.DEAD || r.state() == NpcState.DISABLED) continue;
+            if (r.touring()) continue; // §63 (1.5.21): away on a tourism trip — the road holds them until they return
             Location anchor = BuildEngine.parseLoc(r.anchorRef());
             if (anchor != null && anchor.getWorld().equals(e.getWorld())
                     && (anchor.getBlockX() >> 4) == e.getChunk().getX() && (anchor.getBlockZ() >> 4) == e.getChunk().getZ()
@@ -1018,7 +1354,7 @@ public final class NpcManager implements Listener {
                 yield c == null ? "" : " §8· " + c.name();
             }
             case BAND -> {
-                var b = merc.band(r.ownerId());
+                var b = mercStore.band(r.ownerId());
                 yield b == null ? "" : " §8· " + b.name;
             }
             case PLAYER -> "";
@@ -1283,23 +1619,34 @@ public final class NpcManager implements Listener {
     private void tick() {
         long now = System.currentTimeMillis();
         graceSweep(now); // §36.7 (1.5.1): post-spawn suffocation backstop, on this existing 1s task
+        // 1.5.33 (code-quality pass): player locations are snapshotted once
+        // per world per tick (playerLocationsOf). The tick runs on the main
+        // thread, so no player moves while it executes — the snapshot answers
+        // every proximity check below identically to the pre-1.5.33 per-record
+        // live reads, without re-reading (and re-allocating) a Location per
+        // record per player. Each entity's own location is likewise read once
+        // per record and refreshed only after a teleport moves that entity.
+        Map<World, List<Location>> playerLocations = new HashMap<>();
         for (NpcRecord r : new ArrayList<>(records.values())) {
             if (r.state() == NpcState.DEAD || r.state() == NpcState.QUIT || r.state() == NpcState.DISABLED) continue;
             Entity ent = entityOf(r);
             if (ent == null) continue;
             Location anchor = BuildEngine.parseLoc(r.anchorRef());
             if (anchor == null) continue;
+            Location entLoc = ent.getLocation();
             // Inactive radius: no player near -> no AI work (performance budget).
-            boolean playerNear = ent.getWorld().getPlayers().stream()
-                    .anyMatch(p -> p.getLocation().distanceSquared(ent.getLocation()) < 48.0 * 48.0);
+            boolean playerNear = anyPlayerNear(playerLocations, ent.getWorld(), entLoc);
             // Leash home if dragged/wandered too far.
-            if (ent.getLocation().distanceSquared(anchor) > 40.0 * 40.0) ent.teleport(safeReturn(anchor));
+            if (entLoc.distanceSquared(anchor) > 40.0 * 40.0) {
+                ent.teleport(safeReturn(anchor));
+                entLoc = ent.getLocation();
+            }
             if (!playerNear) continue;
             boolean night = ent.getWorld().getTime() >= 13000 && ent.getWorld().getTime() <= 23000;
             if (night) {
                 Location bed = BuildEngine.parseLoc(r.bedRef());
                 Location home = bed != null ? bed : anchor;
-                if (ent.getLocation().distanceSquared(home) > 9) ent.teleport(safeReturn(home));
+                if (entLoc.distanceSquared(home) > 9) ent.teleport(safeReturn(home));
                 continue;
             }
             if (!StrikeMath.willWork(r.state())) continue;
@@ -1316,21 +1663,48 @@ public final class NpcManager implements Listener {
             doWork(r, ent, anchor);
         }
         // Projects can also advance when a faction member (not just a builder NPC) is near the site.
+        // 1.5.33 (code-quality pass): the factions with a present, working
+        // builder are computed in ONE pass over the records. Pre-1.5.33 this
+        // loop re-scanned every record — each scan itself a linear entityOf
+        // walk — once per ACTIVE project, every tick: O(projects × records
+        // × entities). The predicate below is the old anyMatch verbatim, and
+        // its inputs (role, owner, work state, embodiment) cannot change
+        // during this loop — BuildEngine steps touch blocks and project
+        // maps, never records or entities — so the set answers identically
+        // for every project.
+        Set<String> builderFactions = new HashSet<>();
+        for (NpcRecord r : records.values()) {
+            if (r.role() == NpcRole.BUILDER && r.ownerType() == OwnerType.FACTION
+                    && StrikeMath.willWork(r.state()) && entityOf(r) != null) {
+                builderFactions.add(r.ownerId());
+            }
+        }
         for (Map<String, Object> p : new ArrayList<>(town.projects)) {
             if (!"ACTIVE".equals(p.get("state"))) continue;
             UUID fid = UUID.fromString(String.valueOf(p.get("faction-id")));
-            boolean builderPresent = records.values().stream().anyMatch(r -> r.role() == NpcRole.BUILDER
-                    && r.ownerType() == OwnerType.FACTION && r.ownerId().equals(fid.toString())
-                    && StrikeMath.willWork(r.state()) && entityOf(r) != null);
+            boolean builderPresent = builderFactions.contains(fid.toString());
             if (!builderPresent) {
                 Location origin = BuildEngine.parseLoc(String.valueOf(p.get("origin")));
-                if (origin != null) {
-                    builderPresent = origin.getWorld().getPlayers().stream()
-                            .anyMatch(pl -> pl.getLocation().distanceSquared(origin) < 48.0 * 48.0);
-                }
+                if (origin != null) builderPresent = anyPlayerNear(playerLocations, origin.getWorld(), origin);
             }
             if (builderPresent && build.stepProject(p, true, 1.0)) liveSteppedProjects.add(String.valueOf(p.get("id"))); // §37: live-stepped projects are never remote-stepped the same cycle
         }
+    }
+
+    /**
+     * 1.5.33: is any player within 48 blocks of {@code loc}? Answered from
+     * the tick's per-world player-location snapshot, built lazily on first
+     * use per world (see tick()). The distance test is the long-standing
+     * 48-block inactive radius, unchanged.
+     */
+    private boolean anyPlayerNear(Map<World, List<Location>> playerLocations, World world, Location loc) {
+        List<Location> players = playerLocations.computeIfAbsent(world, w -> {
+            List<Location> out = new ArrayList<>();
+            for (Player p : w.getPlayers()) out.add(p.getLocation());
+            return out;
+        });
+        for (Location pl : players) if (pl.distanceSquared(loc) < 48.0 * 48.0) return true;
+        return false;
     }
 
     private void stepBuildFor(NpcRecord r, Entity ent) {
@@ -1658,23 +2032,46 @@ public final class NpcManager implements Listener {
                                 + " - day NOT marked done; will retry next tick.", e);
             }
         }
-        // §46 (1.5.11): the SECOND daily decision pass — 16:00 Detroit,
-        // player factions only, DECISIONS ONLY (DecisionCadenceMath is
-        // the contract: no economy beat, no life-cycle beat is reachable
-        // from directorDecisionsPass). Same stamp-after-success discipline
-        // as the full cycle (§39): on failure the day stays unstamped and
-        // the next minute tick retries.
-        if (DecisionCadenceMath.secondPassDue(now.getHour(), today.equals(town.lastDailyDate),
-                today.equals(town.lastDecisionsDate), ranDailyThisTick)) {
+        // §46 (1.5.11) → §55 (1.5.17): the decisions-only Director
+        // passes — player factions only, DECISIONS ONLY
+        // (DecisionCadenceMath is the contract: no economy beat, no
+        // life-cycle beat is reachable from directorDecisionsPass).
+        // §46 ran ONE extra slot (16:00, watermarked by
+        // lastDecisionsDate); §55 — Tyler's ruling 2026-11-29 12:34
+        // EST, "Decisions every 6 hours" — generalizes it to the
+        // configured slot list (director.decision-pass-hours),
+        // whose default §59 (Tyler 2026-11-29 13:10: "let the npc
+        // director make more decisions more often") widened to
+        // HOURLY — every hour except 4 — each slot guarded by its own stamp in
+        // town.decisionSlotsFired under town.decisionSlotsDate. The
+        // per-slot semantics are the 16:00 slot's own, unchanged:
+        // hour arrived → fires ONCE on the next tick (a missed slot
+        // catches up, never skips, never doubles), decisions never
+        // precede the day's full cycle, one pass per tick (multiple
+        // due slots drain earliest-first over consecutive ticks).
+        // Same stamp-after-success discipline as the full cycle
+        // (§39): on failure the slot stays unstamped and the next
+        // minute tick retries it.
+        if (!today.equals(town.decisionSlotsDate)) {
+            town.decisionSlotsDate = today;
+            town.decisionSlotsFired.clear();
+        }
+        int dueSlot = DecisionCadenceMath.nextDueSlot(now.getHour(),
+                DecisionCadenceMath.decisionPassHours(plugin.getConfig().getIntegerList("director.decision-pass-hours")),
+                new java.util.HashSet<>(town.decisionSlotsFired),
+                today.equals(town.lastDailyDate), ranDailyThisTick);
+        if (dueSlot >= 0) {
             try {
-                directorDecisionsPass();
-                town.lastDecisionsDate = today;
+                directorDecisionsPass(dueSlot);
+                town.decisionSlotsFired.add(dueSlot);
+                town.lastDecisionsDate = today; // the §46 watermark, kept: today has had a scheduled decisions pass
             } catch (RuntimeException e) {
                 plugin.getLogger().log(java.util.logging.Level.SEVERE,
-                        "ArgutusNpcs decisions pass failed for " + today
-                                + " - day NOT marked done; will retry next tick.", e);
+                        "ArgutusNpcs decisions pass failed for " + today + " slot " + dueSlot
+                                + " - slot NOT marked done; will retry next tick.", e);
             }
         }
+        settleBackupMarket(); // §51 (1.5.15): no-ops unless an outage's ledger awaits a recovered market
         maybeBark();
     }
 
@@ -1719,6 +2116,11 @@ public final class NpcManager implements Listener {
             return random.nextBoolean()
                     ? "Wages are " + r.unpaidDays() + " day(s) late. Again."
                     : "I work, I eat — that's the deal. So where's the pay?";
+        }
+        // §63 (1.5.21): the trip report — fresh for a few days after a return,
+        // it outranks generic flavor: they went somewhere and it MATTERED.
+        if (!r.tourReport().isBlank() && town.dayIndex <= r.tourReportUntil()) {
+            return r.tourReport();
         }
         // Dread fear lines.
         if (dreadStacks(ownerKeyOf(r)) >= 2) {
@@ -1828,19 +2230,91 @@ public final class NpcManager implements Listener {
                 }
                 continue;
             }
+            // §66 (1.5.24): an INJURED citizen (Tyler 2026-11-29 15:33–15:34).
+            // THE SICK-PAY RULE, named: the injured EAT as usual (food draw is
+            // unchanged — a body mending needs feeding); their WAGE pauses and a
+            // half-wage SICK STIPEND (§57's strike-stipend precedent) is paid by
+            // their usual payer while they recover. Injury days are EXCUSED:
+            // they never accrue unpaid days, never progress a strike, never
+            // risk a quit — no one is punished for being hurt. They are home,
+            // so the §16 spending beat runs (with the §66.10 tavern channel),
+            // and a fed, bedded, stipended citizen still counts toward the tier.
+            if (r.injured()) {
+                double stipend = Math.round(mods.dailyWage()
+                        * plugin.getConfig().getDouble("injury.stipend-fraction", 0.5) * 100.0) / 100.0;
+                boolean stipended = stipend > 0 && ownerWithdraw(r, stipend);
+                if (stipended) r.setPurseBalance(r.purseBalance() + stipend);
+                boolean fed = drawFood(r, mods);
+                if (stipended) {
+                    double ispend = PurseMath.dailySpend(r.purseBalance(), stipend,
+                            com.argutus.npcs.logic.TavernMath.spendFraction(
+                                    plugin.getConfig().getDouble("purse.spend-fraction-of-income", 0.80),
+                                    plugin.getConfig().getDouble("tavern.spend-fraction-bonus", 0.10),
+                                    healing.tavernOpenFor(r)));
+                    var isplit = PurseMath.allocate(ispend,
+                            plugin.getConfig().getDouble("purse.spend-food-percent", 40),
+                            plugin.getConfig().getDouble("purse.spend-goods-percent", 35),
+                            plugin.getConfig().getDouble("purse.spend-services-percent", 25));
+                    r.setPurseBalance(Math.max(0, r.purseBalance() - ispend));
+                    var ispendFaction = factionContext(r);
+                    var iroute = PurseMath.route(isplit, ispendFaction != null);
+                    double iownerRails = iroute.toOwnerRails();
+                    if (iroute.servicesToOwner() > 0 && healing.tavernServicesSpend(r, iroute.servicesToOwner())) {
+                        iownerRails = Math.max(0, iownerRails - iroute.servicesToOwner());
+                    }
+                    ownerDeposit(r.ownerType(), r.ownerId(), iownerRails);
+                    if (iroute.goodsToFactionTreasury() > 0) factions.treasuryDeposit(ispendFaction.id(), iroute.goodsToFactionTreasury());
+                }
+                if (r.kind() == NpcKind.CITIZEN) {
+                    ownerWithdraw(r, plugin.getConfig().getDouble("citizens.admin-fee-per-day", 1));
+                }
+                if (r.ownerType() == OwnerType.FACTION && !r.bedRef().isBlank() && fed && stipended) {
+                    factionQualifying.computeIfAbsent(UUID.fromString(r.ownerId()), k -> new double[1])[0] += 1.0;
+                }
+                continue;
+            }
+            // §63 (1.5.21): a citizen away on a tourism trip. The wage itself is
+            // UNCHANGED (same amount, same payer — the beat has no absence rule for
+            // ACTIVE citizens; only PRISONER and migration-transit DISABLED records
+            // leave the payroll). What pauses is everything HOME-shaped: no food
+            // drawn from the home stores and no home §16 spending — the trip's
+            // daily spend at the destination replaces both. No tier credit (they
+            // are not home to be counted), and no strike progression while away:
+            // a failed wage waits for their return like any other day.
+            if (r.touring()) {
+                double twage = Math.round(mods.dailyWage() * 100.0) / 100.0;
+                twage = unionWageFloor(r, twage);
+                if (ownerWithdraw(r, twage)) {
+                    r.setPurseBalance(r.purseBalance() + twage);
+                    r.setUnpaidDays(0);
+                    unionWageBeat(r, twage, true);
+                    if (r.state() == NpcState.ON_STRIKE || r.state() == NpcState.UNPAID_WARNING) r.setState(NpcState.ACTIVE);
+                } else {
+                    unionWageBeat(r, twage, false);
+                }
+                if (r.kind() == NpcKind.CITIZEN) {
+                    ownerWithdraw(r, plugin.getConfig().getDouble("citizens.admin-fee-per-day", 1));
+                }
+                continue;
+            }
             double wage = Math.round(mods.dailyWage() * 100.0) / 100.0;
+            wage = unionWageFloor(r, wage); // §57 (1.5.18): the fascist syndicate's standing wage floor (base × 1.10, no local)
             boolean paid = ownerWithdraw(r, wage);
             boolean fed = drawFood(r, mods);
             if (paid && fed) {
                 r.setPurseBalance(r.purseBalance() + wage);
                 r.setUnpaidDays(0);
+                unionWageBeat(r, wage, true); // §56/§57: industry wage accounting + union dues/premium, before the spending beat reads the purse
                 if (r.state() == NpcState.ON_STRIKE || r.state() == NpcState.UNPAID_WARNING) r.setState(NpcState.ACTIVE);
                 // Spending (audit A-4): EVERY share circulates — services to the owner,
                 // food to the owner's food-storage operator/treasury, goods to the
                 // faction treasury as market purchases (owner fallback when the
                 // citizen has no faction market). Fractions/splits unchanged.
                 double spend = PurseMath.dailySpend(r.purseBalance(), wage,
-                        plugin.getConfig().getDouble("purse.spend-fraction-of-income", 0.80));
+                        com.argutus.npcs.logic.TavernMath.spendFraction(
+                                plugin.getConfig().getDouble("purse.spend-fraction-of-income", 0.80),
+                                plugin.getConfig().getDouble("tavern.spend-fraction-bonus", 0.10),
+                                healing.tavernOpenFor(r))); // §66.10 (1.5.24): an open tavern speeds the town's money round
                 var split = PurseMath.allocate(spend,
                         plugin.getConfig().getDouble("purse.spend-food-percent", 40),
                         plugin.getConfig().getDouble("purse.spend-goods-percent", 35),
@@ -1848,12 +2322,20 @@ public final class NpcManager implements Listener {
                 r.setPurseBalance(Math.max(0, r.purseBalance() - spend));
                 var spendFaction = factionContext(r);
                 var route = PurseMath.route(split, spendFaction != null);
-                ownerDeposit(r.ownerType(), r.ownerId(), route.toOwnerRails());
+                double ownerRails = route.toOwnerRails();
+                // §66.10: in a tavern town the services share lands in the tavern
+                // till (a real transfer to its operator) instead of the generic
+                // services channel — the route total is unchanged, only its address.
+                if (route.servicesToOwner() > 0 && healing.tavernServicesSpend(r, route.servicesToOwner())) {
+                    ownerRails = Math.max(0, ownerRails - route.servicesToOwner());
+                }
+                ownerDeposit(r.ownerType(), r.ownerId(), ownerRails);
                 if (route.goodsToFactionTreasury() > 0) factions.treasuryDeposit(spendFaction.id(), route.goodsToFactionTreasury());
                 if (r.ownerType() == OwnerType.FACTION && !r.bedRef().isBlank()) {
                     factionQualifying.computeIfAbsent(UUID.fromString(r.ownerId()), k -> new double[1])[0] += 1.0;
                 }
             } else {
+                unionWageBeat(r, wage, false); // §57: the premium is still attempted — an unpaid premium is arrears, whatever the wage did
                 int unpaid = r.unpaidDays() + 1;
                 r.setUnpaidDays(unpaid);
                 NpcState st = StrikeMath.stateForUnpaidDays(unpaid,
@@ -1919,7 +2401,7 @@ public final class NpcManager implements Listener {
                 factionTiers.put(fid, tier);
                 postFlavorContracts(f, tier);
                 checkNpcCompanies(f);
-                if (towns.capitalAiEnabled(fid)) build.checkAutoStart(f, tier, industriesOfFaction(fid));
+                if (towns.capitalAiEnabled(fid)) autoStartFor(f);
             }
         }
         runNpcCompanyDirectors();
@@ -1934,8 +2416,14 @@ public final class NpcManager implements Listener {
         requestsDaily();
         festivalsDaily(today);
         caravansDaily();
+        priceBackupDaily(); // §50 (1.5.15): the daily DivinityEconomy snapshot, beside the Director beat it feeds
         directorDaily();
+        propertyDaily(); // §52 (1.5.15): listings, rent, position payouts, dissolution sweep
+        industryDaily(); // §56/§57 (1.5.18): unions, industry production + feeding, revenue/dividend settlement
         towns.dailyTowns(); // §36: town seats, elections, exploration arrivals, town builds, NPC-faction founding
+        tourism.dailyTourism(); // §63 (1.5.21): tourism trips progress + depart (day-watermarked; also called from the decisions pass)
+        villages.dailyVillages(); // §64 (1.5.22): free-village beat (day-watermarked)
+        healing.dailyHealing(); // §66 (1.5.24): recovery ticks, tavern stock, the day's injuries (day-watermarked)
         awayWorkDaily(); // §37: self-running NPCs — simulated labor for everyone nobody watched work today
         espionageDaily();
         projectsDaily();
@@ -2053,6 +2541,10 @@ public final class NpcManager implements Listener {
                 if (party.get(key) instanceof List<?> l) for (Object o : l) inTransit.add(String.valueOf(o));
             }
         }
+        // §63 (1.5.21): citizens away on tourism trips are in transit too — no simulated labor from the road.
+        for (NpcRecord r : records.values()) if (r.touring()) inTransit.add(r.id().toString());
+        // §66 (1.5.24): the injured do no simulated labor either — they are abed, wherever their care is.
+        for (NpcRecord r : records.values()) if (r.injured()) inTransit.add(r.id().toString());
         boolean masterOn = plugin.getConfig().getBoolean("workers.away-work.enabled", true);
         Map<String, AwayLog> logs = new LinkedHashMap<>();
         List<NpcRecord> starvedBakers = new ArrayList<>(); // §40: eligible bakers who found no wheat in a foodless town
@@ -2473,6 +2965,7 @@ public final class NpcManager implements Listener {
             UUID ct = companies.postDeliveryContract("FACTION", f.id(), f.name(), f.governmentId(),
                     gen.item(), gen.quantity(), "Citizen request from " + f.name(), gen.reward(), 72);
             if (ct == null) factions.treasuryDeposit(f.id(), gen.reward());
+            else stampDirectorContract(ct, f, flavorStoreEntry(gen.item()));
         }
     }
 
@@ -2799,92 +3292,16 @@ public final class NpcManager implements Listener {
                 plugin.getConfig().getInt("seasons.days-per-season", 7));
     }
 
-    // ------------------------------------------------------------ education + shocks (Tyler 2026-11-27)
+    // ------------------------------------------------------------ education + shocks (Tyler 2026-11-27; passes removed 1.5.33 — see below)
 
-    /** Children in a town with a SCHOOL (or TEMPLE school) and a TEACHER accrue education. */
-    private void schoolingDaily() {
-        Set<String> schoolTowns = new HashSet<>(), templeTowns = new HashSet<>();
-        for (var entry : townProjectsByOwner()) {
-            // completed project types per owner key are tracked via build.completedCount by faction id; approximate per owner below
-        }
-        Map<String, Boolean> teacherByOwner = new HashMap<>();
-        for (NpcRecord r : records.values())
-            if (r.role() == NpcRole.TEACHER && r.state() == NpcState.ACTIVE)
-                teacherByOwner.put(r.ownerType() + ":" + r.ownerId(), true);
-        for (NpcRecord r : records.values()) {
-            if (r.ownerType() != OwnerType.FACTION) continue;
-            var fac = factions.byId(UUID.fromString(r.ownerId()));
-            if (fac == null) continue;
-            boolean teacher = teacherByOwner.getOrDefault("FACTION:" + r.ownerId(), false);
-            if (!teacher) continue;
-            boolean school = build.completedCount(fac.id(), "SCHOOL") > 0;
-            boolean temple = build.completedCount(fac.id(), "TEMPLE") > 0 || build.completedCount(fac.id(), "SHRINE") > 0;
-            double gain = EducationMath.dailyGain(school, temple, true,
-                    plugin.getConfig().getDouble("education.daily-gain", EducationMath.DEFAULT_DAILY_GAIN));
-            // Archivists (traditions addendum, NPC channel): education leveling speed +15%.
-            gain *= com.argutus.npcs.logic.TraditionModifiers.educationGainMult(factions.traditionIdsOf(fac.id()),
-                    plugin.getConfig().getDouble("traditions.archivists-education-mult", 1.15));
-            if (gain <= 0) continue;
-            if (GenerationMath.stageFor(r.ageDays(), plugin.getConfig().getInt("generations.child-days", 6),
-                    plugin.getConfig().getInt("generations.elder-days", 60)) == GenerationMath.LifeStage.CHILD) {
-                r.setEducation(Math.min(100, r.education() + gain));
-            }
-        }
-    }
-
-    private List<Map.Entry<String, List<Map<String, Object>>>> townProjectsByOwner() { return List.of(); }
-
-    /** Shocks: rare state-level events per faction town (never world griefing, never player damage). */
-    private void shocksDaily() {
-        double chance = plugin.getConfig().getDouble("shocks.daily-chance", 0.02);
-        if (chance <= 0) return;
-        int deathCap = plugin.getConfig().getInt("shocks.max-citizen-deaths", 1);
-        Set<String> seen = new HashSet<>();
-        for (NpcRecord anchor : new ArrayList<>(records.values())) {
-            if (anchor.ownerType() != OwnerType.FACTION) continue;
-            String key = factionKey(UUID.fromString(anchor.ownerId()));
-            if (!seen.add(key)) continue;
-            var fac = factions.byId(UUID.fromString(anchor.ownerId()));
-            if (fac == null) continue;
-            ShockMath.Shock shock = ShockMath.roll(random, chance);
-            if (shock == ShockMath.Shock.NONE) continue;
-            String townName = fac.name();
-            switch (shock) {
-                case MINE_COLLAPSE -> {
-                    int hurt = 0;
-                    for (NpcRecord r : records.values())
-                        if (key.equals(ownerKeyOf(r)) && (r.role() == NpcRole.MINER || r.role() == NpcRole.DIGGER) && hurt < 2) {
-                            r.setHealth(Math.max(5, r.health() - 25)); hurt++;
-                        }
-                    postEvent("SHOCK", "Mine collapse in " + townName + " — miners injured. Reserves and care decide how bad this gets.");
-                }
-                case WAREHOUSE_FIRE -> postEvent("SHOCK", "Warehouse fire in " + townName + " — stock lost; builders assess the damage.");
-                case HARVEST_BLIGHT -> {
-                    var st = town.plague.computeIfAbsent(key, k -> new LinkedHashMap<>());
-                    st.put("shockFoodDebt", ((Number) st.getOrDefault("shockFoodDebt", 0)).intValue()
-                            + ShockMath.foodLoss(40, 0.25));
-                    postEvent("SHOCK", "Harvest blight strikes " + townName + " — food stocks suffer. Relief purchases soften it.");
-                }
-                case FLOOD -> {
-                    for (var route : town.routes) if (key.equals(String.valueOf(route.get("owner")))) {
-                        route.put("condition", Math.max(10, ((Number) route.getOrDefault("condition", 100)).intValue() - ShockMath.floodRouteDamage()));
-                        break;
-                    }
-                    postEvent("SHOCK", "Flood damage on a route out of " + townName + " — repair crews wanted.");
-                }
-                case CARAVAN_WRECK -> {
-                    var it = town.caravans.iterator();
-                    if (it.hasNext()) { it.next(); it.remove(); postEvent("SHOCK", "A caravan out of " + townName + " was wrecked — goods lost."); }
-                }
-                case WELL_CONTAMINATION -> {
-                    for (NpcRecord r : records.values())
-                        if (key.equals(ownerKeyOf(r))) r.setHealth(Math.max(5, r.health() + ShockMath.wellHealthHit()));
-                    postEvent("SHOCK", "Well contamination in " + townName + " — citizens sicken. Healers and clean water, quickly.");
-                }
-                default -> { }
-            }
-        }
-    }
+    // 1.5.33 (code-quality pass): schoolingDaily() and shocksDaily() were
+    // REMOVED from here as dead code. Both were complete daily passes that
+    // no caller ever invoked — grep proof: the only occurrences of either
+    // name in main+test were the declarations themselves (schoolingDaily is
+    // mentioned once in TraditionModifiers' javadoc). Their pure logic
+    // (EducationMath, ShockMath) and its tests remain. If Tyler wants
+    // schooling or shocks LIVE, that is a behaviour change: wire the pass
+    // into runDaily under a new SPEC entry — do not resurrect silently.
 
     // ------------------------------------------------------------ player-designated buildings (Tyler 2026-11-27)
 
@@ -2947,13 +3364,28 @@ public final class NpcManager implements Listener {
         counts.put("seats", desks);
         var check = BuildingValidator.validate(type, area, points, inOwn);
         if (!check.pass()) return "Checklist not green: " + String.join("; ", check.failures());
+        // §68 (1.5.34, S9): the §68 templates carry a unit-count truth —
+        // an apartment designation must hold its 6 units, a seat its
+        // residence bed (BuildingValidator.designationUnitsError).
+        String unitsError = BuildingValidator.designationUnitsError(type, counts);
+        if (unitsError != null) return "Checklist not green: " + unitsError;
+        // §68 (1.5.34, S1b): the one-seat-per-town guard binds designation
+        // exactly as it binds the queue — the same sentence on both legs.
+        if (type.equals("RULERS_SEAT") && build.seatStanding(null))
+            return "This town already has a ruler's seat — one per town.";
         int capacity = BuildingValidator.capacityFrom(type, counts);
         Map<String, Object> proj = new LinkedHashMap<>();
         proj.put("faction-id", f.id().toString());
         proj.put("template", type);
+        // §68 (1.5.34): a designated seat records its build government like a
+        // Director-built project — PropertyData reads it to decide the
+        // reserved flag (an anarchist Commons House reserves nothing), and
+        // billForProject prices the unit's appraisal under it.
+        if (type.equals("RULERS_SEAT")) proj.put("gov", f.governmentId());
         proj.put("state", "COMPLETE");
         proj.put("designated", true);
         proj.put("builder", actor.getName());
+        proj.put("builder-id", actor.getUniqueId().toString()); // §66 (1.5.24): a designated station's operator is its designator (HealingManager reads this)
         proj.put("capacity", capacity);
         if (type.equals("PRISON") || type.equals("JAIL"))
             proj.put("security", BuildingValidator.prisonSecurity(0.7, counts.get("cells") > 1, points.contains("guard")));
@@ -3009,12 +3441,25 @@ public final class NpcManager implements Listener {
 
     /** Propose marriage to an adult unmarried NPC. Q1 SETTLED (Tyler 2026-11-27): ANY adult NPC, any role, any faction. Returns null on success. */
     public String marry(Player actor, String citizenName) {
-        if (!plugin.getConfig().getBoolean("marriage.enabled", true)) return "Marriage is disabled on this server.";
         NpcRecord target = null;
         for (NpcRecord r : records.values())
             if (r.name().equalsIgnoreCase(citizenName)
                     && (r.kind() == NpcKind.CITIZEN || r.kind() == NpcKind.WORKER)) { target = r; break; }
         if (target == null) return "No citizen or worker named " + citizenName + ".";
+        return marryTo(actor, target);
+    }
+
+    /** §67 addendum 5 (1.5.30, GUI-flow S-5): marry THIS record — the GUI
+     *  picker resolves by the id stamped in the row's lore, so a same-named
+     *  citizen can never be married by mistake. Same rule, same body. */
+    public String marryById(Player actor, UUID id) {
+        NpcRecord target = id == null ? null : records.get(id);
+        if (target == null) return "That citizen is gone.";
+        return marryTo(actor, target);
+    }
+
+    private String marryTo(Player actor, NpcRecord target) {
+        if (!plugin.getConfig().getBoolean("marriage.enabled", true)) return "Marriage is disabled on this server.";
         int childDays = plugin.getConfig().getInt("generations.child-days", 6);
         int elderDays = plugin.getConfig().getInt("generations.elder-days", 60);
         boolean adult = GenerationMath.stageFor(target.ageDays(), childDays, elderDays) == GenerationMath.LifeStage.ADULT;
@@ -3356,6 +3801,35 @@ public final class NpcManager implements Listener {
         return a instanceof java.util.List ? (java.util.List<String>) a : java.util.List.of();
     }
 
+    /**
+     * §67 (1.5.25, V-19): paint the player's line arms onto a shield
+     * and hand it over — the ONE implementation behind both
+     * /npc heraldry shield and the Family panel's Claim shield
+     * button. Returns an error string, or null on success.
+     */
+    public String paintArmsShield(Player actor) {
+        var arms = armsOf(actor);
+        if (arms.isEmpty()) return "Your line has no arms yet — marry or have a child to found the line.";
+        try {
+            var shield = new org.bukkit.inventory.ItemStack(org.bukkit.Material.SHIELD);
+            var meta = (org.bukkit.inventory.meta.BlockStateMeta) shield.getItemMeta();
+            var banner = (org.bukkit.block.Banner) meta.getBlockState();
+            banner.setBaseColor(org.bukkit.DyeColor.valueOf(arms.get(0)));
+            for (int i = 1; i < arms.size(); i++) {
+                String[] parts = arms.get(i).split(":");
+                banner.addPattern(new org.bukkit.block.banner.Pattern(
+                        org.bukkit.DyeColor.valueOf(parts[0]),
+                        org.bukkit.block.banner.PatternType.valueOf(parts[1])));
+            }
+            banner.update(true);
+            meta.setBlockState(banner);
+            meta.setDisplayName("§eShield of the Line");
+            shield.setItemMeta(meta);
+            actor.getInventory().addItem(shield);
+            return null;
+        } catch (Exception e) { return "Could not paint the shield: " + e.getMessage(); }
+    }
+
     /** Births for player couples: NPC citizens of the HOUSEHOLD faction, dual-lineage, upbringing-boosted. */
     private void playerCoupleBirths() {
         Set<String> seen = new java.util.HashSet<>();
@@ -3472,18 +3946,34 @@ public final class NpcManager implements Listener {
             if (!mine) continue;
             String[] entries = String.valueOf(p.getOrDefault("blocks", "")).split(" ");
             int placed = p.get("placed") instanceof Number n ? n.intValue() : 0;
-            Map<String, Integer> remaining = NeedsMath.remainingBill(entries, placed);
+            // §70 (1.5.34): bill-aware needs — cursor-remaining PLUS the
+            // construction bill (deduped by entry), and held entries named.
+            List<String> pendingBill = com.argutus.npcs.logic.BuildMath.parseBill(
+                    String.valueOf(p.getOrDefault("pending-blocks", "")));
+            Map<String, Integer> remaining = NeedsMath.remainingBill(entries, placed, pendingBill);
             Map<String, Integer> have = BuildEngine.chestTotals(BuildEngine.chestInventoryAt(
                     build.storeForProject(p, fid).getOrDefault("material", "")));
+            Map<String, String> heldMap = com.argutus.npcs.logic.BuildMath.parseHeld(
+                    String.valueOf(p.getOrDefault("held-entries", "")));
+            List<String> heldLines = new ArrayList<>();
+            for (String e : pendingBill) {
+                String standing = heldMap.get(com.argutus.npcs.logic.BuildMath.billKey(e));
+                if (standing != null) heldLines.add(com.argutus.npcs.logic.BuildMath.heldLine(e, standing));
+            }
             String template = String.valueOf(p.getOrDefault("template", "?"));
-            String label = template + (p.get("kind") != null && !"BUILDING".equals(String.valueOf(p.get("kind")))
+            // §68 (1.5.34, S7): a seat project is named by its derived seat
+            // name in the plan readout, like on every other surface.
+            String label = ("RULERS_SEAT".equals(template)
+                    ? com.argutus.npcs.logic.SeatNames.seatName(String.valueOf(p.getOrDefault("gov", "")))
+                    : template) + (p.get("kind") != null && !"BUILDING".equals(String.valueOf(p.get("kind")))
                     ? " (" + String.valueOf(p.get("kind")).toLowerCase() + ")" : "");
-            active.add(new NeedsMath.ProjectNeed(label, "ACTIVE", NeedsMath.itemNeeds(remaining, have)));
+            active.add(new NeedsMath.ProjectNeed(label, "ACTIVE", NeedsMath.itemNeeds(remaining, have), heldLines));
             if ("BUILDING".equals(String.valueOf(p.getOrDefault("kind", "BUILDING")))) activeTemplate = template;
         }
         if (f != null) {
             var queue = TownPlanner.buildQueue(towns.townTier(t), f.governmentId(), f.doctrineId(),
-                    towns.industriesOfTown(t), townChestTotals);
+                    towns.industriesOfTown(t), townChestTotals,
+                    towns.citizensOfTown(t).size(), townHoused(t));
             Map<String, Integer> doneCounts = new HashMap<>();
             boolean activeSkipped = false;
             for (TownPlanner.Project qp : queue) {
@@ -3491,8 +3981,11 @@ public final class NpcManager implements Listener {
                 if (!activeSkipped && activeTemplate != null && qp.template().equals(activeTemplate)) { activeSkipped = true; continue; }
                 int done = doneCounts.computeIfAbsent(qp.template(), x -> completedCountForNeeds(t, fid, x));
                 if (done > 0) { doneCounts.put(qp.template(), done - 1); continue; } // multiset subtraction, as checkAutoStartScoped
-                queued.add(new NeedsMath.ProjectNeed(qp.template(), "QUEUED",
-                        NeedsMath.itemNeeds(qp.bill(), townChestTotals)));
+                queued.add(new NeedsMath.ProjectNeed(
+                        // §68 (1.5.34, S7): the queued seat reads by its derived name too.
+                        "RULERS_SEAT".equals(qp.template())
+                                ? com.argutus.npcs.logic.SeatNames.seatName(f.governmentId()) : qp.template(),
+                        "QUEUED", NeedsMath.itemNeeds(qp.bill(), townChestTotals)));
             }
         }
 
@@ -3542,7 +4035,21 @@ public final class NpcManager implements Listener {
         NeedsMath.MoneyNeed money = new NeedsMath.MoneyNeed(f != null,
                 f != null ? f.treasuryBalance() : 0, obligations);
 
-        return new NeedsMath.Report(t.name, f != null ? f.name() : t.factionId, active, queued, food, money);
+        // ---- CARE (§66, 1.5.24): healing capacity + the tavern, reported like
+        // every other need — and, per the settled recovery law, REPORTED only:
+        // a town with no hospital is slower and more fragile, never non-viable,
+        // so care never gates the report's allMet verdict.
+        NeedsMath.CareNeed care = healing.careSummary(t);
+
+        // ---- LODGING (§69, 1.5.34): hotel + B&Bs + tonight's occupancy,
+        // reported like care — never gated (a lodging-less town's visitors
+        // sleep informal; the allMet verdict ignores this section).
+        var ls = healing.lodgingSummary(t);
+        NeedsMath.LodgingNeed lodging = new NeedsMath.LodgingNeed(ls.hotelStanding(), ls.hotelRooms(),
+                ls.hotelOperator(), ls.bnbCount(), ls.bnbOpen(), ls.bnbKeepers(),
+                ls.capacity(), ls.lodgedTonight(), ls.guestNights());
+
+        return new NeedsMath.Report(t.name, f != null ? f.name() : t.factionId, active, queued, food, money, care, lodging);
     }
 
     /** Completed builds of one template in one town's own history — town-stamped completions, plus the capital's pre-§36 unstamped ones. */
@@ -3569,7 +4076,43 @@ public final class NpcManager implements Listener {
     public int bedCapacityOf(UUID factionId, List<NpcRecord> citizens) {
         int bedded = 0;
         for (NpcRecord r : citizens) if (!r.bedRef().isBlank()) bedded++;
-        return bedded + 2 * build.completedCount(factionId, "CITIZEN_HOUSE") + 2 * build.completedCount(factionId, "HUT");
+        int cap = bedded + 2 * build.completedCount(factionId, "CITIZEN_HOUSE") + 2 * build.completedCount(factionId, "HUT")
+                // §68 (1.5.34, A1): +6 per completed apartment block — the same
+                // count PropertyMath.unitsForTemplate mints as §52 units.
+                + 6 * build.completedCount(factionId, "APARTMENT_BLOCK");
+        // §64 (1.5.22): standing village beds are real capacity — the FREE ones
+        // (beds already counted through a citizen's bedRef are not double-counted).
+        for (Town t : towns.townsOf(factionId)) {
+            if (!VillageManager.villageScope(t) || t.villageBeds <= 0) continue;
+            cap += com.argutus.npcs.logic.VillageMath.freeVillageBeds(t.villageBeds, villages.beddedInVillage(t, citizens));
+        }
+        return cap;
+    }
+
+    /** §62 (1.5.20): the housed count — citizens already holding a bed assignment. The planner's founding bootstrap nets against this (NOT bedCapacityOf: its +2 per completed house is netted a second time by the queue's own completed-template subtraction). */
+    public int housedOf(List<NpcRecord> citizens) {
+        int n = 0;
+        for (NpcRecord r : citizens) if (!r.bedRef().isBlank()) n++;
+        return n;
+    }
+
+    /** §62: a town's housed count — bedded among its own citizens (the town-scope twin of housedOf). */
+    public int townHoused(Town t) {
+        int n = 0;
+        for (NpcRecord r : towns.citizensOfTown(t)) if (!r.bedRef().isBlank()) n++;
+        return n;
+    }
+
+    /** §62: the population-aware faction auto-start — citizens + housed counts threaded into the planner, so a tier-NONE founding capital sees its bootstrap houses. */
+    private void autoStartFor(FactionsHook.FactionInfo f) {
+        var citizens = citizensOf(f.id());
+        build.checkAutoStart(f, tierOf(f.id()), industriesOfFaction(f.id()), citizens.size(), housedOf(citizens));
+        // §68 (1.5.34, A4b): the capital's Director densification — the
+        // town-scoped twin runs in TownManager.townBuildPass; here the
+        // capital upgrades a house only when spare beds cover the dip
+        // and no project is underway (directorAutoUpgrade judges both).
+        Town capital = towns.capitalOf(f.id());
+        if (capital != null && build.activeProject(f.id()) == null) directorAutoUpgrade(capital, f);
     }
 
     public GrowthLoopMath.Dashboard dashboardFor(FactionsHook.FactionInfo f, boolean npcFaction) {
@@ -3611,9 +4154,30 @@ public final class NpcManager implements Listener {
             cap = playerCap > 0 ? playerCap : Integer.MAX_VALUE;
         }
         boolean deficit = !citizens.isEmpty() && foodUnitsOf(f.id()) <= 0;
+        // §65 (1.5.23): the runway the Director defends — days the treasury in
+        // hand covers the citizen body's net burn (unrecovered wage share +
+        // admin sink, minus yesterday's measured industry income).
+        double burn = SustainabilityMath.dailyNetBurn(citizens.size(),
+                plugin.getConfig().getDouble("workers.base-wage-per-day", 25),
+                plugin.getConfig().getDouble("purse.spend-fraction-of-income", 0.80),
+                plugin.getConfig().getDouble("citizens.admin-fee-per-day", 1),
+                yesterdayIndustryIncome(f.id().toString()));
+        int runway = SustainabilityMath.runwayDays(f.treasuryBalance(), burn);
         return new GrowthLoopMath.Dashboard(citizens.size(), beds, foodDaysOf(f.id(), citizens.size()),
                 unemployedOf(citizens), f.treasuryBalance(), floor, f.claimCount(), cap, deficit,
-                build.activeProject(f.id()) != null);
+                build.activeProject(f.id()) != null, runway);
+    }
+
+    /** §65: yesterday's settled industry income (Divinity + contract) for one faction, from the §56 revenue books. */
+    private double yesterdayIndustryIncome(String factionId) {
+        double sum = 0;
+        for (var e : town.industryRevenue) {
+            if (!factionId.equals(String.valueOf(e.getOrDefault("factionId", "")))) continue;
+            long day = e.get("day") instanceof Number n ? n.longValue() : Long.MIN_VALUE;
+            if (day != town.dayIndex - 1) continue;
+            sum += IndustryData.revenueField(e, "divinity") + IndustryData.revenueField(e, "contract");
+        }
+        return sum;
     }
 
     // ---------- seeding (§25.12: SEEDED SMALL, respectful distance, never force-claimed) ----------
@@ -3682,6 +4246,7 @@ public final class NpcManager implements Listener {
         var budget = surveyBudget();
         var result = siteSurvey.surveyCapital(world, spawn.getBlockX(), spawn.getBlockZ(),
                 phase9.seedSurveyCursor, budget, foreign);
+        lastSurveyVillage = result.village(); // §64: a village at the chosen site rides along to the seeding union
         phase9.seedSurveyCursor = result.location() == null && result.exhausted() ? 0 : result.endCursor();
         plugin.getLogger().info("Phase 9 site survey (§42): evaluated " + result.evaluated()
                 + " candidate(s), deferred " + result.deferred() + " (chunk budget), generated "
@@ -3756,6 +4321,13 @@ public final class NpcManager implements Listener {
         }
         entry.beds = seedPop + 1;
         phase9.npcFactions.put(entry.factionId, entry);
+        // §64 (1.5.22): founded AT a villager village — the founding union: the
+        // village's stock, census and church ride onto the capital record; the
+        // village is born a town of this faction (no leaning required).
+        if (lastSurveyVillage != null) {
+            villages.applyFoundingUnion(towns.capitalOf(f.id()), f, lastSurveyVillage, capital);
+            lastSurveyVillage = null;
+        }
         NpcFactionStore.logFaction(entry, town.dayIndex, "Seeded as a Seedling town: founder + " + seedPop
                 + " citizens, " + governmentId + " government, capital claimed at respectful distance from player capitals.");
         postEvent("founded", name + " founded (" + governmentId + ") — a new Seedling town rises in the wilds.");
@@ -3769,6 +4341,7 @@ public final class NpcManager implements Listener {
     /** Phase 9 daily pass: seed retry, NPC-faction loops, player-faction mandates. Called from runDaily. */
     public void directorDaily() {
         if (!factions.available()) return;
+        currentSlotHour = 4; // §56: the 04:00 full cycle is slot 4 for warband burst pacing
         if (!phase9.seeded) seedNpcFactionsIfNeeded();
         // NPC factions (full-auto under the handicap block).
         for (var entry : new ArrayList<>(phase9.npcFactions.values())) {
@@ -3820,21 +4393,123 @@ public final class NpcManager implements Listener {
      * NPC EXCLUSION: the eligibility predicate is consulted per faction
      * and NPC factions are skipped outright — no second decisions, and
      * runNpcFactionDirector + the Phase 9 handicap block are untouched.
+     *
+     * §49 EXCEPTION (1.5.14): the annexation sweep at the end of this
+     * pass is the ONE decision evaluated for NPC factions here —
+     * Tyler's amendment gives the Director annexation in its decision
+     * passes, and annexation reaches no economy beat (the transfer
+     * moves records only). runDecisionsFor stays player-only; the
+     * sweep below calls nothing but TownManager.directorAnnexPass,
+     * under the §28 toggle — autonomous for a pure NPC faction,
+     * proposal-only when the faction has any human member.
+     *
+     * §55 (1.5.17): this body is now the EVERY-SLOT decisions pass —
+     * the scheduler fires it at each configured slot
+     * (director.decision-pass-hours, §59 default: hourly except 4) instead of
+     * only 16:00. The body itself is byte-for-byte the §46/§49 one:
+     * same eligibility, same runPlayerDirector, same annex sweep,
+     * same save. Everything it reaches was already safe at two
+     * passes a day and is safe at four for the same reasons — the
+     * §50 trade inside runPlayerDirector keys both its ledgers
+     * (spent, sold) to town.dayIndex, which still moves exactly
+     * once, at 04:00.
      */
-    public void directorDecisionsPass() {
+    public void directorDecisionsPass(int slotHour) {
         if (!factions.available()) return;
-        plugin.getLogger().info("ArgutusNpcs decisions pass (16:00, player factions, decisions only)");
+        currentSlotHour = slotHour; // §56: warband industry sells only in the 4 and 16 slots
+        plugin.getLogger().info("ArgutusNpcs decisions pass (" + String.format("%02d:00", slotHour) + ", player factions, decisions only)");
         for (var f : factions.allFactions()) {
-            if (!DecisionCadenceMath.secondPassEligible(phase9.isNpcFaction(f.id().toString()))) continue;
+            if (decisionsEligibility(f) == DecisionCadenceMath.PassEligibility.RUN) runDecisionsFor(f);
+        }
+        // §49: NPC factions' annexation evaluation — decisions pass only, never the 04:00 full cycle.
+        for (var f : factions.allFactions()) {
+            if (!phase9.isNpcFaction(f.id().toString())) continue;
+            if (!npcsEnabled(factionKey(f.id()))) continue; // §28 toggle
+            towns.directorAnnexPass(f);
+            villages.directorVillagePass(f); // §64 (1.5.22): village courtship under the same §49 permission law
+        }
+        tourism.dailyTourism(); // §63 (1.5.21): day-watermarked — a no-op unless the day rolled since the last call
+        villages.dailyVillages(); // §64 (1.5.22): day-watermarked — a no-op unless the day rolled since the last call
+        healing.dailyHealing(); // §66 (1.5.24): day-watermarked — a no-op unless the day rolled since the last call
+        save();
+    }
+
+    /** The ONE eligibility decision for a decisions pass (§47 amendment) — scheduled and manual triggers share it. */
+    private DecisionCadenceMath.PassEligibility decisionsEligibility(FactionsHook.FactionInfo f) {
+        var entry = phase9.directorIfPresent(f.id().toString());
+        return DecisionCadenceMath.passEligibility(phase9.isNpcFaction(f.id().toString()),
+                entry != null, entry != null && entry.mandate == FactionDirectorMath.Mandate.OFF,
+                npcsEnabled(factionKey(f.id()))); // §28 toggle — the 04:00 briefing already says so
+    }
+
+    /** Run the decisions-only machinery for one eligible faction, on the SHARED daily spent ledger (§46). */
+    private void runDecisionsFor(FactionsHook.FactionInfo f) {
+        var entry = phase9.directorIfPresent(f.id().toString());
+        if (entry == null) return;
+        if (DecisionCadenceMath.shouldResetSpent(entry.spentDay, town.dayIndex)) {
+            entry.spentDay = town.dayIndex; entry.spentToday = 0;
+        }
+        runPlayerDirector(entry, f);
+        // §49 (1.5.14): annexation is evaluated in decision passes — this
+        // one and the manual runpass, both of which arrive here. For a
+        // faction with any human member this only FILES proposals (the
+        // briefing built by the pass above names them from the next
+        // pass; the Director panel + activity log show them at once).
+        towns.directorAnnexPass(f);
+        villages.directorVillagePass(f); // §64 (1.5.22)
+    }
+
+    /**
+     * §47 amendment (Tyler order 2026-11-29 08:10 EST: "Run the
+     * decision now"): MANUAL decisions pass, fired on demand by
+     * /npc director runpass (admin; console-safe). Reaches the SAME
+     * decisions-only entry as the scheduled passes — the
+     * eligibility decision and runDecisionsFor are shared, so no
+     * economy beat is reachable and every gate (mandate, §44 town
+     * switches inside runPlayerDirector, the shared daily budget
+     * ledger) binds identically. WATERMARK POLICY
+     * (DecisionCadenceMath.manualRunStampsWatermark): a manual run
+     * stamps NOTHING — lastDecisionsDate belongs to the scheduled
+     * pass, which still fires at its slots the same day. The trigger
+     * and each faction's outcome are logged to the server log and
+     * to the faction's Director log (MANUAL_PASS). Returns the
+     * per-faction outcome lines for the caller.
+     */
+    public List<String> runManualDecisionsPass(String factionName, String actor) {
+        List<String> out = new ArrayList<>();
+        if (!factions.available()) { out.add("Factions hook unavailable — no decisions pass run."); return out; }
+        // §56: a manual pass sells in the CURRENT Detroit hour's slot (a warband's burst pacing still binds).
+        currentSlotHour = ZonedDateTime.now(ZoneId.of(plugin.getConfig().getString("timezone", "America/Detroit"))).getHour();
+        List<FactionsHook.FactionInfo> targets = new ArrayList<>();
+        boolean named = factionName != null && !factionName.isBlank();
+        if (!named) targets.addAll(factions.allFactions());
+        else {
+            for (var f : factions.allFactions())
+                if (f.name() != null && f.name().equalsIgnoreCase(factionName.trim())) { targets.add(f); break; }
+            if (targets.isEmpty()) { out.add("No faction named '" + factionName.trim() + "'."); return out; }
+        }
+        plugin.getLogger().info("ArgutusNpcs manual decisions pass triggered by " + actor + " ("
+                + (named ? "faction: " + targets.get(0).name() : "all player factions")
+                + ") — decisions only; scheduled passes unaffected (slot stamps untouched)");
+        for (var f : targets) {
+            var elig = decisionsEligibility(f);
+            String outcome = switch (elig) {
+                case RUN -> "decisions pass run";
+                case SKIP_NPC_FACTION -> "skipped — NPC faction (this pass serves player factions only)";
+                case SKIP_NO_DIRECTOR -> "skipped — no Director book";
+                case SKIP_MANDATE_OFF -> "skipped — mandate OFF (the Director does nothing)";
+                case SKIP_MODULE_OFF -> "skipped — NPC module off for this faction (§28)";
+            };
             var entry = phase9.directorIfPresent(f.id().toString());
-            if (entry == null || entry.mandate == FactionDirectorMath.Mandate.OFF) continue;
-            if (!npcsEnabled(factionKey(f.id()))) continue; // §28 toggle — the 04:00 briefing already says so
-            if (DecisionCadenceMath.shouldResetSpent(entry.spentDay, town.dayIndex)) {
-                entry.spentDay = town.dayIndex; entry.spentToday = 0;
-            }
-            runPlayerDirector(entry, f);
+            if (entry != null) NpcFactionStore.logActivity(entry, town.dayIndex, "MANUAL_PASS", 0,
+                    "Manual decisions pass by " + actor + ": " + outcome
+                            + " (decisions only — no economy beats; the scheduled passes still run)", "-", "-");
+            if (elig == DecisionCadenceMath.PassEligibility.RUN) runDecisionsFor(f);
+            plugin.getLogger().info("ArgutusNpcs manual decisions pass — " + f.name() + ": " + outcome);
+            out.add(f.name() + ": " + outcome);
         }
         save();
+        return out;
     }
 
     private void runNpcFactionDirector(NpcFactionStore.FactionEntry entry, FactionsHook.FactionInfo f) {
@@ -3847,7 +4522,8 @@ public final class NpcManager implements Listener {
         int reserveDays = plugin.getConfig().getInt("npc-faction.food-reserve-days", 5);
         double claimCost = plugin.getConfig().getDouble("npc-faction.claim-cost", 50);
         var plan = GrowthLoopMath.decide(dash, true, FactionDirectorMath.Mandate.VICEROY,
-                GrowthLoopMath.Posture.GROW, handicap().citizenCap(), reserveDays, expansionDay, claimCost);
+                GrowthLoopMath.Posture.GROW, handicap().citizenCap(), reserveDays, expansionDay, claimCost,
+                plugin.getConfig().getInt("director.sustainability-runway-days", 30));
         String gov = f.governmentId() == null ? "" : f.governmentId().toLowerCase();
         // Persona steering (§25.9, wave 2): the Director reads the leader persona EVERY cycle.
         double personaBuild = 1.0, personaCompany = 1.0;
@@ -3895,6 +4571,18 @@ public final class NpcManager implements Listener {
                 default -> { }
             }
         }
+        // §50 (1.5.15): Director trade — deadline imports + surplus sales, under the same
+        // capital-AI gate as the material-contract posting it extends (NPC directors run
+        // VICEROY-equivalent; their budget law is the reserve floor, as with their contracts).
+        if (capitalAi) directorTrade(f, null, entry);
+        // §56 (1.5.18): industry sales — union arrears settle first, then stock sells in
+        // tranches under the §56.3 guardrails, under the same capital-AI gate as §50 trade.
+        if (capitalAi) industrySalesPass(f);
+        // §58 (1.5.18): inter-town requisition — sister towns pull from each other, compensated.
+        if (capitalAi) townRequisitionPass(f);
+        // §60 (1.5.19): citizen maintenance — completed buildings checked against their recorded
+        // block maps; each town's own crew repairs real damage from the town material chest.
+        if (capitalAi) townMaintenancePass(f);
         // Feudal flavor (light touch): note fief pressure in the log when claims outgrow the capital.
         if (gov.equals("feudal") && f.claimCount() >= 6) {
             NpcFactionStore.logFaction(entry, town.dayIndex, "Feudal note: outlying claims are held as fiefs of the capital (flavor bookkeeping; full fief splintering is a later wave).");
@@ -3924,7 +4612,8 @@ public final class NpcManager implements Listener {
         int reserveDays = plugin.getConfig().getInt("director.food-reserve-days", 5);
         double claimCost = plugin.getConfig().getDouble("npc-faction.claim-cost", 50);
         var plan = GrowthLoopMath.decide(dash, false, mandate, entry.posture,
-                entry.populationTarget, reserveDays, true, claimCost);
+                entry.populationTarget, reserveDays, true, claimCost,
+                plugin.getConfig().getInt("director.sustainability-runway-days", 30));
         entry.briefing = buildBriefing(f, dash, plan, mandate);
         entry.lastPauseReason = plan.pauseReasons().isEmpty() ? "" : plan.pauseReasons().get(0);
         boolean leaderOnline = f.leader() != null && Bukkit.getPlayer(f.leader()) != null;
@@ -3949,6 +4638,14 @@ public final class NpcManager implements Listener {
                         entry.spentToday += fee;
                         NpcFactionStore.logActivity(entry, town.dayIndex, "HIRE_CITIZENS", fee,
                                 "Recruited toward target " + entry.populationTarget, "-", "-");
+                        // §66.10 (1.5.24): the tavern's arrivals pull — a living town
+                        // fills faster. One bonus hire per pass, same fee, same gates:
+                        // the tavern buys speed, never people.
+                        if (capitalTavernOpen(f) && directorCanSpend(entry, fee) && hireCitizenForFaction(f)) {
+                            entry.spentToday += fee;
+                            NpcFactionStore.logActivity(entry, town.dayIndex, "HIRE_CITIZENS", fee,
+                                    "Recruited toward target " + entry.populationTarget + " (tavern pull — the word is out)", "-", "-");
+                        }
                     }
                 }
                 case ASSIGN_JOBS -> directorAssignJobs(f, dash, false);
@@ -3960,15 +4657,12 @@ public final class NpcManager implements Listener {
                     }
                 }
                 case QUEUE_CLAIM -> {
-                    Location loc = capitalAi ? factions.nextExpansionLocation(f.id(),
-                            f.hasHome() ? Bukkit.getWorld(f.homeWorld()) : (Bukkit.getWorlds().isEmpty() ? null : Bukkit.getWorlds().get(0))) : null;
-                    if (loc != null && entry.claimQueue.size() < 5) {
-                        String q = loc.getWorld().getName() + "," + loc.getBlockX() + "," + loc.getBlockZ() + "," + town.dayIndex;
-                        if (entry.claimQueue.stream().noneMatch(s -> s.startsWith(loc.getWorld().getName() + "," + loc.getBlockX() + "," + loc.getBlockZ()))) {
-                            entry.claimQueue.add(q);
-                            NpcFactionStore.logActivity(entry, town.dayIndex, "QUEUE_CLAIM", 0,
-                                    "Claim queued for leader approval at " + loc.getBlockX() + "," + loc.getBlockZ() + " (never auto-bought)", "QUEUE", q);
-                        }
+                    // §54 (1.5.16): VICEROY buys the expansion target outright (Tyler's ruling);
+                    // every other mandate keeps the leader-approval queue.
+                    if (capitalAi && ClaimPurchaseMath.verdict(mandate) == ClaimPurchaseMath.Verdict.BUY) {
+                        directorViceroyBuyClaim(entry, f, dash);
+                    } else {
+                        queueClaimForApproval(entry, f, capitalAi);
                     }
                 }
                 case QUEUE_INSTITUTION -> { if (capitalAi && mandate != FactionDirectorMath.Mandate.ADVISOR) directorInstitutions(f, entry, null, false); }
@@ -3981,6 +4675,21 @@ public final class NpcManager implements Listener {
         // used to stall a full day between links. Re-evaluate the chain on
         // fresh facts, bounded, before the standing orders read the state.
         advanceGrowthChain(entry, f, mandate, capitalAi, leaderOnline, pauseThreshold, reserveDays, claimCost);
+        // §50 (1.5.15): Director trade — deadline imports + surplus sales, under the SAME
+        // gates as the material-contract posting it extends (capital AI switch, mandate above
+        // ADVISOR). Runs after the growth steps so a contract posted this very pass is age 0
+        // and a build started this pass already counts in the surplus reserve.
+        if (capitalAi && mandate != FactionDirectorMath.Mandate.ADVISOR) directorTrade(f, entry, null);
+        // §56 (1.5.18): industry sales — union arrears settle first, then stock sells in
+        // tranches under the §56.3 guardrails, under the same gates as §50 trade. This is
+        // the decisions-pass surface: it runs at 04:00 (inside directorDaily) and at every
+        // §59 decisions slot, on the shared day state.
+        if (capitalAi && mandate != FactionDirectorMath.Mandate.ADVISOR) industrySalesPass(f);
+        // §58 (1.5.18): inter-town requisition — sister towns pull from each other, compensated.
+        if (capitalAi && mandate != FactionDirectorMath.Mandate.ADVISOR) townRequisitionPass(f);
+        // §60 (1.5.19): citizen maintenance — completed buildings checked against their recorded
+        // block maps; each town's own crew repairs real damage from the town material chest.
+        if (capitalAi && mandate != FactionDirectorMath.Mandate.ADVISOR) townMaintenancePass(f);
         // STEWARD standing orders: wage-shortfall alert + request auto-approve under the value cap.
         if (capitalAi && (mandate == FactionDirectorMath.Mandate.STEWARD || mandate == FactionDirectorMath.Mandate.VICEROY)) {
             long unpaid = citizensOf(f.id()).stream().filter(r -> r.unpaidDays() > 0).count();
@@ -4026,13 +4735,27 @@ public final class NpcManager implements Listener {
      * with the growth loop's own discipline as the exit — a round
      * that lands no hire and assigns no job ends the chain.
      */
+    /** §66.10 (1.5.24): is the faction capital's tavern open today? (The arrivals pull reads the capital.) */
+    private boolean capitalTavernOpen(FactionsHook.FactionInfo f) {
+        if (f == null) return false;
+        for (Town t : town.towns) {
+            if (t.capital && f.id().toString().equals(t.factionId) && !t.dissolved) return healing.tavernOpen(t);
+        }
+        return false;
+    }
+
     private void advanceGrowthChain(NpcFactionStore.DirectorEntry entry, FactionsHook.FactionInfo f,
                                     FactionDirectorMath.Mandate mandate, boolean capitalAi,
                                     boolean leaderOnline, double pauseThreshold,
                                     int reserveDays, double claimCost) {
         int rounds = 1; // the caller's plan execution was round 1
         boolean progressed = true; // the first re-evaluation IS the compression check
-        while (DecisionCadenceMath.chainMayContinue(rounds, progressed)) {
+        // §66.10 (1.5.24): an open tavern in the capital buys the chain one extra
+        // round per pass (TavernMath.chainRounds over the §46 bound) — arrivals
+        // fill faster in a town that feels alive. Same fees, same gates.
+        int maxRounds = com.argutus.npcs.logic.TavernMath.chainRounds(
+                DecisionCadenceMath.MAX_CHAIN_ROUNDS, capitalTavernOpen(f));
+        while (progressed && rounds < maxRounds) {
             var dash = dashboardFor(f, false);
             var plan = GrowthLoopMath.decide(dash, false, mandate, entry.posture,
                     entry.populationTarget, reserveDays, true, claimCost);
@@ -4089,6 +4812,22 @@ public final class NpcManager implements Listener {
             if (roll.size() > 5) line += " · (+" + (roll.size() - 5) + " more)";
             b.add(line);
         }
+        // §71 (1.5.34): the company roll + donation arrears ride the briefing beside the §41 roll.
+        List<String> companyRoll = companyDonorRollLines(f.id());
+        if (!companyRoll.isEmpty()) {
+            String line = "Company benefactors: " + String.join(" · ", companyRoll.subList(0, Math.min(5, companyRoll.size())));
+            if (companyRoll.size() > 5) line += " · (+" + (companyRoll.size() - 5) + " more)";
+            b.add(line);
+        }
+        for (String arrears : companyDonationArrearsLines(f.id())) b.add("Donation arrears: " + arrears);
+        // §49 (1.5.14): pending annex proposals ride the briefing — a proposal never executes on its own.
+        var directorEntry = phase9.directorIfPresent(f.id().toString());
+        if (directorEntry != null && !directorEntry.annexQueue.isEmpty()) {
+            List<String> names = new ArrayList<>();
+            for (var t : towns.annexProposals(directorEntry)) if (t != null) names.add(t.name);
+            if (!names.isEmpty()) b.add("Annexation proposed: " + String.join(", ", names)
+                    + " — the ground under their centers is yours; approve with /npc director approveannex (every gate is re-checked on approval).");
+        }
         var active = build.activeProject(f.id());
         b.add("Projects: " + (active == null ? "none active" : "building " + active.get("template") + " (" + active.get("state") + ")"));
         for (String pause : plan.pauseReasons()) b.add("Paused: " + pause);
@@ -4111,6 +4850,27 @@ public final class NpcManager implements Listener {
     }
 
     /** (1) Food security: buy contract on shortfall, paid from the treasury — never spawned food. */
+    /**
+     * §67 (1.5.25) — the NPCs half of Companies 1.3.4's delivery rail:
+     * stamp a Director-posted contract with its origin town (the
+     * capital Town record) and the delivery point from that town's
+     * store ("world;x;y;z", passed through as-is). Companies parses
+     * it for display and arms the deposit-only guard at that chest.
+     * Old Companies jars: the hook no-ops the stamp silently.
+     */
+    private void stampDirectorContract(UUID contractId, FactionsHook.FactionInfo f, String storeEntry) {
+        if (contractId == null) return;
+        Town cap = towns.capitalOf(f.id());
+        Map<String, String> store = cap != null ? towns.storeFor(cap) : town.storeFor(factionKey(f.id()));
+        companies.stampDelivery(contractId, cap != null ? cap.name : f.name(), store.getOrDefault(storeEntry, ""));
+    }
+
+    /** Flavor contracts (§ citizens' requests): food items deliver to the food chest, everything else to material. */
+    private static String flavorStoreEntry(String item) {
+        var m = org.bukkit.Material.matchMaterial(item);
+        return m != null && m.isEdible() ? "food" : "material";
+    }
+
     private void directorSecureFood(FactionsHook.FactionInfo f, GrowthLoopMath.Dashboard dash,
                                       NpcFactionStore.DirectorEntry entry, NpcFactionStore.FactionEntry npcEntry) {
         if (!companies.available()) return;
@@ -4131,6 +4891,7 @@ public final class NpcManager implements Listener {
         UUID ct = companies.postDeliveryContract("FACTION", f.id(), f.name(), f.governmentId(),
                 "BREAD", shortfall, "Director food reserve for " + f.name(), reward, 72);
         if (ct == null) { factions.treasuryDeposit(f.id(), reward); return; }
+        stampDirectorContract(ct, f, "food");
         if (entry != null) {
             entry.spentToday += reward;
             NpcFactionStore.logActivity(entry, town.dayIndex, "POST_BUY_CONTRACT", reward,
@@ -4144,25 +4905,49 @@ public final class NpcManager implements Listener {
     private void directorSecureHousing(FactionsHook.FactionInfo f, GrowthLoopMath.Dashboard dash,
                                          NpcFactionStore.DirectorEntry entry, NpcFactionStore.FactionEntry npcEntry, boolean npc) {
         if (npc && random.nextDouble() > handicap().buildCadenceMult()) return; // ×0.7 build cadence
-        build.checkAutoStart(f, tierOf(f.id()), industriesOfFaction(f.id()));
+        autoStartFor(f);
+        // §62 (1.5.20): houses that completed since the last pass mint untenanted
+        // TOWN units — the Director houses its unhoused citizens in them itself.
+        directorAssignBeds(f, entry, npcEntry);
         // Material shortfall for the next queued project → buy contract (same machinery as food).
         if (!companies.available()) return;
         Map<String, String> store = town.storeFor(factionKey(f.id()));
         Inventory inv = BuildEngine.chestInventoryAt(store.getOrDefault("material", ""));
-        var queue = TownPlanner.buildQueue(tierOf(f.id()), f.governmentId(), f.doctrineId(),
-                industriesOfFaction(f.id()), BuildEngine.chestTotals(inv));
+        var queue = TownPlanner.buildQueue(tierOf(f.id()), build.queueGovFor(f, null), f.doctrineId(),
+                industriesOfFaction(f.id()), BuildEngine.chestTotals(inv),
+                dash.citizens(), housedOf(citizensOf(f.id())));
+        build.vernacularizeQueue(f, null, queue); // §64: a blank-village capital contracts in palette
         for (var proj : queue) {
             if (proj.shortfall().isEmpty()) continue;
             var first = proj.shortfall().entrySet().iterator().next();
             double reward = Math.min(plugin.getConfig().getDouble("director.material-contract-cap", 200), first.getValue() * 2.0);
-            if (entry != null && !directorCanSpend(entry, reward)) return;
-            if (entry == null && dash.treasury() - reward < dash.reserveFloor()) return;
-            if (!factions.treasuryWithdraw(f.id(), reward)) return;
+            // §52 (1.5.15): the project's player escrow spends FIRST — budget gates and the
+            // treasury only ever see the unfunded remainder; a failed post refunds both sides.
+            var escrow = PropertyData.escrowFor(town.propertyEscrows, "", proj.template(), f.id().toString(), false);
+            double drawn = escrow == null ? 0 : PropertyData.escrowDraw(escrow, reward);
+            double treasuryDue = reward - drawn;
+            if (entry != null && treasuryDue > 0 && !directorCanSpend(entry, treasuryDue)) {
+                if (escrow != null) PropertyData.escrowRefundDraw(escrow, drawn);
+                return;
+            }
+            if (entry == null && dash.treasury() - treasuryDue < dash.reserveFloor()) {
+                if (escrow != null) PropertyData.escrowRefundDraw(escrow, drawn);
+                return;
+            }
+            if (treasuryDue > 0 && !factions.treasuryWithdraw(f.id(), treasuryDue)) {
+                if (escrow != null) PropertyData.escrowRefundDraw(escrow, drawn);
+                return;
+            }
             UUID ct = companies.postDeliveryContract("FACTION", f.id(), f.name(), f.governmentId(),
                     first.getKey(), first.getValue(), "Director materials for " + proj.template() + " in " + f.name(), reward, 72);
-            if (ct == null) { factions.treasuryDeposit(f.id(), reward); return; }
+            if (ct == null) {
+                if (treasuryDue > 0) factions.treasuryDeposit(f.id(), treasuryDue);
+                if (escrow != null) PropertyData.escrowRefundDraw(escrow, drawn);
+                return;
+            }
+            stampDirectorContract(ct, f, "material");
             if (entry != null) {
-                entry.spentToday += reward;
+                entry.spentToday += treasuryDue;
                 NpcFactionStore.logActivity(entry, town.dayIndex, "POST_BUY_CONTRACT", reward,
                         "Materials for " + proj.template() + ": " + first.getValue() + " " + first.getKey(), "CONTRACT", ct.toString());
             } else if (npcEntry != null) {
@@ -4172,12 +4957,2568 @@ public final class NpcManager implements Listener {
         }
     }
 
+    /**
+     * §62 (1.5.20) DIRECTOR HOUSING ASSIGNMENT: a completed house mints
+     * TOWN-owned units (PropertyData.createUnits on completion), but
+     * until now the only hands that ever gave a citizen a bed were a
+     * player's (the /npc hub "Assign bed"), the Phase-9 seeder's, and
+     * the hire path's — a Director town's FOUNDING citizens kept blank
+     * bedRefs forever, so their qualifying count (housed+fed+paid)
+     * never moved and the tier ladder stayed locked at NONE no matter
+     * how many houses stood empty. The Director now makes the
+     * assignment itself, on the same surfaces SECURE_HOUSING runs:
+     * untenanted TOWN units of the faction are matched to unhoused
+     * citizens of the same town (a unit's blank town-id is the
+     * capital, whose citizens are the ones with the faction as their
+     * effective town), the citizen's bedRef lands on the unit's
+     * project origin, and propertyOnBedAssigned applies §52's
+     * tenancy + ownership grant exactly as it does for a fresh hire.
+     * §44 discipline: citizens of an AI-OFF town are never assigned.
+     */
+    private void directorAssignBeds(FactionsHook.FactionInfo f, NpcFactionStore.DirectorEntry entry,
+                                    NpcFactionStore.FactionEntry npcEntry) {
+        List<NpcRecord> unhoused = new ArrayList<>();
+        for (NpcRecord r : citizensOf(f.id())) {
+            if (r.kind() != NpcKind.CITIZEN || !r.bedRef().isBlank()) continue;
+            if (r.state() == NpcState.DEAD || r.state() == NpcState.QUIT || r.state() == NpcState.DISABLED
+                    || r.state() == NpcState.PRISONER) continue;
+            if (!towns.citizenTownAiEnabled(r)) continue;
+            unhoused.add(r);
+        }
+        if (unhoused.isEmpty()) return;
+        int housed = 0;
+        for (Map<String, Object> u : town.propertyUnits) {
+            if (unhoused.isEmpty()) break;
+            if (!"TOWN".equals(String.valueOf(u.getOrDefault("ownerType", "")))) continue;
+            if (!String.valueOf(u.getOrDefault("tenant", "")).isBlank()) continue;
+            if (!f.id().toString().equals(String.valueOf(u.getOrDefault("factionId", "")))) continue;
+            String unitTown = String.valueOf(u.getOrDefault("townId", ""));
+            String scope = unitTown.isBlank() ? f.id().toString() : unitTown;
+            NpcRecord match = null;
+            for (NpcRecord r : unhoused) {
+                if (TownManager.effectiveTownId(r).equals(scope)) { match = r; break; }
+            }
+            if (match == null) continue;
+            var project = projectById(String.valueOf(u.getOrDefault("projectId", "")));
+            String origin = project == null ? "" : String.valueOf(project.getOrDefault("origin", ""));
+            match.setBedRef(!origin.isBlank() ? origin : match.anchorRef());
+            propertyOnBedAssigned(match);
+            unhoused.remove(match);
+            housed++;
+        }
+        // §64 (1.5.22): village beds — a town that began as a village hands its
+        // standing beds to its still-unhoused citizens directly (no §52 unit, no
+        // tenancy change: a bedRef is a bedRef, and the ladder counts it the same).
+        if (!unhoused.isEmpty()) {
+            for (Town t : towns.townsOf(f.id())) {
+                if (unhoused.isEmpty()) break;
+                if (!VillageManager.villageScope(t) || t.villageBedRefs.isEmpty()) continue;
+                if (!towns.townAiEnabled(t)) continue;
+                java.util.Set<String> taken = new java.util.HashSet<>();
+                for (NpcRecord r : citizensOf(f.id())) if (!r.bedRef().isBlank()) taken.add(r.bedRef());
+                for (String bedRef : t.villageBedRefs) {
+                    if (unhoused.isEmpty()) break;
+                    if (taken.contains(bedRef)) continue;
+                    NpcRecord match = null;
+                    for (NpcRecord r : unhoused) if (TownManager.effectiveTownId(r).equals(t.id)) { match = r; break; }
+                    if (match == null) break;
+                    match.setBedRef(bedRef);
+                    taken.add(bedRef);
+                    unhoused.remove(match);
+                    housed++;
+                }
+            }
+        }
+        if (housed > 0) {
+            String line = "Director housed " + housed + " citizen" + (housed == 1 ? "" : "s") + " in completed town homes";
+            if (entry != null) NpcFactionStore.logActivity(entry, town.dayIndex, "HOUSE_CITIZENS", 0, line, "-", "-");
+            else if (npcEntry != null) NpcFactionStore.logFaction(npcEntry, town.dayIndex, line + ".");
+        }
+    }
+
+    // ------------------------------------------------------------ §50 Director trade (1.5.15)
+
+    /** The flat per-unit reference basis (the Director's §21 contract rate) — the last-resort price when neither the live market nor the backup knows an item. */
+    private static final double FLAT_REFERENCE = 2.0;
+    /** NPC factions' daily sell cap: they carry no mandate budget cap, so the shared scale is the DirectorEntry default (500). */
+    private static final double NPC_SELL_CAP = 500;
+
+    /**
+     * §50: the daily price snapshot beat — runs in the 04:00 full
+     * cycle beside directorDaily (Tyler's order 2026-11-29 11:47
+     * EST: "Keep a daily backup of prices just in case divinity
+     * market goes down ever"). Day-guarded, so it lands once per
+     * cycle day. A cycle where DivinityEconomy is unreachable
+     * keeps the previous snapshot (logged, never fatal — §50's
+     * fallback keeps pricing from it, shadow and all).
+     */
+    private void priceBackupDaily() {
+        var latest = priceBackup.latest();
+        if (latest != null && latest.day() == town.dayIndex) return;
+        var live = marketPrices.entries();
+        if (live.isEmpty()) {
+            plugin.getLogger().info("ArgutusNpcs price backup: DivinityEconomy unreachable this cycle — keeping the previous snapshot"
+                    + (latest == null ? " (none exists yet; §50 pricing falls back to the flat basis)" : " (day " + latest.day() + ")") + ".");
+            return;
+        }
+        Map<String, PriceBackupStore.PricePoint> pts = new LinkedHashMap<>();
+        live.forEach((k, v) -> pts.put(k, new PriceBackupStore.PricePoint(v.price(), v.quantity(), v.elasticity())));
+        priceBackup.recordSnapshot(town.dayIndex, pts,
+                plugin.getConfig().getInt("director.price-backup-days", 7));
+        plugin.getLogger().info("ArgutusNpcs price backup: snapshotted " + pts.size()
+                + " DivinityEconomy prices for day " + town.dayIndex + " (shadow reseeded).");
+    }
+
+    /** §50/§51 price resolution for one item, Tyler's fallback order: live market → backup shadow → null (the caller then uses the flat basis). */
+    private Double marketReference(String item) {
+        String canon = com.argutus.npcs.hook.MarketPriceHook.canonical(item);
+        return PriceMath.selectReference(marketPrices.priceFor(canon), priceBackup.mimicPrice(canon));
+    }
+
+    /** True when an item's reference came from the backup — trades priced off the shadow move the shadow. */
+    private boolean pricedByBackup(String item) {
+        String canon = com.argutus.npcs.hook.MarketPriceHook.canonical(item);
+        return marketPrices.priceFor(canon) == null && priceBackup.mimicPrice(canon) != null;
+    }
+
+    /**
+     * §50 DIRECTOR TRADE (Tyler's order 2026-11-29 11:40 EST:
+     * "Build both: deadline imports + surplus sales") — the
+     * priced, deadline-gated, logged amendment to the 2026-11-28
+     * rule "no material spawning (shortfalls = buy contracts)".
+     * Called from both Director paths under the SAME gates as the
+     * material-contract posting it extends (the call sites carry
+     * the mandate / capital-AI gates). The sell ledger's daily
+     * reset rides this method — every road into a Director pass
+     * (04:00, 16:00, manual) funnels through here, on the same
+     * day index the spent ledger keys on.
+     */
+    private void directorTrade(FactionsHook.FactionInfo f, NpcFactionStore.DirectorEntry entry,
+                               NpcFactionStore.FactionEntry npcEntry) {
+        if (entry != null && entry.soldDay != town.dayIndex) { entry.soldDay = town.dayIndex; entry.soldToday = 0; }
+        if (npcEntry != null && npcEntry.soldDay != town.dayIndex) { npcEntry.soldDay = town.dayIndex; npcEntry.soldToday = 0; }
+        var dash = dashboardFor(f, npcEntry != null);
+        directorDeadlineImports(f, entry, npcEntry, dash);
+        directorSurplusSales(f, entry, npcEntry);
+    }
+
+    /**
+     * §50 BUY SIDE — deadline imports. A Director material buy
+     * contract (Director-posted or BuildEngine-posted; the two
+     * description prefixes are the whole Director family — food
+     * and citizen-flavor contracts never match) that stands
+     * UNFILLED past director.procure-after-days on its own wall
+     * clock is imported: the treasury pays the import price
+     * (TradeMath's floor rule over the market reference), the
+     * money is BURNED (withdraw, no counterparty), the goods land
+     * in the chest contract deliveries feed, and the contract is
+     * cancelled so it can never also be filled (no double-buy;
+     * its escrow refunds on the cancel, per CompaniesHook's
+     * caller-refunds contract). A partial slice under the caps
+     * cancels the contract too — the unfilled remainder re-enters
+     * the normal contract flow next pass (the housing step /
+     * engine stall path re-posts it), it is never stranded.
+     * ACCEPTED contracts are never cancelled by this pass:
+     * Companies' cancel rail is OPEN-only and Republic law
+     * forbids a poster cancelling an accepted contract.
+     *
+     * §70 GAP-1 (1.5.34): a PARTIALLY delivered unaccepted
+     * contract is no longer import-proof — the deadline verdict
+     * (TradeMath.deadlineImportable) covers its REMAINDER, which
+     * imports exactly like a whole contract. An ACCEPTED contract
+     * past its deadline is briefing-logged instead: its effective
+     * deadline extends to its own 72-hour expiry, where §70
+     * GAP-2's flag hygiene lets the engine re-post and a fresh
+     * contract runs its own clock — bounded, never forever.
+     */
+    private void directorDeadlineImports(FactionsHook.FactionInfo f, NpcFactionStore.DirectorEntry entry,
+                                         NpcFactionStore.FactionEntry npcEntry, GrowthLoopMath.Dashboard dash) {
+        if (!companies.available()) return;
+        int afterDays = plugin.getConfig().getInt("director.procure-after-days", 2);
+        double mult = plugin.getConfig().getDouble("director.import-price-mult", 1.5);
+        long now = System.currentTimeMillis();
+        List<CompaniesHook.ContractInfo> mine = new ArrayList<>();
+        for (var ct : companies.openContracts()) {
+            if (!"FACTION".equals(ct.posterType()) || !f.id().equals(ct.posterId())) continue;
+            if (!"DELIVERY".equals(ct.kind()) || ct.amount() <= 0) continue;
+            String d = ct.description() == null ? "" : ct.description();
+            if (!d.startsWith("Director materials for ") && !d.startsWith("Town project supply: ")) continue;
+            if (TradeMath.deadlineImportable(ct.state(), ct.acceptorCompany() != null,
+                    ct.createdAt(), now, afterDays, ct.amount(), ct.delivered())) {
+                mine.add(ct);
+            } else if (TradeMath.acceptedPastDeadline(ct.state(), ct.acceptorCompany() != null,
+                    ct.createdAt(), now, afterDays, ct.amount(), ct.delivered())) {
+                // GAP-1: never cancelled (Republic law) — the deadline's arrival is on the record.
+                String line = "Contract for " + TradeMath.remaining(ct.amount(), ct.delivered()) + "× " + ct.item()
+                        + " is past its import deadline but ACCEPTED — it cannot be cancelled; its deadline extends to its own expiry.";
+                if (entry != null) {
+                    NpcFactionStore.logActivity(entry, town.dayIndex, "IMPORT_WAIT", 0, line, "CONTRACT", ct.id().toString());
+                    entry.briefing.add(line);
+                } else if (npcEntry != null) {
+                    NpcFactionStore.logFaction(npcEntry, town.dayIndex, line);
+                }
+            }
+        }
+        mine.sort(Comparator.comparingLong(CompaniesHook.ContractInfo::createdAt));
+        for (var ct : mine) {
+            int remaining = TradeMath.remaining(ct.amount(), ct.delivered());
+            double contractUnit = ct.reward() / ct.amount();
+            Double ref = marketReference(ct.item());
+            boolean fromBackup = pricedByBackup(ct.item());
+            double spendable, actionCap;
+            if (entry != null) {
+                // Player Directors: the same law as their contract posting — daily + action caps — with the reserve floor binding the slice.
+                spendable = Math.min(entry.dailyBudgetCap - entry.spentToday, dash.treasury() - dash.reserveFloor());
+                actionCap = entry.actionCap;
+            } else {
+                // NPC Directors: the reserve floor is their whole budget law, as with their contract posting.
+                spendable = dash.treasury() - dash.reserveFloor();
+                actionCap = Double.MAX_VALUE;
+            }
+            var quote = TradeMath.importQuote(contractUnit, mult, ref, remaining, spendable, actionCap);
+            if (quote.qty() <= 0) continue; // caps bind: the contract stands for a later pass
+            Material mat = Material.matchMaterial(ct.item());
+            if (mat == null) continue;      // not a placeable Bukkit material (e.g. a literal the engine can't stock)
+            Inventory inv = importChestFor(f, ct);
+            if (inv == null) continue;      // no chest reachable this pass (unloaded / undesignated)
+            int placeable = Math.min(quote.qty(), chestCapacityFor(inv, mat));
+            if (placeable <= 0) continue;
+            double cost = placeable * quote.unitPrice();
+            if (entry != null && !directorCanSpend(entry, cost)) continue;
+            if (!factions.treasuryWithdraw(f.id(), cost)) continue;   // the burn: paid to no one
+            if (!companies.cancelOpenContract(ct.id())) {             // close it so it can't also be filled
+                factions.treasuryDeposit(f.id(), cost);
+                continue;
+            }
+            factions.treasuryDeposit(f.id(), ct.reward());            // escrow refund — cancelOpenContract leaves it to the caller
+            var leftover = inv.addItem(new ItemStack(mat, placeable));
+            int placed = placeable - leftover.values().stream().mapToInt(ItemStack::getAmount).sum();
+            if (placed < placeable) factions.treasuryDeposit(f.id(), (placeable - placed) * quote.unitPrice());
+            if (placed <= 0) continue;
+            cost = placed * quote.unitPrice();
+            if (entry != null) entry.spentToday += cost;
+            if (fromBackup) priceBackup.shadowImport(com.argutus.npcs.hook.MarketPriceHook.canonical(ct.item()), placed);
+            clearEngineContractFlag(f, ct);
+            long age = TradeMath.ageDays(ct.createdAt(), now);
+            String line = "Imported " + placed + "× " + ct.item() + " at " + (long) Math.ceil(quote.unitPrice())
+                    + " ea (contract unfilled " + age + " days) — " + (long) Math.ceil(cost) + " from treasury";
+            if (entry != null) {
+                NpcFactionStore.logActivity(entry, town.dayIndex, "IMPORT", cost, line, "CONTRACT", ct.id().toString());
+                entry.briefing.add(line + ".");
+            } else if (npcEntry != null) {
+                NpcFactionStore.logFaction(npcEntry, town.dayIndex, line + ".");
+            }
+        }
+    }
+
+    /**
+     * §70 GAP-3 (1.5.34): the ACTIVE project an engine contract
+     * belongs to. Two same-template projects in one faction (two
+     * CITIZEN_HOUSEs in two towns) used to resolve by template
+     * name alone — the first match's chest ate the import and
+     * both flags cleared. Now the project whose store chest
+     * equals the contract's §67-stamped delivery point wins;
+     * template match remains the fallback when no stamp resolves.
+     */
+    private Map<String, Object> engineProjectFor(FactionsHook.FactionInfo f, CompaniesHook.ContractInfo ct) {
+        String d = ct.description() == null ? "" : ct.description();
+        if (!d.startsWith("Town project supply: ")) return null;
+        String template = d.substring("Town project supply: ".length());
+        List<Map<String, Object>> candidates = new ArrayList<>();
+        List<String> chestRefs = new ArrayList<>();
+        for (Map<String, Object> p : town.projects) {
+            if (!"ACTIVE".equals(p.get("state"))) continue;
+            if (!f.id().toString().equals(String.valueOf(p.get("faction-id")))) continue;
+            if (!template.equals(String.valueOf(p.get("template")))) continue;
+            candidates.add(p);
+            chestRefs.add(build.storeForProject(p, f.id()).getOrDefault("material", ""));
+        }
+        if (candidates.isEmpty()) return null;
+        int pick = com.argutus.npcs.logic.BuildMath.preferByDeliveryPoint(chestRefs, ct.deliveryPoint());
+        return candidates.get(pick >= 0 ? pick : 0);
+    }
+
+    /** The chest an import lands in: an engine contract feeds its own project's store; a Director contract the faction material store — the same chests contract deliveries and the BuildEngine consume from. */
+    private Inventory importChestFor(FactionsHook.FactionInfo f, CompaniesHook.ContractInfo ct) {
+        String d = ct.description() == null ? "" : ct.description();
+        if (d.startsWith("Town project supply: ")) {
+            Map<String, Object> p = engineProjectFor(f, ct);
+            if (p != null) {
+                Inventory inv = BuildEngine.chestInventoryAt(build.storeForProject(p, f.id()).getOrDefault("material", ""));
+                if (inv != null) return inv;
+            }
+            // The preferred project's chest is unreachable this pass: the shipped first-reachable scan.
+            String template = d.substring("Town project supply: ".length());
+            for (Map<String, Object> q : town.projects) {
+                if (!"ACTIVE".equals(q.get("state"))) continue;
+                if (!f.id().toString().equals(String.valueOf(q.get("faction-id")))) continue;
+                if (!template.equals(String.valueOf(q.get("template")))) continue;
+                Inventory inv = BuildEngine.chestInventoryAt(build.storeForProject(q, f.id()).getOrDefault("material", ""));
+                if (inv != null) return inv;
+            }
+        }
+        Map<String, String> store = town.storeFor(factionKey(f.id()));
+        return BuildEngine.chestInventoryAt(store.getOrDefault("material", ""));
+    }
+
+    /**
+     * After an engine contract is imported away, clear the
+     * project's posted-flag so its stall path can re-post the
+     * remainder next pass. §70: the flag is a SET (§70.6) — only
+     * the imported material leaves it, and only on the §70 GAP-3
+     * chest-matching project.
+     */
+    private void clearEngineContractFlag(FactionsHook.FactionInfo f, CompaniesHook.ContractInfo ct) {
+        String d = ct.description() == null ? "" : ct.description();
+        if (!d.startsWith("Town project supply: ")) return;
+        Map<String, Object> p = engineProjectFor(f, ct);
+        if (p == null) return;
+        var posted = com.argutus.npcs.logic.BuildMath.parsePostedSet(String.valueOf(p.getOrDefault("contractPostedFor", "")));
+        if (posted.remove(ct.item())) p.put("contractPostedFor", com.argutus.npcs.logic.BuildMath.encodePostedSet(posted));
+    }
+
+    /** Whole units of one material a chest can still take. */
+    private static int chestCapacityFor(Inventory inv, Material mat) {
+        int cap = 0;
+        int max = mat.getMaxStackSize();
+        for (ItemStack it : inv.getContents()) {
+            if (it == null) cap += max;
+            else if (it.getType() == mat) cap += Math.max(0, max - it.getAmount());
+        }
+        return cap;
+    }
+
+    /**
+     * §50 SELL SIDE — surplus sales. Per town of the faction
+     * (its own §44 AI switch rules it), per item in the town's
+     * MATERIAL chest only — the food chest is never read here:
+     * surplus = stock − the reserved bills of the town's queued +
+     * active projects (§45's report, ItemNeed.need() is the full
+     * remaining bill) − the buffer over the reserve. §61 (1.5.20)
+     * adds the NEXT planned project's full bill to that reserve
+     * (TownPlanner.plannedReserve) — stock gathered for the town's
+     * next build is not surplus. Rule 3(a)'s
+     * sell-into-open-contracts rail DOES NOT EXIST in Companies'
+     * public rails (a contract's acceptor is a company or a
+     * player; there is no faction-shaped accept/deliver path, and
+     * Companies is not ours to modify in this build), so the whole
+     * surplus goes to the system EXPORT: goods consumed from the
+     * chest, treasury deposited at the export price. The faction's
+     * daily sell ledger caps the day's total at the daily budget
+     * cap (NPC factions: the 500 analogue).
+     */
+    private void directorSurplusSales(FactionsHook.FactionInfo f, NpcFactionStore.DirectorEntry entry,
+                                      NpcFactionStore.FactionEntry npcEntry) {
+        int bufferPct = plugin.getConfig().getInt("director.surplus-buffer-pct", 25);
+        double mult = plugin.getConfig().getDouble("director.export-price-mult", 0.5);
+        double capLeft = (entry != null ? entry.dailyBudgetCap : NPC_SELL_CAP)
+                - (entry != null ? entry.soldToday : npcEntry.soldToday);
+        if (capLeft <= 0) return;
+        double factionSold = 0;
+        for (Town t : towns.townsOf(f.id())) {
+            if (!towns.townAiEnabled(t)) continue;
+            Map<String, String> store = towns.storeFor(t);
+            Inventory inv = BuildEngine.chestInventoryAt(store.getOrDefault("material", ""));
+            if (inv == null) continue;
+            Map<String, Integer> totals = BuildEngine.chestTotals(inv);
+            if (totals.isEmpty()) continue;
+            Map<String, Integer> reserved = new HashMap<>();
+            for (var pn : townNeedsReport(t).allProjects())
+                for (var in : pn.items()) reserved.merge(in.item(), in.need(), Integer::sum);
+            // §61 (1.5.20): reserve the NEXT planned project's FULL bill too — the
+            // planner head checkAutoStartScoped would start, fed the same inputs
+            // (town tier, faction government/doctrine, the town's industries, this
+            // chest's totals) and the same completed-count source — so stock a
+            // player gathers for the town's next build is never exported as
+            // surplus before the project even queues. Empty queue / anarchist ⇒
+            // no planned reserve, exactly the pre-§61 behaviour; §62: at NONE
+            // the threaded citizen/housed counts put the founding bootstrap
+            // house's bill under the same protection.
+            var reserveQueue = TownPlanner.buildQueue(towns.townTier(t), build.queueGovFor(f, t.id), f.doctrineId(),
+                    towns.industriesOfTown(t), totals,
+                    towns.citizensOfTown(t).size(), townHoused(t));
+            build.vernacularizeQueue(f, t.id, reserveQueue); // §64: the reserve protects what the build consumes
+            TownPlanner.plannedReserve(
+                    reserveQueue,
+                    template -> build.completedCountForTown(t.id, template))
+                    .forEach((item, qty) -> reserved.merge(item, qty, Integer::sum));
+            List<String> items = new ArrayList<>(totals.keySet());
+            Collections.sort(items);
+            double townSold = 0;
+            List<String> parts = new ArrayList<>();
+            for (String item : items) {
+                if (capLeft <= 0) break;
+                int surplus = TradeMath.surplusQty(totals.get(item), reserved.getOrDefault(item, 0), bufferPct);
+                if (surplus <= 0) continue; // the reserved part NEVER sells
+                Material mat = Material.matchMaterial(item);
+                if (mat == null) continue;
+                double unit = TradeMath.exportUnitPrice(FLAT_REFERENCE, mult, marketReference(item));
+                if (unit <= 0) continue;
+                int qty = TradeMath.sellSlice(surplus, unit, capLeft);
+                if (qty <= 0) continue;
+                if (!BuildEngine.consume(inv, mat, qty)) continue;
+                double value = TradeMath.saleValue(qty, unit);
+                factions.treasuryDeposit(f.id(), value);
+                if (pricedByBackup(item)) priceBackup.shadowExport(com.argutus.npcs.hook.MarketPriceHook.canonical(item), qty);
+                capLeft -= value;
+                townSold += value;
+                parts.add(qty + "× " + item);
+            }
+            if (townSold > 0) {
+                factionSold += townSold;
+                String line = "Sold surplus " + String.join(", ", parts) + " from " + t.name
+                        + " — +" + (long) Math.ceil(townSold) + " treasury";
+                if (entry != null) {
+                    NpcFactionStore.logActivity(entry, town.dayIndex, "SURPLUS_SALE", townSold, line, "-", "-");
+                    entry.briefing.add(line + ".");
+                } else if (npcEntry != null) {
+                    NpcFactionStore.logFaction(npcEntry, town.dayIndex, line + ".");
+                }
+            }
+        }
+        if (factionSold > 0) {
+            if (entry != null) entry.soldToday += factionSold;
+            else npcEntry.soldToday += factionSold;
+        }
+    }
+
+    /**
+     * §51 SETTLEMENT SWEEP — runs on the minute tick and on every
+     * join; no-ops unless an outage's ledger awaits a recovered
+     * market. When DivinityEconomy is back, each positive
+     * unsettled ledger balance deposits into the player's REAL
+     * Vault balance exactly once per outage period, through the
+     * existing Vault seam's OFFLINE deposit (offline players
+     * settle without joining; DivinityEconomy is the provider
+     * again by the time this runs). A failed deposit stays
+     * unsettled and retries on the next sweep — never double-paid,
+     * because markSettled only follows a successful deposit.
+     * Every settlement is logged to the server log and the
+     * persisted trade log. Real balances are never touched while
+     * Divinity is down.
+     */
+    public void settleBackupMarket() {
+        if (!priceBackup.outageActive() || !marketPrices.marketLive()) return;
+        var eco = economy();
+        if (eco == null) return;
+        boolean changed = false;
+        for (var e : priceBackup.unsettledBalances().entrySet()) {
+            double due = BackupMarketMath.settlementDue(e.getValue(), priceBackup.isSettled(e.getKey()));
+            if (due <= 0) continue;
+            var res = eco.depositPlayer(Bukkit.getOfflinePlayer(e.getKey()), due);
+            if (res == null || !res.transactionSuccess()) continue; // stays unsettled; next sweep retries
+            priceBackup.markSettled(e.getKey());
+            String name = Bukkit.getOfflinePlayer(e.getKey()).getName();
+            plugin.getLogger().info("ArgutusNpcs backup market settlement: " + (name == null ? e.getKey() : name)
+                    + " +" + due + " deposited to their real balance (outage period " + priceBackup.outagePeriod() + ").");
+            priceBackup.logTrade(new PriceBackupStore.TradeLogEntry(town.dayIndex,
+                    name == null ? "?" : name, e.getKey().toString(), "SETTLEMENT", 0, 0, -due, 0));
+            changed = true;
+        }
+        priceBackup.endOutageIfSettled();
+        if (changed) priceBackup.save();
+    }
+
+    // ------------------------------------------------------------ §52 property & investment (1.5.15)
+
+    /** Templates with no revenue line — excluded from investment in v1 (the QUEUE_INSTITUTION family + market/dock). */
+    private static final Set<String> INSTITUTION_TEMPLATES = Set.of(
+            "SCHOOL", "PRISON", "JAIL", "TEMPLE", "SHRINE", "CATHEDRAL", "PORT", "WAREHOUSE", "MARKET", "DOCK",
+            // §68 (1.5.34, S5): the ruler's seat takes NO §52 investment — its
+            // only unit is reserved at zero rent, so it has no rent pool and a
+            // position in it could never retire. It funds on treasury/storage
+            // rails; a player who wants to fund it donates materials.
+            "RULERS_SEAT");
+
+    /** Price a material bill through the §50 layer, per item: live market → snapshot shadow → flat reference. */
+    public double priceBill(Map<String, Integer> bill) {
+        double total = 0;
+        for (var e : bill.entrySet()) {
+            Double ref = marketReference(e.getKey());
+            total += Math.max(0, e.getValue()) * (ref != null ? ref : FLAT_REFERENCE);
+        }
+        return total;
+    }
+
+    private Map<String, Double> priceMap(Map<String, Integer> bill) {
+        Map<String, Double> out = new HashMap<>();
+        for (String item : bill.keySet()) {
+            Double ref = marketReference(item);
+            out.put(item, ref != null ? ref : FLAT_REFERENCE);
+        }
+        return out;
+    }
+
+    private Map<String, Object> projectById(String projectId) {
+        for (Map<String, Object> p : town.projects)
+            if (projectId.equals(String.valueOf(p.get("id")))) return p;
+        return null;
+    }
+
+    /** The §50-priced appraisal of one unit (0 when its project is gone). */
+    public double appraisalOf(Map<String, Object> unit) {
+        var p = projectById(String.valueOf(unit.get("projectId")));
+        if (p == null) return 0;
+        String template = String.valueOf(p.getOrDefault("template", ""));
+        var bill = BuildEngine.billForProject(p, template);
+        return PropertyMath.appraisal(bill, priceMap(bill), PropertyMath.unitsForTemplate(template));
+    }
+
+    /** Where a unit physically is: its project's origin (the bed-spawn seam). */
+    public Location unitLocation(Map<String, Object> unit) {
+        var p = projectById(String.valueOf(unit.get("projectId")));
+        return p == null ? null : BuildEngine.parseLoc(String.valueOf(p.getOrDefault("origin", "")));
+    }
+
+    /**
+     * §52 BACKFILL (enable-time): pre-existing completed houses
+     * mint their units on first load (createUnits is idempotent),
+     * and tenants are matched from citizens' bedRefs where
+     * possible — a completed house with citizens in beds yields
+     * citizen-tenant units, TOWN-owned until a Director assignment
+     * grants ownership (propertyOnBedAssigned).
+     */
+    public void propertyBackfill() {
+        for (Map<String, Object> p : town.projects)
+            if ("COMPLETE".equals(p.get("state"))) PropertyData.createUnits(town.propertyUnits, p);
+        Map<String, List<NpcRecord>> housed = new HashMap<>();
+        for (NpcRecord r : records.values()) {
+            if (r.ownerType() != OwnerType.FACTION || r.bedRef() == null || r.bedRef().isBlank()) continue;
+            if (r.state() == NpcState.DEAD || r.state() == NpcState.QUIT) continue;
+            housed.computeIfAbsent(r.ownerId() + "|" + r.townId(), k -> new ArrayList<>()).add(r);
+        }
+        for (Map<String, Object> u : town.propertyUnits) {
+            if (PropertyData.isReserved(u)) continue; // §68: backfill never tenants the ruler's residence
+            if (!String.valueOf(u.getOrDefault("tenant", "")).isBlank()) continue;
+            var pool = housed.get(String.valueOf(u.getOrDefault("factionId", ""))
+                    + "|" + String.valueOf(u.getOrDefault("townId", "")));
+            if (pool == null || pool.isEmpty()) continue;
+            u.put("tenant", pool.remove(0).id().toString());
+        }
+    }
+
+    /**
+     * §52 OWNERSHIP GRANT: when the Director assigns a citizen a
+     * bed and a TOWN-owned unit in their town stands untenanted,
+     * the citizen is assigned that unit — and ownership grants to
+     * them on assignment (Tyler's rule). Unassigned units stay
+     * TOWN-owned (and on the board).
+     */
+    public void propertyOnBedAssigned(NpcRecord r) {
+        if (r.ownerType() != OwnerType.FACTION || r.bedRef() == null || r.bedRef().isBlank()) return;
+        for (Map<String, Object> u : town.propertyUnits) {
+            // §68 (1.5.34, S4): the seat's RESERVED unit is never granted —
+            // its tenancy is the seat pass's, and it stays TOWN-owned forever.
+            if (PropertyData.isReserved(u)) continue;
+            if (!"TOWN".equals(u.get("ownerType"))) continue;
+            if (!String.valueOf(u.getOrDefault("tenant", "")).isBlank()) continue;
+            if (!r.ownerId().equals(String.valueOf(u.getOrDefault("factionId", "")))) continue;
+            if (!r.townId().equals(String.valueOf(u.getOrDefault("townId", "")))) continue;
+            u.put("tenant", r.id().toString());
+            u.put("ownerType", "CITIZEN");
+            u.put("ownerId", r.id().toString());
+            u.remove("listedPrice");
+            return;
+        }
+    }
+
+    // ------------------------------------------------------------ §53 (1.5.16) government rent policy
+
+    /**
+     * The landlord law of a government: Tyler's table
+     * (RentPolicyMath.defaultPolicy) is the fallback; every value
+     * is overridden key-by-key from config
+     * (director.rent-policy.&lt;gov&gt;.mode|cap|tax-percent) so
+     * the regime can be retuned without a rebuild.
+     */
+    private RentPolicyMath.Policy rentPolicyOf(String governmentId) {
+        String g = governmentId == null ? "" : governmentId.toLowerCase(Locale.ROOT);
+        RentPolicyMath.Policy def = RentPolicyMath.defaultPolicy(g);
+        String base = "director.rent-policy." + g + ".";
+        RentPolicyMath.Mode mode = def.mode();
+        String m = plugin.getConfig().getString(base + "mode", def.mode().name());
+        try { mode = RentPolicyMath.Mode.valueOf(m.trim().toUpperCase(Locale.ROOT)); } catch (RuntimeException ignored) {}
+        double cap = plugin.getConfig().getDouble(base + "cap", Double.isInfinite(def.cap()) ? 1_000_000 : def.cap());
+        double tax = plugin.getConfig().getDouble(base + "tax-percent", def.taxPercent());
+        return new RentPolicyMath.Policy(mode, cap, tax);
+    }
+
+    /** The government governing a unit: its faction's government id ("" when the faction is gone), cached per pass. */
+    private String governmentOfUnit(Map<String, Object> unit, Map<String, String> cache) {
+        String fid = String.valueOf(unit.getOrDefault("factionId", ""));
+        return cache.computeIfAbsent(fid, k -> {
+            try {
+                var f = factions.byId(UUID.fromString(k));
+                return f == null || f.governmentId() == null ? "" : f.governmentId();
+            } catch (IllegalArgumentException e) { return ""; }
+        });
+    }
+
+    /** The rent a unit charges this cycle under its town's government policy (§53). */
+    public double effectiveRentOf(Map<String, Object> unit) {
+        RentPolicyMath.Policy policy = rentPolicyOf(governmentOfUnit(unit, new HashMap<>()));
+        return RentPolicyMath.effectiveRent(policy, PropertyData.ownerRent(unit),
+                plugin.getConfig().getDouble("director.rent-per-day", 2),
+                appraisalOf(unit), plugin.getConfig().getDouble("director.rent-formula-rate", 0.02));
+    }
+
+    /** §52 daily property pass — runs in the 04:00 full cycle after directorDaily. */
+    public void propertyDaily() {
+        if (!factions.available()) return;
+        for (Map<String, Object> p : town.projects)
+            if ("COMPLETE".equals(p.get("state"))) PropertyData.createUnits(town.propertyUnits, p);
+        propertyFormPositions();
+        propertySeatTenancy(); // §68 (1.5.34, S4): the seat's reserved unit follows the mayor rail
+        propertyListings();
+        propertyRent();
+        propertyRehome();
+        propertyDissolutionSweep();
+    }
+
+    /**
+     * §68 (1.5.34, S4) THE SEAT'S TENANCY: a completed RULERS_SEAT's
+     * RESERVED unit is the ruler's residence for its town — the local
+     * mayor's seat day-to-day, AND the faction ruler's residence and
+     * office when visiting or ruling from that town (Tyler's 17:01
+     * amendment). The tenancy rides the town's mayor rail exactly:
+     * an NPC mayor-citizen is the unit's tenant at zero rent (rent
+     * skips reserved units entirely); a PLAYER or LEADER mayor leaves
+     * the unit reserved and untenanted — players hold no bed
+     * assignment anywhere in this system and the seat invents none.
+     * On a mayor change the tenancy follows whoever the rail names
+     * next; the outgoing mayor-citizen returns to the general housing
+     * pool through the ordinary passes (no eviction protection is
+     * invented for ex-rulers). Anarchist seats have no reserved unit
+     * (their unit is ordinary) and never reach this pass.
+     */
+    private void propertySeatTenancy() {
+        for (Map<String, Object> u : town.propertyUnits) {
+            if (!PropertyData.isReserved(u)) continue;
+            Town t = towns.townById(String.valueOf(u.getOrDefault("townId", "")));
+            if (t == null) {
+                // An unstamped (designated / pre-§36) seat unit belongs to the capital.
+                try { t = towns.capitalOf(UUID.fromString(String.valueOf(u.getOrDefault("factionId", "")))); }
+                catch (IllegalArgumentException ignored) {}
+            }
+            if (t == null) continue;
+            String want = "";
+            if ("NPC".equals(t.mayorKind) && t.mayorId != null && !t.mayorId.isBlank()) {
+                NpcRecord mayor = null;
+                try { mayor = records.get(UUID.fromString(t.mayorId)); } catch (IllegalArgumentException ignored) {}
+                if (mayor != null && mayor.state() != NpcState.DEAD && mayor.state() != NpcState.QUIT) want = t.mayorId;
+            }
+            if (!want.equals(String.valueOf(u.getOrDefault("tenant", "")))) {
+                u.put("tenant", want);
+                PropertyData.setRentMissCycles(u, 0);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ §68 apartment upgrade (A4b)
+
+    /** A completed citizen-house project in one town's scope (its own stamped builds, plus the capital's unstamped ones). */
+    private Map<String, Object> completedHouseOf(Town t) {
+        for (Map<String, Object> p : town.projects) {
+            if (!"CITIZEN_HOUSE".equals(String.valueOf(p.getOrDefault("template", "")))) continue;
+            if (!"COMPLETE".equals(String.valueOf(p.getOrDefault("state", "")))) continue;
+            Object stamped = p.get("town-id");
+            if (t.id.equals(String.valueOf(stamped))) return p;
+            if (t.capital && (stamped == null || String.valueOf(stamped).isBlank())
+                    && t.factionId.equals(String.valueOf(p.getOrDefault("faction-id", "")))) return p;
+        }
+        return null;
+    }
+
+    /**
+     * §68 (1.5.34, A4b) THE IN-PLACE UPGRADE, shared core: a completed
+     * house plot becomes an APARTMENT_BLOCK project on the SAME plot.
+     * At start the house decommissions (state UPGRADED — it stops
+     * counting toward beds, units and completion tallies), its tenants
+     * rehome into free TOWN units in the same town on the §53 rail
+     * (tenancy moves; no ownership is granted by a rehome, per §53),
+     * and its §52 units are removed; at completion the apartment mints
+     * its 6 units and +6 beds through the ordinary seams. Bed capacity
+     * dips by 2 for the build and lands at +4 net (SeatMath).
+     * §52 positions on the old house are NOT settled by an upgrade —
+     * the project leaves the rent books with its units (named in §68;
+     * no settlement rail was invented for it).
+     * Returns an error line, or null on success.
+     */
+    private String doUpgradeToApartment(Town t, FactionsHook.FactionInfo f) {
+        var tier = towns.townTier(t);
+        if (tier != PopulationTiers.Tier.TOWN && tier != PopulationTiers.Tier.CITY)
+            return "Apartment blocks arrive at TOWN tier — " + t.name + " is " + tier + ".";
+        if (build.activeProjectForTown(t.id) != null
+                || (t.capital && build.activeProject(f.id()) != null))
+            return t.name + " already has a project underway — the upgrade waits for the builders.";
+        Map<String, Object> house = completedHouseOf(t);
+        if (house == null) return t.name + " has no completed citizen house to upgrade.";
+        Location origin = BuildEngine.parseLoc(String.valueOf(house.getOrDefault("origin", "")));
+        if (origin == null) return "That house's plot is unmarked — its upgrade cannot be sited.";
+        var store = towns.storeFor(t);
+        Map<String, Object> proj = build.startProject(f, "APARTMENT_BLOCK", origin,
+                store.getOrDefault("cancelMode", "stay"), TownManager.storeKey(t), t.id);
+        if (proj == null) return "The apartment project would not start in " + t.name + ".";
+        proj.put("upgradeOf", String.valueOf(house.get("id")));
+        // Decommission the house: tenants rehome first (§53 rail), then its units leave the books.
+        String houseId = String.valueOf(house.get("id"));
+        List<Map<String, Object>> houseUnits = new ArrayList<>();
+        for (Map<String, Object> u : town.propertyUnits)
+            if (houseId.equals(String.valueOf(u.getOrDefault("projectId", "")))) houseUnits.add(u);
+        for (Map<String, Object> u : houseUnits) {
+            String tenantId = String.valueOf(u.getOrDefault("tenant", ""));
+            if (tenantId.isBlank()) continue;
+            for (Map<String, Object> cand : town.propertyUnits) {
+                if (houseUnits.contains(cand) || PropertyData.isReserved(cand)) continue;
+                if (!"TOWN".equals(String.valueOf(cand.getOrDefault("ownerType", "TOWN")))) continue;
+                if (!String.valueOf(cand.getOrDefault("tenant", "")).isBlank()) continue;
+                if (!String.valueOf(u.getOrDefault("townId", "")).equals(String.valueOf(cand.getOrDefault("townId", "")))) continue;
+                if (!String.valueOf(u.getOrDefault("factionId", "")).equals(String.valueOf(cand.getOrDefault("factionId", "")))) continue;
+                cand.put("tenant", tenantId);
+                PropertyData.setRentMissCycles(cand, 0);
+                break;
+            }
+            u.put("tenant", "");
+        }
+        town.propertyUnits.removeAll(houseUnits);
+        house.put("state", "UPGRADED");
+        save();
+        return null;
+    }
+
+    /**
+     * §68 (1.5.34, A4b) the PLAYER-ordered upgrade — one manager call
+     * behind both legs (TownHub town-detail button ↔ /town
+     * upgradeapartment); both legs print SeatMath.UPGRADE_WARNING and
+     * arm a confirm before calling. A player may force the upgrade
+     * past the Director's spare-bed guard, warned — the guard is the
+     * Director's scheduling rule, not an access gate.
+     */
+    public String upgradeToApartment(Player actor, Town t, FactionsHook.FactionInfo f) {
+        if (!towns.canManage(t, f, actor.getUniqueId()))
+            return "Only the faction leader or " + t.name + "'s mayor orders its upgrades.";
+        return doUpgradeToApartment(t, f);
+    }
+
+    /**
+     * §68 (1.5.34, A4b) the DIRECTOR's auto-upgrade: fires only when
+     * spare capacity covers the −2 dip (SeatMath.directorUpgradeAllowed)
+     * — called from the town build pass, under its mandate/AI gates.
+     */
+    public boolean directorAutoUpgrade(Town t, FactionsHook.FactionInfo f) {
+        int capacity = 2 * build.completedCountForTown(t.id, "CITIZEN_HOUSE")
+                + 6 * build.completedCountForTown(t.id, "APARTMENT_BLOCK");
+        if (!com.argutus.npcs.logic.SeatMath.directorUpgradeAllowed(capacity, towns.citizensOfTown(t).size())) return false;
+        return doUpgradeToApartment(t, f) == null;
+    }
+
+    /**
+     * §68 (1.5.34, §3) THE SEAT READOUT: "Seat: &lt;derived name&gt; —
+     * &lt;resident line&gt;" for a town holding a completed ruler's seat,
+     * or null when it holds none. One data source (the mayor rail + the
+     * seat unit's reservation) read by /town info and the TownHub town
+     * detail alike.
+     */
+    public String seatLine(Town t, FactionsHook.FactionInfo f) {
+        if (t == null) return null;
+        boolean standing = false;
+        for (Map<String, Object> p : town.projects) {
+            if (!"RULERS_SEAT".equals(String.valueOf(p.getOrDefault("template", "")))) continue;
+            if (!"COMPLETE".equals(String.valueOf(p.getOrDefault("state", "")))) continue;
+            Object stamped = p.get("town-id");
+            if (t.id.equals(String.valueOf(stamped))
+                    || (t.capital && (stamped == null || String.valueOf(stamped).isBlank())
+                        && t.factionId.equals(String.valueOf(p.getOrDefault("faction-id", ""))))) { standing = true; break; }
+        }
+        if (!standing) return null;
+        String gov = f != null ? f.governmentId() : "";
+        return "Seat: " + com.argutus.npcs.logic.SeatNames.seatName(gov) + " ("
+                + com.argutus.npcs.logic.SeatNames.officeName(gov) + ") — "
+                + com.argutus.npcs.logic.SeatMath.residentLine(t.mayorKind, t.mayorName, gov);
+    }
+
+    /** Escrowed projects that completed form their investor positions, targets priced through the §50 layer. */
+    private void propertyFormPositions() {
+        for (Map<String, Object> p : town.projects) {
+            if (!"COMPLETE".equals(p.get("state"))) continue;
+            String template = String.valueOf(p.getOrDefault("template", ""));
+            var escrow = PropertyData.escrowFor(town.propertyEscrows,
+                    String.valueOf(p.getOrDefault("town-id", "")), template,
+                    String.valueOf(p.getOrDefault("faction-id", "")), false);
+            if (escrow == null || PropertyData.escrowTotal(escrow) <= 0) continue;
+            var bill = BuildEngine.billForProject(p, template);
+            PropertyData.formPositions(town.propertyPositions, escrow, String.valueOf(p.get("id")), priceBill(bill));
+        }
+    }
+
+    /**
+     * The housing board's daily pricing: TOWN units list at
+     * appraisal; CITIZEN units list while their owner is a willing
+     * seller (purse below the threshold, or spare beds + the seeded
+     * daily chance) at appraisal × the citizen premium, and clear
+     * when the condition lapses. PLAYER listings are the player's own.
+     */
+    private void propertyListings() {
+        double threshold = plugin.getConfig().getDouble("director.citizen-sell-purse-threshold", 20);
+        double premium = plugin.getConfig().getDouble("director.citizen-sell-premium", 1.25);
+        double chance = plugin.getConfig().getDouble("director.citizen-sell-chance", 0.05);
+        Map<String, Boolean> spareCache = new HashMap<>();
+        for (Map<String, Object> u : town.propertyUnits) {
+            // §68 (1.5.34, S4): the seat's RESERVED unit is never listed.
+            if (PropertyData.isReserved(u)) { u.remove("listedPrice"); continue; }
+            String type = String.valueOf(u.getOrDefault("ownerType", "TOWN"));
+            if ("TOWN".equals(type)) {
+                double a = appraisalOf(u);
+                if (a > 0) u.put("listedPrice", a); else u.remove("listedPrice");
+            } else if ("CITIZEN".equals(type)) {
+                NpcRecord owner = null;
+                try { owner = records.get(UUID.fromString(String.valueOf(u.get("ownerId")))); }
+                catch (IllegalArgumentException ignored) {}
+                if (owner == null) { u.remove("listedPrice"); continue; }
+                String fid = String.valueOf(u.getOrDefault("factionId", ""));
+                boolean spare = spareCache.computeIfAbsent(fid, k -> {
+                    var f = factions.byId(UUID.fromString(k));
+                    return f != null && dashboardFor(f, phase9.isNpcFaction(k)).freeBeds() > 0;
+                });
+                boolean willing = PropertyMath.willingSeller(owner.purseBalance(), threshold, spare,
+                        PropertyMath.seededRoll(String.valueOf(u.get("ownerId")) + "|" + town.dayIndex), chance);
+                double a = appraisalOf(u);
+                if (willing && a > 0) u.put("listedPrice", a * premium); else u.remove("listedPrice");
+            }
+        }
+    }
+
+    /**
+     * §52 RENT as amended by §53 (1.5.16) — the deliberate change
+     * to free town housing under Tyler's orders: an occupied
+     * unit's tenant pays the daily rent from their purse, capped
+     * at what the purse holds (partial payment, no debt). §53
+     * makes the amount OWNER-SET under the landlord law of the
+     * town's government (RentPolicyMath): FREE/CAPPED owners name
+     * their rent up to the cap (unset = the §52 flat default),
+     * SOCIALIZED towns charge a fixed rent routed ENTIRELY to the
+     * asset pool (the owner receives 0), UNENFORCEABLE towns
+     * collect nothing, FORMULA towns derive rent from the unit's
+     * appraisal each cycle. PLAYER landlords pay the policy tax
+     * skimmed to the town treasury; CITIZEN landlords are exempt
+     * in v1; the TOWN asset-pool route is never taxed (its
+     * remainder already lands in the treasury). PLAYER-owned →
+     * the player (Vault offline deposit; not collected at all
+     * while no economy is live — rent is never collected into
+     * limbo, and misses do not accrue while the rail is down).
+     * Consecutive ZERO-payment cycles are counted on the unit —
+     * propertyRehome gives them teeth.
+     */
+    private void propertyRent() {
+        double defaultRent = plugin.getConfig().getDouble("director.rent-per-day", 2);
+        double formulaRate = plugin.getConfig().getDouble("director.rent-formula-rate", 0.02);
+        double maxShare = plugin.getConfig().getDouble("director.invest-max-share", 0.49);
+        double roiMult = plugin.getConfig().getDouble("director.invest-roi-cap-mult", 1.5);
+        var eco = economy();
+        Map<String, String> govCache = new HashMap<>();
+        Map<String, RentPolicyMath.Policy> policyCache = new HashMap<>();
+        Map<String, Double> pools = new HashMap<>();
+        for (Map<String, Object> u : town.propertyUnits) {
+            // §68 (1.5.34, S4): the seat's RESERVED unit is zero-rent by law —
+            // no collection, no miss cycles, ever.
+            if (PropertyData.isReserved(u)) { PropertyData.setRentMissCycles(u, 0); continue; }
+            String tenantId = String.valueOf(u.getOrDefault("tenant", ""));
+            if (tenantId.isBlank()) continue;
+            NpcRecord tenant = null;
+            try { tenant = records.get(UUID.fromString(tenantId)); } catch (IllegalArgumentException ignored) {}
+            if (tenant == null || tenant.state() == NpcState.DEAD || tenant.state() == NpcState.QUIT
+                    || tenant.state() == NpcState.DISABLED) {
+                u.put("tenant", ""); // the tenant is gone; the unit stands empty (ownership untouched)
+                PropertyData.setRentMissCycles(u, 0);
+                continue;
+            }
+            String type = String.valueOf(u.getOrDefault("ownerType", "TOWN"));
+            String ownerId = String.valueOf(u.getOrDefault("ownerId", ""));
+            if ("CITIZEN".equals(type) && tenantId.equals(ownerId)) { PropertyData.setRentMissCycles(u, 0); continue; } // owner-occupier pays no rent
+            String fid = String.valueOf(u.getOrDefault("factionId", ""));
+            RentPolicyMath.Policy policy = policyCache.computeIfAbsent(fid, k -> rentPolicyOf(governmentOfUnit(u, govCache)));
+            boolean socialized = policy.mode() == RentPolicyMath.Mode.SOCIALIZED;
+            // §65 (1.5.23): a TOWN-owned unit whose town Director is running is
+            // priced by that Director at its government's lawful cap when no
+            // rent was ever set (RentPolicyMath.townRent) — the town acting as
+            // landlord under its own law. Any other unit resolves as before.
+            boolean directorPriced = false;
+            if ("TOWN".equals(type)) {
+                Town unitTown = towns.townById(String.valueOf(u.getOrDefault("townId", "")));
+                directorPriced = unitTown != null && towns.townAiEnabled(unitTown);
+            }
+            double effective = RentPolicyMath.townRent(policy, PropertyData.ownerRent(u), defaultRent,
+                    appraisalOf(u), formulaRate, directorPriced);
+            if (effective <= 0) { PropertyData.setRentMissCycles(u, 0); continue; } // nothing is owed (anarchist regime / owner set 0): no collection, no miss
+            if ("PLAYER".equals(type) && eco == null && !socialized) continue; // §52: never into limbo — and no miss accrues while the rail is down
+            double due = PropertyMath.rentDue(tenant.purseBalance(), effective);
+            PropertyData.setRentMissCycles(u, RentPolicyMath.nextMissCycles(PropertyData.rentMissCycles(u), due > 0));
+            if (due <= 0) continue;
+            tenant.setPurseBalance(tenant.purseBalance() - due);
+            if (socialized) { pools.merge(String.valueOf(u.get("projectId")), due, Double::sum); continue; }
+            switch (type) {
+                case "PLAYER" -> {
+                    var split = RentPolicyMath.split(due, policy.taxPercent(), true);
+                    var res = eco.depositPlayer(Bukkit.getOfflinePlayer(UUID.fromString(ownerId)), split.ownerNet());
+                    if (res == null || !res.transactionSuccess()) {
+                        tenant.setPurseBalance(tenant.purseBalance() + due); // uncollectable today — refunded in full, no tax skimmed, no debt
+                        PropertyData.setRentMissCycles(u, 0); // the tenant paid; the rail failed — not a non-payment
+                    } else if (split.tax() > 0) {
+                        boolean taxed = false;
+                        try { taxed = factions.treasuryDeposit(UUID.fromString(fid), split.tax()); } catch (IllegalArgumentException ignored) {}
+                        if (!taxed) tenant.setPurseBalance(tenant.purseBalance() + split.tax()); // tax rail down: the tenant keeps the skim — nothing invented, nothing burned
+                    }
+                }
+                case "CITIZEN" -> {
+                    NpcRecord owner = null;
+                    try { owner = records.get(UUID.fromString(ownerId)); } catch (IllegalArgumentException ignored) {}
+                    if (owner != null) owner.setPurseBalance(owner.purseBalance() + due);
+                    else pools.merge(String.valueOf(u.get("projectId")), due, Double::sum);
+                }
+                default -> pools.merge(String.valueOf(u.get("projectId")), due, Double::sum);
+            }
+        }
+        for (var e : pools.entrySet()) {
+            String projectId = e.getKey();
+            double pool = e.getValue();
+            var project = projectById(projectId);
+            String factionId = project == null ? "" : String.valueOf(project.getOrDefault("faction-id", ""));
+            double paid = 0;
+            var positions = PropertyData.positionsOfProject(town.propertyPositions, projectId);
+            if (!positions.isEmpty() && (eco != null || companies.available())) { // §56: COMPANY positions pay via the Companies rail, not Vault
+                double total = PropertyData.posDouble(positions.get(0), "totalContributed");
+                double target = PropertyData.posDouble(positions.get(0), "target");
+                double shareTotal = PropertyMath.incomeShareTotal(total, target, maxShare);
+                int n = positions.size();
+                double[] shares = new double[n], principals = new double[n], returned = new double[n];
+                for (int i = 0; i < n; i++) {
+                    principals[i] = PropertyData.posDouble(positions.get(i), "principal");
+                    returned[i] = PropertyData.posDouble(positions.get(i), "returned");
+                    shares[i] = PropertyMath.positionShare(principals[i], total, shareTotal);
+                }
+                double[] payouts = PropertyMath.rentPayouts(pool, shares, principals, returned, roiMult);
+                for (int i = 0; i < n; i++) {
+                    if (payouts[i] <= 0) continue;
+                    var pos = positions.get(i);
+                    if (!payPosition(pos, payouts[i])) continue; // unpaid: stays in the pool for the treasury line below
+                    double nowReturned = returned[i] + payouts[i];
+                    pos.put("returned", nowReturned);
+                    paid += payouts[i];
+                    if (PropertyMath.retired(principals[i], nowReturned, roiMult)) {
+                        pos.put("retired", true);
+                        plugin.getLogger().info("ArgutusNpcs §52: investment position retired — investor "
+                                + PropertyData.investorId(pos) + " reached the " + roiMult + "× ROI cap on project " + projectId + ".");
+                    }
+                }
+            }
+            double rest = pool - paid;
+            if (rest > 0 && !factionId.isBlank()) {
+                try { factions.treasuryDeposit(UUID.fromString(factionId), rest); } catch (IllegalArgumentException ignored) {}
+            }
+        }
+    }
+
+    /**
+     * §53 (1.5.16) NON-PAYMENT TEETH: a tenancy at
+     * director.rent-eviction-cycles CONSECUTIVE zero-payment
+     * cycles is REHOMED by the Director into a free TOWN-owned
+     * unit in the same town, when one exists — the tenancy moves
+     * (the citizen's bedRef is a town-level anchor and does not
+     * change inside their own town), the vacated unit's tenant
+     * clears, and both units' miss counters restart. The move is
+     * TENANCY ONLY: unlike a fresh Director bed assignment
+     * (propertyOnBedAssigned), rehoming never GRANTS ownership —
+     * the town does not gift a house for non-payment, and the
+     * rehomed tenant keeps paying rent (to the pool) in public
+     * housing. No free town unit → nothing happens: there is no
+     * homelessness cascade. Logged to the Director book (player
+     * factions) / faction book (NPC factions) as REHOMED.
+     */
+    private void propertyRehome() {
+        int cycles = plugin.getConfig().getInt("director.rent-eviction-cycles", 3);
+        if (cycles <= 0) return;
+        for (Map<String, Object> u : town.propertyUnits) {
+            // §68 (1.5.34, S4): the seat's RESERVED unit is exempt from the
+            // §53 eviction-rehome machinery — as a source and as a target.
+            if (PropertyData.isReserved(u)) continue;
+            if (!RentPolicyMath.evictionDue(PropertyData.rentMissCycles(u), cycles)) continue;
+            String tenantId = String.valueOf(u.getOrDefault("tenant", ""));
+            if (tenantId.isBlank()) continue;
+            String townId = String.valueOf(u.getOrDefault("townId", ""));
+            String fid = String.valueOf(u.getOrDefault("factionId", ""));
+            Map<String, Object> free = null;
+            for (Map<String, Object> cand : town.propertyUnits) {
+                if (cand == u) continue;
+                if (PropertyData.isReserved(cand)) continue;
+                if (!"TOWN".equals(String.valueOf(cand.getOrDefault("ownerType", "TOWN")))) continue;
+                if (!String.valueOf(cand.getOrDefault("tenant", "")).isBlank()) continue;
+                if (!townId.equals(String.valueOf(cand.getOrDefault("townId", "")))) continue;
+                if (!fid.equals(String.valueOf(cand.getOrDefault("factionId", "")))) continue;
+                free = cand;
+                break;
+            }
+            if (free == null) continue; // no public housing free — the tenancy stands
+            free.put("tenant", tenantId);
+            PropertyData.setRentMissCycles(free, 0);
+            u.put("tenant", "");
+            PropertyData.setRentMissCycles(u, 0);
+            NpcRecord tenant = null;
+            try { tenant = records.get(UUID.fromString(tenantId)); } catch (IllegalArgumentException ignored) {}
+            String who = tenant != null ? tenant.name() : tenantId;
+            var de = phase9.directorIfPresent(fid);
+            var ne = phase9.npcFaction(fid);
+            if (de != null) NpcFactionStore.logActivity(de, town.dayIndex, "REHOMED", 0,
+                    "Tenant " + who + " rehomed into a town unit after " + cycles + " consecutive rent cycles unpaid (unit "
+                            + PropertyData.unitId(u) + " vacated)", "-", "-");
+            else if (ne != null) NpcFactionStore.logFaction(ne, town.dayIndex,
+                    "Rehomed tenant " + who + " into a town unit after " + cycles + " consecutive rent cycles unpaid.");
+            else plugin.getLogger().info("ArgutusNpcs §53: tenant " + who + " rehomed in faction " + fid
+                    + " after " + cycles + " consecutive unpaid rent cycles.");
+        }
+    }
+
+    /** §49 annexation: the property books keyed to the absorbed town follow it (new id for an annexed capital, new faction always). */
+    public void propertyOnAnnex(String oldTownId, String newTownId, String newFactionId) {
+        PropertyData.remapTown(town.propertyUnits, town.propertyEscrows, town.propertyPositions,
+                oldTownId, newTownId, newFactionId);
+        // §56/§57/§58 (1.5.18): the industry, revenue, union and pool books follow the town too.
+        IndustryData.remapTown(town.industryStock, town.industryRevenue, town.unionLocals, town.townPools,
+                oldTownId, newTownId, newFactionId);
+    }
+
+    /** §52 dissolution, at the seam: escrow refunds + position settlement + unit removal. Economy-down pieces defer to the daily sweep. */
+    public void propertyOnDissolve(Town t) {
+        refundDeadTownEscrows(t.id);
+        settleDeadTownPositions(t.id, t.factionId);
+        town.propertyUnits.removeIf(u -> t.id.equals(String.valueOf(u.getOrDefault("townId", "")))
+                && t.factionId.equals(String.valueOf(u.getOrDefault("factionId", ""))));
+        // §56/§57/§58 (1.5.18): the dead town's industry books close with it.
+        IndustryData.removeTown(town.industryStock, town.industryRevenue, town.unionLocals, town.townPools,
+                townKeyOf(t), t.factionId);
+    }
+
+    /** Refund one dead town's escrow balances pro-rata (Vault for players, the Companies rail for §56 company escrows); failures re-credit the balance for the next attempt. */
+    private void refundDeadTownEscrows(String townId) {
+        var eco = economy();
+        if (eco == null && !companies.available()) return;
+        for (Map<String, Object> escrow : town.propertyEscrows) {
+            if (!townId.equals(String.valueOf(escrow.getOrDefault("townId", "")))) continue;
+            if (PropertyData.escrowBalance(escrow) <= 0) continue;
+            var refunds = PropertyData.escrowDissolveRefunds(escrow);
+            refunds.forEach((pid, amt) -> {
+                boolean ok;
+                if (pid.startsWith(PropertyData.COMPANY_KEY_PREFIX)) {
+                    ok = false;
+                    try {
+                        ok = companies.available() && companies.companyTreasuryDeposit(
+                                UUID.fromString(pid.substring(PropertyData.COMPANY_KEY_PREFIX.length())), amt);
+                    } catch (IllegalArgumentException ignored) {}
+                } else if (eco != null) {
+                    var res = eco.depositPlayer(Bukkit.getOfflinePlayer(UUID.fromString(pid)), amt);
+                    ok = res != null && res.transactionSuccess();
+                } else ok = false;
+                if (!ok) PropertyData.escrowRefundDraw(escrow, amt);
+            });
+        }
+    }
+
+    /** Void a dead town's positions: unreturned principal refunds pro-rata as far as the treasury covers, then the positions are removed. */
+    private void settleDeadTownPositions(String townId, String factionId) {
+        var eco = economy();
+        if (eco == null && !companies.available()) return; // deferred — the daily sweep retries while the positions stand
+        List<Map<String, Object>> positions = new ArrayList<>();
+        for (Map<String, Object> pos : town.propertyPositions) {
+            if (townId.equals(String.valueOf(pos.getOrDefault("townId", "")))
+                    && !Boolean.TRUE.equals(pos.get("retired"))) positions.add(pos);
+        }
+        if (positions.isEmpty()) return;
+        double[] weights = new double[positions.size()];
+        double totalUnreturned = 0;
+        for (int i = 0; i < positions.size(); i++) {
+            weights[i] = Math.max(0, PropertyData.posDouble(positions.get(i), "principal")
+                    - PropertyData.posDouble(positions.get(i), "returned"));
+            totalUnreturned += weights[i];
+        }
+        UUID fid = null;
+        try { fid = UUID.fromString(factionId); } catch (IllegalArgumentException ignored) {}
+        var f = fid == null ? null : factions.byId(fid);
+        double pot = f == null ? 0 : Math.min(Math.max(0, f.treasuryBalance()), totalUnreturned);
+        double[] pays = PropertyMath.prorata(pot, weights);
+        if (pot > 0 && !factions.treasuryWithdraw(fid, pot)) return; // treasury refused: retry on the sweep
+        double paidOut = 0;
+        List<Map<String, Object>> remove = new ArrayList<>();
+        for (int i = 0; i < positions.size(); i++) {
+            if (pays[i] > 0) {
+                if (!payPosition(positions.get(i), pays[i])) continue; // stays for the sweep
+                paidOut += pays[i];
+            }
+            remove.add(positions.get(i));
+        }
+        town.propertyPositions.removeAll(remove);
+        double unspent = pot - paidOut;
+        if (unspent > 0 && fid != null) factions.treasuryDeposit(fid, unspent);
+        if (!remove.isEmpty()) plugin.getLogger().info("ArgutusNpcs §52: dissolved town " + townId
+                + " — " + remove.size() + " investment position(s) voided, unreturned principal refunded pro-rata ("
+                + paidOut + " of " + totalUnreturned + " covered by the treasury).");
+    }
+
+    /** The daily sweep's half of dissolution: escrows + positions of towns that no longer exist, retried until the economy can pay. */
+    private void propertyDissolutionSweep() {
+        Set<String> live = new HashSet<>();
+        Map<String, String> factionOf = new HashMap<>();
+        for (Town t : town.towns) if (!t.dissolved) { live.add(t.id); factionOf.put(t.id, t.factionId); }
+        for (Map<String, Object> escrow : town.propertyEscrows) {
+            String tid = String.valueOf(escrow.getOrDefault("townId", ""));
+            if (tid.isBlank() || live.contains(tid)) continue; // capital escrows (townId "") ride the faction, out of v1's sweep
+            refundDeadTownEscrows(tid);
+        }
+        Set<String> posTowns = new HashSet<>();
+        for (Map<String, Object> pos : town.propertyPositions) {
+            String tid = String.valueOf(pos.getOrDefault("townId", ""));
+            if (!tid.isBlank() && !live.contains(tid)) posTowns.add(tid);
+        }
+        for (String tid : posTowns) {
+            String fid = null;
+            for (Map<String, Object> pos : town.propertyPositions)
+                if (tid.equals(String.valueOf(pos.getOrDefault("townId", "")))) { fid = String.valueOf(pos.getOrDefault("factionId", "")); break; }
+            if (fid != null) settleDeadTownPositions(tid, fid);
+        }
+    }
+
+    // ------------------------------------------------------------ §56/§57/§58 industry, unions, requisition (1.5.18)
+
+    /** Industries whose output is food-side: production feeds the town's FOOD chest (the baker chain reads it there). */
+    private static final Set<String> FOOD_INDUSTRIES = Set.of("farmer", "bakery", "fisher", "hunter");
+
+    /** §56.5: the §52 asset (shop project template) an industry's revenue pays positions on — TownPlanner's shop map, plus the baker, whose asset is the BAKERY itself. */
+    private static String assetTemplateOf(String industry) {
+        return switch (industry) {
+            case "miner" -> "SMITHY";
+            case "farmer", "bakery" -> "BAKERY";
+            case "fisher" -> "TACKLE_SHOP";
+            case "woodcutter" -> "LUMBER_YARD";
+            case "digger" -> "WAREHOUSE";
+            case "hunter" -> "GUARD_POST";
+            default -> null;
+        };
+    }
+
+    /** The §56 output item for an industry: config director.industry-output.<industry>, else the built-in table. */
+    private String industryOutputItem(String industry) {
+        String configured = plugin.getConfig().getString("director.industry-output." + industry, "");
+        if (configured != null && !configured.isBlank()) return configured.toUpperCase(Locale.ROOT);
+        return switch (industry) {
+            case "farmer" -> "WHEAT";       // the baker chain's input — lands in the food chest where §40 conversion reads it
+            case "bakery" -> "BREAD";
+            case "fisher" -> "COD";
+            case "hunter" -> "BEEF";
+            case "miner" -> "COBBLESTONE";  // bills consume it (feudal primary); Divinity prices it
+            case "woodcutter" -> "OAK_LOG"; // CITIZEN_HOUSE bill + collective/anarchist/warband primary
+            case "digger" -> "GRAVEL";
+            default -> "";
+        };
+    }
+
+    /** §56.3 policy for a government: config director.market-policy.<gov> over MarketPolicyMath's table (dynamicCap/perTownCap are structural, from the table). */
+    private MarketPolicyMath.Policy marketPolicyOf(String gov) {
+        MarketPolicyMath.Policy d = MarketPolicyMath.defaultPolicy(gov);
+        var sec = plugin.getConfig().getConfigurationSection("director.market-policy." + gov.toLowerCase(Locale.ROOT));
+        if (sec == null) return d;
+        return new MarketPolicyMath.Policy(sec.getInt("floor-pct", d.floorPct()),
+                sec.getInt("cap-pct", d.capPct()), d.dynamicCap(), d.perTownCap());
+    }
+
+    /** §57 policy for a government: config director.union-policy.<gov> over LaborUnionMath's matrix. */
+    private LaborUnionMath.Policy unionPolicyOf(String gov) {
+        LaborUnionMath.Policy d = LaborUnionMath.defaultPolicy(gov);
+        var sec = plugin.getConfig().getConfigurationSection("director.union-policy." + gov.toLowerCase(Locale.ROOT));
+        if (sec == null) return d;
+        LaborUnionMath.Mode mode = d.mode();
+        String m = sec.getString("mode", "");
+        if (m != null && !m.isBlank()) {
+            try { mode = LaborUnionMath.Mode.valueOf(m.toUpperCase(Locale.ROOT)); } catch (IllegalArgumentException ignored) {}
+        }
+        return new LaborUnionMath.Policy(mode, sec.getInt("premium-pct", d.premiumPct()));
+    }
+
+    /** §58 policy for a government: config director.requisition-policy.<gov> over RequisitionMath's table. */
+    private RequisitionMath.Policy requisitionPolicyOf(String gov) {
+        RequisitionMath.Policy d = RequisitionMath.defaultPolicy(gov);
+        var sec = plugin.getConfig().getConfigurationSection("director.requisition-policy." + gov.toLowerCase(Locale.ROOT));
+        if (sec == null) return d;
+        RequisitionMath.Mode mode = d.mode();
+        String m = sec.getString("mode", "");
+        if (m != null && !m.isBlank()) {
+            try { mode = RequisitionMath.Mode.valueOf(m.toUpperCase(Locale.ROOT)); } catch (IllegalArgumentException ignored) {}
+        }
+        return new RequisitionMath.Policy(mode, sec.getInt("comp-pct", d.compPct()),
+                sec.getInt("buffer-pct", d.bufferPct()), d.dynamicBuffer());
+    }
+
+    /** The §52 town key of a town: "" for a capital (its factionId separates it), the town id otherwise. */
+    private static String townKeyOf(Town t) { return t.capital ? "" : t.id; }
+
+    private String localKey(String townKey, String factionId, String industry) {
+        return factionId + "|" + townKey + "|" + industry;
+    }
+
+    /** The town a citizen belongs to: their §36 assignment, else their faction's capital. */
+    private Town townOfCitizen(NpcRecord r) {
+        String tid = TownManager.effectiveTownId(r);
+        if (tid != null && !tid.isBlank()) {
+            Town t = towns.townById(tid);
+            if (t != null) return t;
+        }
+        return r.ownerType() == OwnerType.FACTION ? town.capitalOf(r.ownerId()) : null;
+    }
+
+    private String govOf(Town t) {
+        try {
+            var f = factions.byId(UUID.fromString(t.factionId));
+            return f == null || f.governmentId() == null ? "" : f.governmentId().toLowerCase(Locale.ROOT);
+        } catch (IllegalArgumentException e) { return ""; }
+    }
+
+    private String townNameOf(String townKey, String factionId) {
+        for (Town t : town.towns)
+            if (townKeyOf(t).equals(townKey) && t.factionId.equals(factionId)) return t.name;
+        return townKey.isBlank() ? "the capital" : townKey;
+    }
+
+    /** Book routing for §56/§57/§58 lines: the Director book for player factions, the faction book for NPC factions. */
+    private void industryLog(String factionId, String verb, String text) {
+        var de = phase9.directorIfPresent(factionId);
+        var ne = phase9.npcFaction(factionId);
+        if (de != null) NpcFactionStore.logActivity(de, town.dayIndex, verb, 0, text, "-", "-");
+        else if (ne != null) NpcFactionStore.logFaction(ne, town.dayIndex, text);
+        else plugin.getLogger().info("ArgutusNpcs §56-58 [" + verb + "] " + text);
+    }
+
+    /** Citizens staffing one industry in one town right now: ACTIVE, adult, role-mapped. The production + union roster. */
+    private List<NpcRecord> staffedCitizens(Town t, String industry) {
+        List<NpcRecord> out = new ArrayList<>();
+        for (NpcRecord r : towns.citizensOfTown(t)) {
+            if (r.state() != NpcState.ACTIVE || isChild(r)) continue;
+            if (r.injured()) continue; // §66 (1.5.24): the injured staff nothing — they are recovering
+            if (industry.equals(industryOfRole(r.role()))) out.add(r);
+        }
+        return out;
+    }
+
+    private long industryTransientDay = Long.MIN_VALUE;
+
+    /** The §56/§57 day transients belong to exactly one day index; the first touch of a new day clears them. */
+    private void resetTransientsIfNewDay() {
+        if (industryTransientDay == town.dayIndex) return;
+        industryTransientDay = town.dayIndex;
+        industryWagesToday.clear();
+        unionPremiumMissedToday.clear();
+        councilPremiumCache.clear();
+    }
+
+    // ------------------------------------------------------------ §57 wage-beat seams (called from runDaily's wage loop)
+
+    /**
+     * §57 SYNDICATE wage floor: in a fascist town, staffed industry
+     * wages pay base × 1.10 by law — no local, no fund, no strike,
+     * just the floor. Every other government returns the wage
+     * untouched (base wage amounts are never retuned).
+     */
+    private double unionWageFloor(NpcRecord r, double wage) {
+        if (r.kind() != NpcKind.CITIZEN || r.ownerType() != OwnerType.FACTION || !factions.available()) return wage;
+        if (industryOfRole(r.role()) == null) return wage;
+        try {
+            var f = factions.byId(UUID.fromString(r.ownerId()));
+            if (f == null || !"fascist".equalsIgnoreCase(f.governmentId())) return wage;
+        } catch (IllegalArgumentException e) { return wage; }
+        return Math.round(wage * LaborUnionMath.SYNDICATE_WAGE_MULT * 100.0) / 100.0;
+    }
+
+    /**
+     * §56/§57 per-citizen wage beat, called from runDaily's wage
+     * loop (paid branch: after the purse credit, before the
+     * spending beat; unpaid branch: first thing). Accumulates the
+     * industry wages line for the revenue ledger (paid wages only),
+     * splits union dues off a member's wage into the local's fund,
+     * and attempts the employer's daily premium — an unpaid
+     * premium is ARREARS on the local, whatever the wage itself
+     * did. Collective STATE premiums split half to the member's
+     * purse, half retained by the treasury (the town pool's home —
+     * §52 pool remainders land there too).
+     */
+    private void unionWageBeat(NpcRecord r, double wage, boolean wagePaid) {
+        resetTransientsIfNewDay();
+        if (r.kind() != NpcKind.CITIZEN || r.ownerType() != OwnerType.FACTION) return;
+        String industry = industryOfRole(r.role());
+        if (industry == null) return;
+        Town t = townOfCitizen(r);
+        if (t == null) return;
+        String tKey = townKeyOf(t);
+        if (wagePaid) industryWagesToday.merge(localKey(tKey, t.factionId, industry), wage, Double::sum);
+        var local = IndustryData.local(town.unionLocals, tKey, t.factionId, industry, false);
+        if (local == null || "SUPPRESSED".equals(IndustryData.localState(local))) return;
+        if (!IndustryData.members(local).contains(r.id().toString())) return;
+        LaborUnionMath.Policy pol = unionPolicyOf(govOf(t));
+        if (wagePaid) {
+            double dues = Math.min(LaborUnionMath.duesOf(wage,
+                    plugin.getConfig().getInt("director.union-dues-pct", 5)), r.purseBalance());
+            if (dues > 0) {
+                r.setPurseBalance(r.purseBalance() - dues);
+                IndustryData.addFund(local, dues);
+            }
+        }
+        if (pol.mode() == LaborUnionMath.Mode.SYNDICATE || pol.mode() == LaborUnionMath.Mode.BANNED
+                || pol.mode() == LaborUnionMath.Mode.NONE) return; // no local should exist — belt and braces
+        int pct = premiumPctFor(t, tKey, industry, pol);
+        double premium = LaborUnionMath.premiumOf(wage, pct);
+        if (premium <= 0) return;
+        double owed;
+        boolean ok;
+        if (pol.mode() == LaborUnionMath.Mode.STATE) {
+            owed = LaborUnionMath.collectiveSplit(premium).toWages();
+            ok = ownerWithdraw(OwnerType.FACTION, t.factionId, owed);
+            if (ok) r.setPurseBalance(r.purseBalance() + owed);
+        } else {
+            owed = premium;
+            ok = ownerWithdraw(OwnerType.FACTION, t.factionId, owed);
+            if (ok) r.setPurseBalance(r.purseBalance() + owed);
+        }
+        if (!ok) {
+            unionPremiumMissedToday.add(localKey(tKey, t.factionId, industry));
+            IndustryData.addArrears(local, owed);
+        }
+    }
+
+    /** The premium % a local charges today: fixed by law, except technocracy COUNCILs, which float with the industry's profitable days (cached per day). */
+    private int premiumPctFor(Town t, String tKey, String industry, LaborUnionMath.Policy pol) {
+        if (pol.mode() != LaborUnionMath.Mode.COUNCIL) return Math.max(0, pol.premiumPct());
+        String key = localKey(tKey, t.factionId, industry);
+        return councilPremiumCache.computeIfAbsent(key, k -> {
+            int profitable = IndustryData.profitableDays(town.industryRevenue, tKey, t.factionId, industry,
+                    town.dayIndex - 6, town.dayIndex - 1);
+            return LaborUnionMath.councilPremiumPct(profitable / 7.0);
+        });
+    }
+
+    // ------------------------------------------------------------ §56/§57 daily beat (04:00 full cycle, after propertyDaily)
+
+    /** The §56/§57 daily beat: unions first (their state drives production), then production + feeding, then the revenue/dividend settlement and the §58 town-pool drain. */
+    public void industryDaily() {
+        if (!factions.available()) return;
+        resetTransientsIfNewDay();
+        unionDaily();
+        industryProduction();
+        industryWagesToday.forEach((key, amt) -> {
+            String[] parts = key.split("\\|", 3);
+            if (parts.length < 3) return;
+            var e = IndustryData.revenueEntry(town.industryRevenue, parts[1], parts[0], parts[2], town.dayIndex, true);
+            IndustryData.revenueAdd(e, "wages", amt);
+        });
+        industryDividendSettlement();
+        townPoolDaily();
+        donationAssessmentDaily(); // §71 (1.5.34): the weekly company-donation assessment beat
+    }
+
+    /** §57 daily union beat: membership refresh, arrears/contentment tracks, strike transitions, stipends, guild tithes, formation. */
+    private void unionDaily() {
+        int minWorkers = plugin.getConfig().getInt("director.union-min-workers", 3);
+        double purseThreshold = plugin.getConfig().getDouble("director.union-purse-threshold", 15);
+        double formChance = plugin.getConfig().getDouble("director.union-form-chance", 0.1);
+        int strikeDays = plugin.getConfig().getInt("director.union-strike-days", 2);
+        List<String> industries = new ArrayList<>(INDUSTRIES);
+        industries.add("bakery");
+        for (Town t : new ArrayList<>(town.towns)) {
+            if (t.dissolved || !towns.townAiEnabled(t)) continue;
+            var f = factions.byId(UUID.fromString(t.factionId));
+            if (f == null) continue;
+            String gov = govOf(t);
+            LaborUnionMath.Policy pol = unionPolicyOf(gov);
+            String tKey = townKeyOf(t);
+            for (String industry : industries) {
+                List<NpcRecord> staffed = staffedCitizens(t, industry);
+                var found = IndustryData.local(town.unionLocals, tKey, t.factionId, industry, false);
+                boolean marker = found != null && "SUPPRESSED".equals(IndustryData.localState(found));
+                var local = marker ? null : found;
+                if (local != null) {
+                    // Membership follows employment: joiners join, leavers leave.
+                    IndustryData.setMembers(local, staffed.stream().map(r -> r.id().toString()).toList());
+                    if ("SETTLED".equals(IndustryData.localState(local))) IndustryData.setLocalState(local, "ACTIVE");
+                    boolean missed = unionPremiumMissedToday.contains(localKey(tKey, t.factionId, industry));
+                    boolean striking = "STRIKING".equals(IndustryData.localState(local));
+                    IndustryData.setArrearsDays(local, LaborUnionMath.nextArrearsDays(IndustryData.arrearsDays(local), !missed));
+                    IndustryData.setContentDays(local, LaborUnionMath.nextContentDays(IndustryData.contentDays(local), !missed, striking));
+                    if (!striking && LaborUnionMath.strikeDue(IndustryData.arrearsDays(local), strikeDays, pol)) {
+                        IndustryData.setLocalState(local, "STRIKING");
+                        IndustryData.setContentDays(local, 0);
+                        industryLog(t.factionId, "UNION_STRIKE",
+                                "The " + industry + " workers of " + t.name + " are ON STRIKE — premium arrears reached "
+                                        + IndustryData.arrearsDays(local) + " consecutive days (" + (long) Math.ceil(IndustryData.arrearsAmount(local))
+                                        + " owed). " + industry + " production is halted until the arrears settle.");
+                        if (!phase9.isNpcFaction(t.factionId)) NpcEvents.emit(plugin, "union_strike", t.name, f.name(),
+                                "The " + industry + " union of " + t.name + " is on strike over unpaid premiums.");
+                    } else if (pol.mode() == LaborUnionMath.Mode.GUILD && missed) {
+                        // Guilds never strike: arrears flag the employer for Director-priority payment (the auto-settle at the next decisions pass is that priority made real).
+                        industryLog(t.factionId, "UNION_ARREARS",
+                                "Guild arrears in " + t.name + " (" + industry + "): the premium missed today — the employer is flagged for Director-priority payment.");
+                    }
+                    if ("STRIKING".equals(IndustryData.localState(local))) payStrikeStipends(local, staffed);
+                    if (pol.mode() == LaborUnionMath.Mode.GUILD) guildTithe(t, f, local);
+                    continue;
+                }
+                // ---- formation (no live local for this town industry)
+                if (staffed.size() < minWorkers) continue;
+                if (pol.mode() == LaborUnionMath.Mode.SYNDICATE || pol.mode() == LaborUnionMath.Mode.NONE) continue;
+                if (pol.mode() == LaborUnionMath.Mode.BANNED) {
+                    if (unionFormationTriggered(staffed, purseThreshold, formChance, tKey, industry)) {
+                        var m = IndustryData.local(town.unionLocals, tKey, t.factionId, industry, true);
+                        if (town.dayIndex - IndustryData.lastSuppressedDay(m) >= 7) {
+                            m.put("lastSuppressedDay", town.dayIndex);
+                            IndustryData.setLocalState(m, "SUPPRESSED");
+                            industryLog(t.factionId, "UNION_SUPPRESSED",
+                                    "Union formation among the " + industry + " workers of " + t.name + " was SUPPRESSED — unions are banned under the junta.");
+                        }
+                    }
+                    continue;
+                }
+                if (!LaborUnionMath.formationAllowed(pol)) continue;
+                boolean feudalCharter = pol.mode() == LaborUnionMath.Mode.CHARTERED && "feudal".equals(gov);
+                int needed = feudalCharter ? Math.max(minWorkers, plugin.getConfig().getInt("director.union-charter-min-workers", 5)) : minWorkers;
+                if (staffed.size() < needed) continue;
+                if (!unionFormationTriggered(staffed, purseThreshold, formChance, tKey, industry)) continue;
+                if (feudalCharter) {
+                    double fee = plugin.getConfig().getDouble("director.union-charter-fee", 50);
+                    double[] purses = staffed.stream().mapToDouble(NpcRecord::purseBalance).toArray();
+                    var split = LaborUnionMath.charterCharges(purses, fee);
+                    if (!split.affordable()) continue; // the charter waits until the members can pay it
+                    for (int i = 0; i < staffed.size(); i++)
+                        staffed.get(i).setPurseBalance(staffed.get(i).purseBalance() - split.charges()[i]);
+                    factions.treasuryDeposit(f.id(), fee);
+                }
+                var nl = IndustryData.local(town.unionLocals, tKey, t.factionId, industry, true);
+                IndustryData.setLocalState(nl, "ACTIVE");
+                IndustryData.setMembers(nl, staffed.stream().map(r -> r.id().toString()).toList());
+                nl.put("formedDay", town.dayIndex);
+                industryLog(t.factionId, "UNION_FORMED",
+                        "A union local formed in " + t.name + ": the " + industry + " workers organised under " + gov
+                                + " law (" + pol.mode() + ", premium " + premiumPctFor(t, tKey, industry, pol) + "%), "
+                                + staffed.size() + " founding members.");
+                if (!phase9.isNpcFaction(t.factionId)) NpcEvents.emit(plugin, "union_formed", t.name, f.name(),
+                        "A " + industry + " union local formed in " + t.name + ".");
+            }
+        }
+    }
+
+    /** The §57 dissatisfaction trigger over one town industry's staff: arrears last cycle, thin purses, or the seeded chance. */
+    private boolean unionFormationTriggered(List<NpcRecord> staffed, double purseThreshold, double formChance,
+                                            String tKey, String industry) {
+        boolean anyArrears = staffed.stream().anyMatch(r -> r.unpaidDays() >= 1);
+        double avgPurse = staffed.stream().mapToDouble(NpcRecord::purseBalance).average().orElse(0);
+        double roll = LaborUnionMath.seededRoll(tKey + "|" + industry + "|" + town.dayIndex);
+        return LaborUnionMath.formationTriggered(anyArrears, avgPurse, purseThreshold, roll, formChance);
+    }
+
+    /** Strike stipends: half a member's base wage per strike day, drawn from the local's fund while it lasts. */
+    private void payStrikeStipends(Map<String, Object> local, List<NpcRecord> staffed) {
+        for (NpcRecord r : staffed) {
+            double stipend = Math.min(LaborUnionMath.stipendOf(modifiersFor(r).dailyWage()), IndustryData.fund(local));
+            if (stipend <= 0) continue;
+            IndustryData.addFund(local, -stipend);
+            r.setPurseBalance(r.purseBalance() + stipend);
+        }
+    }
+
+    /** Theocracy GUILD tithe: 1/day from the town's faction treasury into the local's fund, when the treasury can spare it above the reserve floor. */
+    private void guildTithe(Town t, FactionsHook.FactionInfo f, Map<String, Object> local) {
+        var dash = dashboardFor(f, phase9.isNpcFaction(t.factionId));
+        if (dash.treasury() - 1 < dash.reserveFloor()) return;
+        if (factions.treasuryWithdraw(f.id(), 1)) IndustryData.addFund(local, 1);
+    }
+
+    // ------------------------------------------------------------ §56 production + feeding
+
+    /**
+     * §56.1 PRODUCTION: each staffed town industry produces
+     * per-worker output into its stock ledger, then the stock
+     * FEEDS the town's existing flows — food industries into the
+     * food chest in full (food reserve accounting is exactly the
+     * chest count, as today), material industries into the
+     * material chest only up to the town's reserved-bills +
+     * buffer band, so §50's surplus export can never reach
+     * industry goods through the chest. Overflow stays in the
+     * ledger. Every produced unit is accounted exactly once:
+     * qty + fed + sold == produced (IndustryData.stockConserves).
+     */
+    private void industryProduction() {
+        int perWorker = plugin.getConfig().getInt("director.industry-output-per-worker", 8);
+        List<String> industries = new ArrayList<>(INDUSTRIES);
+        industries.add("bakery");
+        for (Town t : new ArrayList<>(town.towns)) {
+            if (t.dissolved || !towns.townAiEnabled(t)) continue;
+            if (factions.byId(UUID.fromString(t.factionId)) == null) continue;
+            String tKey = townKeyOf(t);
+            for (String industry : industries) {
+                List<NpcRecord> staffed = staffedCitizens(t, industry);
+                if (staffed.isEmpty()) continue;
+                var local = IndustryData.local(town.unionLocals, tKey, t.factionId, industry, false);
+                boolean striking = local != null && "STRIKING".equals(IndustryData.localState(local));
+                int content = local == null ? 0 : IndustryData.contentDays(local);
+                // §65 (1.5.23): the government's production character rides the
+                // same multiplier seam as the union state (discipline/efficiency
+                // produce more per worker; see SustainabilityMath.govOutputMult).
+                int units = IndustryMath.productionUnits(staffed.size(), perWorker,
+                        LaborUnionMath.productionMultiplier(striking, content)
+                                * SustainabilityMath.govOutputMult(govOf(t)));
+                if (units <= 0) continue;
+                String item = industryOutputItem(industry);
+                if (item.isBlank()) continue;
+                var e = IndustryData.stockEntry(town.industryStock, tKey, t.factionId, industry, true);
+                if (!item.equals(IndustryData.stockItem(e))) IndustryData.setStockItem(e, item);
+                IndustryData.produce(e, units);
+            }
+            feedTownStock(t);
+        }
+    }
+
+    /** Move one town's stock into its chests under the feeding rules (see industryProduction). */
+    private void feedTownStock(Town t) {
+        Map<String, String> store = towns.storeFor(t);
+        int bufferPct = plugin.getConfig().getInt("director.surplus-buffer-pct", 25);
+        for (var e : IndustryData.stockOfTown(town.industryStock, townKeyOf(t), t.factionId)) {
+            int qty = IndustryData.stockQty(e);
+            if (qty <= 0) continue;
+            String item = IndustryData.stockItem(e);
+            Material mat = Material.matchMaterial(item);
+            if (mat == null) continue;
+            String industry = String.valueOf(e.getOrDefault("industry", ""));
+            if (FOOD_INDUSTRIES.contains(industry)) {
+                Inventory inv = BuildEngine.chestInventoryAt(store.getOrDefault("food", ""));
+                IndustryData.feed(e, depositInto(inv, mat, qty));
+            } else {
+                Inventory inv = BuildEngine.chestInventoryAt(store.getOrDefault("material", ""));
+                if (inv == null) continue;
+                int reserved = reservedForItem(t, item);
+                int band = reserved + (int) Math.ceil(reserved * bufferPct / 100.0);
+                int current = BuildEngine.chestTotals(inv).getOrDefault(item, 0);
+                int room = Math.max(0, band - current);
+                IndustryData.feed(e, depositInto(inv, mat, Math.min(qty, room)));
+            }
+        }
+    }
+
+    /** Deposit up to qty of a material into a real chest; returns what actually landed (0 when the chest doesn't resolve). */
+    private int depositInto(Inventory inv, Material mat, int qty) {
+        if (inv == null || qty <= 0) return 0;
+        int want = Math.min(qty, fittableIn(inv, mat));
+        if (want <= 0) return 0;
+        var leftover = inv.addItem(new ItemStack(mat, want));
+        int left = leftover.values().stream().mapToInt(ItemStack::getAmount).sum();
+        return want - left;
+    }
+
+    /** The §45 reserved-bills total for one item in one town (queued + active projects) — the same report §50 protects. */
+    private int reservedForItem(Town t, String item) {
+        int reserved = 0;
+        for (var pn : townNeedsReport(t).allProjects())
+            for (var in : pn.items()) if (item.equals(in.item())) reserved += in.need();
+        return reserved;
+    }
+
+    // ------------------------------------------------------------ §56.4 revenue settlement + §58 pool drain
+
+    /**
+     * §56.4 DIVIDENDS (the unblocking of §52.4(5)): yesterday's
+     * revenue entries settle. A positive day's net, plus any
+     * arrears carried in, is the gross pool due; the §52 share
+     * machinery (49% collective cap, pro-rata, 1.5× ROI
+     * retirement) prices each position of the industry's asset
+     * projects in that town; the faction treasury pays, limited
+     * to spendable-above-reserve-floor. What the share machinery
+     * awarded but the treasury could not cover carries as
+     * arrears into the asset's next entry. The revenue itself was
+     * credited to the treasury at sale time — this beat only pays
+     * investors out of it.
+     */
+    private void industryDividendSettlement() {
+        double maxShare = plugin.getConfig().getDouble("director.invest-max-share", 0.49);
+        double roiMult = plugin.getConfig().getDouble("director.invest-roi-cap-mult", 1.5);
+        for (var e : new ArrayList<>(town.industryRevenue)) {
+            if (IndustryData.revenueSettled(e)) continue;
+            long day = e.get("day") instanceof Number n ? n.longValue() : town.dayIndex;
+            if (day >= town.dayIndex) continue; // only past days settle
+            IndustryData.setRevenueSettled(e);
+            String tKey = String.valueOf(e.getOrDefault("townId", ""));
+            String fid = String.valueOf(e.getOrDefault("factionId", ""));
+            String industry = String.valueOf(e.getOrDefault("industry", ""));
+            double contract = IndustryData.revenueField(e, "contract");
+            double divinity = IndustryData.revenueField(e, "divinity");
+            double wages = IndustryData.revenueField(e, "wages");
+            double net = IndustryMath.revenueNet(contract, divinity, wages);
+            if (contract + divinity > 0) {
+                industryLog(fid, "INDUSTRY", townNameOf(tKey, fid) + " " + industry + " revenue, day " + day
+                        + ": contracts " + (long) Math.ceil(contract) + ", Divinity " + (long) Math.ceil(divinity)
+                        + ", wages " + (long) Math.ceil(wages) + " — net " + (long) Math.ceil(net) + ".");
+            }
+            String template = assetTemplateOf(industry);
+            double poolDue = IndustryMath.poolDue(IndustryData.revenueArrears(e), net);
+            if (poolDue <= 0 || template == null) continue;
+            List<Map<String, Object>> projects = new ArrayList<>();
+            for (Map<String, Object> p : town.projects) {
+                if (!"COMPLETE".equals(p.get("state"))) continue;
+                if (!template.equals(String.valueOf(p.getOrDefault("template", "")))) continue;
+                if (!tKey.equals(String.valueOf(p.getOrDefault("town-id", "")))) continue;
+                if (!fid.equals(String.valueOf(p.getOrDefault("faction-id", "")))) continue;
+                projects.add(p);
+            }
+            if (projects.isEmpty()) continue; // no asset projects: no positions exist to owe — the treasury simply keeps its revenue
+            FactionsHook.FactionInfo f = null;
+            try { f = factions.byId(UUID.fromString(fid)); } catch (IllegalArgumentException ignored) {}
+            if (f == null) continue;
+            // Price every position's award first (pure), then move money exactly once.
+            record Award(Map<String, Object> pos, double amount) {}
+            List<Award> awards = new ArrayList<>();
+            double totalTarget = 0;
+            Map<String, Double> targetOf = new HashMap<>();
+            for (var p : projects) {
+                var positions = PropertyData.positionsOfProject(town.propertyPositions, String.valueOf(p.get("id")));
+                if (positions.isEmpty()) continue;
+                double target = PropertyData.posDouble(positions.get(0), "target");
+                targetOf.put(String.valueOf(p.get("id")), target);
+                totalTarget += target;
+            }
+            if (totalTarget <= 0) continue;
+            double attempted = 0;
+            for (var p : projects) {
+                var positions = PropertyData.positionsOfProject(town.propertyPositions, String.valueOf(p.get("id")));
+                if (positions.isEmpty()) continue;
+                double target = targetOf.getOrDefault(String.valueOf(p.get("id")), 0.0);
+                double total = PropertyData.posDouble(positions.get(0), "totalContributed");
+                double projectPool = poolDue * target / totalTarget;
+                double shareTotal = PropertyMath.incomeShareTotal(total, target, maxShare);
+                int n = positions.size();
+                double[] shares = new double[n], principals = new double[n], returned = new double[n];
+                for (int i = 0; i < n; i++) {
+                    principals[i] = PropertyData.posDouble(positions.get(i), "principal");
+                    returned[i] = PropertyData.posDouble(positions.get(i), "returned");
+                    shares[i] = PropertyMath.positionShare(principals[i], total, shareTotal);
+                }
+                double[] payouts = PropertyMath.rentPayouts(projectPool, shares, principals, returned, roiMult);
+                for (int i = 0; i < n; i++) {
+                    if (payouts[i] <= 0) continue;
+                    awards.add(new Award(positions.get(i), payouts[i]));
+                    attempted += payouts[i];
+                }
+            }
+            if (attempted <= 0) continue;
+            var dash = dashboardFor(f, phase9.isNpcFaction(fid));
+            double draw = Math.min(attempted, Math.max(0, dash.treasury() - dash.reserveFloor()));
+            double paid = 0;
+            if (draw > 0 && factions.treasuryWithdraw(f.id(), draw)) {
+                for (Award a : awards) {
+                    if (paid >= draw) break;
+                    double pay = Math.min(a.amount(), draw - paid);
+                    if (!payPosition(a.pos(), pay)) continue;
+                    paid += pay;
+                    double nowReturned = PropertyData.posDouble(a.pos(), "returned") + pay;
+                    a.pos().put("returned", nowReturned);
+                    if (PropertyMath.retired(PropertyData.posDouble(a.pos(), "principal"), nowReturned, roiMult)) {
+                        a.pos().put("retired", true);
+                        plugin.getLogger().info("ArgutusNpcs §56: industry position retired — investor "
+                                + PropertyData.investorId(a.pos()) + " reached the " + roiMult + "× ROI cap.");
+                    }
+                }
+                double unspent = draw - paid;
+                if (unspent > 0) factions.treasuryDeposit(f.id(), unspent); // failed rails hand the money back
+            }
+            double arrearsOut = IndustryMath.dividendArrears(attempted, paid);
+            if (paid > 0) industryLog(fid, "DIVIDEND", "Industry dividends (" + townNameOf(tKey, fid) + " " + industry
+                    + "): paid " + (long) Math.ceil(paid) + " of " + (long) Math.ceil(attempted) + " due"
+                    + (arrearsOut > 0 ? " — " + (long) Math.ceil(arrearsOut) + " carries as arrears." : "."));
+            if (arrearsOut > 0) {
+                var today = IndustryData.revenueEntry(town.industryRevenue, tKey, fid, industry, town.dayIndex, true);
+                IndustryData.setRevenueArrears(today, IndustryData.revenueArrears(today) + arrearsOut);
+            }
+        }
+    }
+
+    /**
+     * §58 pool drain: a town's §52 asset-pool account (credited by
+     * requisition compensation) pays out through the §52 pool
+     * protocol — the town's project positions take their shares
+     * (49% cap, pro-rata, ROI retirement, exactly like a rent
+     * pool), the remainder lands in the faction treasury.
+     */
+    private void townPoolDaily() {
+        double maxShare = plugin.getConfig().getDouble("director.invest-max-share", 0.49);
+        double roiMult = plugin.getConfig().getDouble("director.invest-roi-cap-mult", 1.5);
+        for (var p : new ArrayList<>(town.townPools)) {
+            double balance = IndustryData.poolBalance(p);
+            if (balance <= 0) continue;
+            String tKey = String.valueOf(p.getOrDefault("townId", ""));
+            String fid = String.valueOf(p.getOrDefault("factionId", ""));
+            FactionsHook.FactionInfo f = null;
+            try { f = factions.byId(UUID.fromString(fid)); } catch (IllegalArgumentException ignored) {}
+            if (f == null) continue;
+            double totalTarget = 0;
+            Map<String, Double> targetOf = new HashMap<>();
+            List<Map<String, Object>> projects = new ArrayList<>();
+            for (Map<String, Object> pr : town.projects) {
+                if (!tKey.equals(String.valueOf(pr.getOrDefault("town-id", "")))) continue;
+                if (!fid.equals(String.valueOf(pr.getOrDefault("faction-id", "")))) continue;
+                var positions = PropertyData.positionsOfProject(town.propertyPositions, String.valueOf(pr.get("id")));
+                if (positions.isEmpty()) continue;
+                targetOf.put(String.valueOf(pr.get("id")), PropertyData.posDouble(positions.get(0), "target"));
+                totalTarget += targetOf.get(String.valueOf(pr.get("id")));
+                projects.add(pr);
+            }
+            double paid = 0;
+            if (totalTarget > 0) {
+                for (var pr : projects) {
+                    var positions = PropertyData.positionsOfProject(town.propertyPositions, String.valueOf(pr.get("id")));
+                    double target = targetOf.getOrDefault(String.valueOf(pr.get("id")), 0.0);
+                    double total = PropertyData.posDouble(positions.get(0), "totalContributed");
+                    double projectPool = balance * target / totalTarget;
+                    double shareTotal = PropertyMath.incomeShareTotal(total, target, maxShare);
+                    int n = positions.size();
+                    double[] shares = new double[n], principals = new double[n], returned = new double[n];
+                    for (int i = 0; i < n; i++) {
+                        principals[i] = PropertyData.posDouble(positions.get(i), "principal");
+                        returned[i] = PropertyData.posDouble(positions.get(i), "returned");
+                        shares[i] = PropertyMath.positionShare(principals[i], total, shareTotal);
+                    }
+                    double[] payouts = PropertyMath.rentPayouts(projectPool, shares, principals, returned, roiMult);
+                    for (int i = 0; i < n; i++) {
+                        if (payouts[i] <= 0) continue;
+                        if (!payPosition(positions.get(i), payouts[i])) continue;
+                        paid += payouts[i];
+                        double nowReturned = returned[i] + payouts[i];
+                        positions.get(i).put("returned", nowReturned);
+                        if (PropertyMath.retired(principals[i], nowReturned, roiMult)) positions.get(i).put("retired", true);
+                    }
+                }
+            }
+            IndustryData.poolDraw(p, balance);
+            double remainder = balance - paid;
+            if (remainder > 0) factions.treasuryDeposit(f.id(), remainder);
+        }
+    }
+
+    /** §52/§56 position payout rail: PLAYER positions pay through Vault; COMPANY positions (§56.5) deposit into the company treasury. */
+    private boolean payPosition(Map<String, Object> pos, double amount) {
+        if (amount <= 0) return false;
+        try {
+            if ("COMPANY".equals(PropertyData.investorType(pos))) {
+                return companies.available() && companies.companyTreasuryDeposit(UUID.fromString(PropertyData.investorId(pos)), amount);
+            }
+            var eco = economy();
+            if (eco == null) return false;
+            var res = eco.depositPlayer(Bukkit.getOfflinePlayer(UUID.fromString(PropertyData.investorId(pos))), amount);
+            return res != null && res.transactionSuccess();
+        } catch (IllegalArgumentException e) { return false; }
+    }
+
+    // ------------------------------------------------------------ §56 sales + §57 settle (Director decisions passes)
+
+    /**
+     * The §56 SALES beat — runs inside the Director passes (04:00
+     * via directorDaily, every §59 decisions slot, manual passes),
+     * under the same gates as §50 trade. Union arrears settle
+     * first (the Director employer pays its locals before it
+     * sells), then each town industry's stock sells in tranches:
+     * (a) CONTRACTS — §50's finding stands: Companies exposes no
+     * faction-shaped accept/deliver rail (a contract's acceptor is
+     * a company or a player; npcCompleteDelivery pays the acceptor
+     * COMPANY's treasury from company storage), so a faction's
+     * stock cannot deliver into contracts from the NPCs side and
+     * contractIncome stays 0 in v1 — documented, not faked;
+     * (b) DIVINITY — the live sale through DivinityTradeHook at
+     * Divinity's own valuation, quantity registered so the real
+     * market adjusts; (c) Divinity DOWN — the §51 shadow export at
+     * the mimic price × the §50 export multiplier. Every tranche
+     * obeys MarketPolicyMath: the government's floor/cap, the
+     * global ceiling, warband burst pacing, ≤25% of the remaining
+     * cap per pass. §50's chest surplus export never touches this
+     * ledger — industry stock is §56's alone.
+     */
+    private void industrySalesPass(FactionsHook.FactionInfo f) {
+        unionAutoSettle(f);
+        String gov = f.governmentId() == null ? "" : f.governmentId().toLowerCase(Locale.ROOT);
+        if (!MarketPolicyMath.slotAllowed(gov, currentSlotHour)) return; // warband burst pacing
+        MarketPolicyMath.Policy policy = marketPolicyOf(gov);
+        int globalPct = plugin.getConfig().getInt("director.market-global-cap-pct", 15);
+        double exportMult = plugin.getConfig().getDouble("director.export-price-mult", 0.5);
+        String fid = f.id().toString();
+        for (Town t : towns.townsOf(f.id())) {
+            if (t.dissolved || !towns.townAiEnabled(t)) continue;
+            String tKey = townKeyOf(t);
+            for (var e : IndustryData.stockOfTown(town.industryStock, tKey, fid)) {
+                int onHand = IndustryData.stockQty(e);
+                if (onHand <= 0) continue;
+                String item = IndustryData.stockItem(e);
+                if (item.isBlank()) continue;
+                String canon = com.argutus.npcs.hook.MarketPriceHook.canonical(item);
+                var ms = ensureMarketDay(canon);
+                int soldScope = policy.perTownCap()
+                        ? IndustryData.marketSoldByTown(ms, fid, tKey)
+                        : IndustryData.marketSoldByFaction(ms, fid);
+                int allowed = MarketPolicyMath.allowedQty(policy, onHand, IndustryData.marketStartQty(ms),
+                        soldScope, IndustryData.marketSoldTotal(ms), globalPct,
+                        IndustryData.marketStartPrice(ms), IndustryData.marketElasticity(ms));
+                if (allowed <= 0) continue;
+                int capLeft = MarketPolicyMath.capUnits(policy, IndustryData.marketStartQty(ms),
+                        IndustryData.marketElasticity(ms)) - soldScope;
+                int qtySell = Math.min(allowed, IndustryMath.trancheSize(onHand, capLeft));
+                if (qtySell <= 0) continue;
+                var sale = divinityTrade.sell(canon, qtySell);
+                double proceeds = -1;
+                switch (sale.status()) {
+                    case SOLD -> proceeds = sale.proceeds();
+                    case DOWN -> {
+                        Double mp = priceBackup.mimicPrice(canon);
+                        if (mp != null && mp > 0) {
+                            proceeds = qtySell * mp * exportMult;
+                            priceBackup.shadowExport(canon, qtySell);
+                        }
+                    }
+                    default -> { /* NOT_ALLOWED / FAILED: the stock holds */ }
+                }
+                if (proceeds < 0) continue;
+                factions.treasuryDeposit(f.id(), proceeds);
+                IndustryData.sell(e, qtySell);
+                IndustryData.marketRegisterSale(ms, fid, tKey, qtySell);
+                var rev = IndustryData.revenueEntry(town.industryRevenue, tKey, fid,
+                        String.valueOf(e.getOrDefault("industry", "")), town.dayIndex, true);
+                IndustryData.revenueAdd(rev, "divinity", proceeds);
+            }
+        }
+    }
+
+    /**
+     * The §56.3 day anchor for one item: the FIRST capture of the
+     * day wins (the 04:00 passes anchor on the live token; later
+     * passes reuse the anchor). Divinity down at first capture →
+     * the shadow anchors instead (snapshot price/quantity/
+     * elasticity), and the day trades against the shadow anchor.
+     */
+    private Map<String, Object> ensureMarketDay(String canon) {
+        var ms = IndustryData.marketState(town.marketDay, canon, true);
+        if (IndustryData.marketDay(ms) == town.dayIndex) return ms;
+        var q = divinityTrade.quote(canon);
+        if (q != null) {
+            IndustryData.anchorMarketDay(ms, town.dayIndex, q.price(), q.quantity(), q.elasticity());
+        } else {
+            Double mp = priceBackup.mimicPrice(canon);
+            double elasticity = 1.0;
+            var snap = priceBackup.latest();
+            if (snap != null && snap.entries().get(canon) != null) elasticity = snap.entries().get(canon).elasticity();
+            IndustryData.anchorMarketDay(ms, town.dayIndex, mp != null ? mp : 0,
+                    (int) priceBackup.shadowQty(canon), elasticity);
+        }
+        return ms;
+    }
+
+    /** Director employers auto-settle union arrears at each decisions pass, treasury permitting above the reserve floor. */
+    private void unionAutoSettle(FactionsHook.FactionInfo f) {
+        for (var local : IndustryData.localsOfFaction(town.unionLocals, f.id().toString())) {
+            if (IndustryData.arrearsAmount(local) > 0) settleLocal(f, local);
+        }
+    }
+
+    /**
+     * Pay one local's arrears IN FULL from the faction treasury —
+     * never below the reserve floor, never partial (a partial
+     * payment is not a settlement). The money splits equally
+     * across the local's current members (the last member absorbs
+     * rounding). A striking local stands down to SETTLED; the
+     * daily beat returns it to ACTIVE. Returns what was paid.
+     */
+    private double settleLocal(FactionsHook.FactionInfo f, Map<String, Object> local) {
+        double owed = IndustryData.arrearsAmount(local);
+        if (owed <= 0) return 0;
+        var dash = dashboardFor(f, phase9.isNpcFaction(f.id().toString()));
+        if (dash.treasury() - owed < dash.reserveFloor()) return 0;
+        List<NpcRecord> payees = new ArrayList<>();
+        for (String mid : IndustryData.members(local)) {
+            try {
+                NpcRecord r = records.get(UUID.fromString(mid));
+                if (r != null && r.state() != NpcState.DEAD && r.state() != NpcState.QUIT) payees.add(r);
+            } catch (IllegalArgumentException ignored) {}
+        }
+        if (payees.isEmpty()) return 0;
+        if (!factions.treasuryWithdraw(f.id(), owed)) return 0;
+        double share = Math.floor(owed / payees.size() * 100.0) / 100.0;
+        double paidOut = 0;
+        for (int i = 0; i < payees.size(); i++) {
+            double amt = i == payees.size() - 1 ? owed - paidOut : share;
+            payees.get(i).setPurseBalance(payees.get(i).purseBalance() + amt);
+            paidOut += amt;
+        }
+        boolean wasStriking = "STRIKING".equals(IndustryData.localState(local));
+        String industry = String.valueOf(local.getOrDefault("industry", ""));
+        String tKey = String.valueOf(local.getOrDefault("townId", ""));
+        IndustryData.clearArrears(local);
+        if (wasStriking) {
+            IndustryData.setLocalState(local, "SETTLED");
+            IndustryData.setContentDays(local, 0);
+        }
+        industryLog(f.id().toString(), "UNION_SETTLED", "Union arrears settled for the " + industry + " workers of "
+                + townNameOf(tKey, f.id().toString()) + ": " + (long) Math.ceil(owed) + " paid in full"
+                + (wasStriking ? " — the strike ends." : "."));
+        return owed;
+    }
+
+    /**
+     * /union settle — the faction LEADER settles their own
+     * faction's union arrears by hand (the manual counterpart of
+     * the Director's auto-settle, under the same reserve-floor
+     * law). Company owners are told the v1 truth: citizens are
+     * never company-employed, so no union local has a company
+     * employer to settle.
+     */
+    public List<String> unionSettleFor(Player p) {
+        List<String> out = new ArrayList<>();
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) {
+            out.add("You are not in a faction — union arrears belong to faction employers.");
+        } else if (!p.getUniqueId().equals(f.leader())) {
+            out.add("Only the faction leader can settle union arrears for " + f.name() + ".");
+        } else {
+            double paid = 0;
+            int settled = 0;
+            for (var local : IndustryData.localsOfFaction(town.unionLocals, f.id().toString())) {
+                double amt = settleLocal(f, local);
+                if (amt > 0) { paid += amt; settled++; }
+            }
+            out.add(settled == 0
+                    ? "No union arrears could be settled (none owed, or the treasury cannot cover them above its reserve floor)."
+                    : "Settled " + settled + " union local(s) — " + (long) Math.ceil(paid) + " paid from the " + f.name() + " treasury.");
+        }
+        if (companies.available()) {
+            boolean owns = companies.allCompanies().stream().anyMatch(c -> p.getUniqueId().equals(c.ceo()));
+            if (owns) out.add("Your companies employ no citizens — no union local has a company employer in this version, so there is nothing company-side to settle.");
+        }
+        if (!out.isEmpty()) save();
+        return out;
+    }
+
+    // ------------------------------------------------------------ §58 inter-town requisition (Director decisions passes + daily)
+
+    /**
+     * §58 REQUISITION — Tyler's ruling (2026-11-29 13:06): "they
+     * can pull from the other cities if needed and the cities get
+     * compensated." Runs in the Director passes beside §56 sales,
+     * under the same gates. A town whose own stores AND the
+     * faction store leave a need unmet — (a) a queued/active
+     * project's bill shortfall, (b) food-days below
+     * director.requisition-food-days — pulls REAL goods
+     * chest-to-chest from the sister town of the same faction
+     * with the largest surplus over its own protected buffer
+     * (its bills + the regime's buffer %). Terms are the
+     * government's (RequisitionMath): the treasury compensates
+     * the supplier town's §52 asset pool at the §50 price layer ×
+     * comp %; budget caps (the shared spentToday ledger) and the
+     * reserve floor bind any payment, and when comp > 0 the
+     * treasury moves only what it can pay for. Zero-comp regimes
+     * transfer without payment. Anarchist factions never
+     * requisition at all. Both ends' chests must resolve — no
+     * resolution, no movement, no fiction. The §40 baker wheat
+     * search is untouched: it is a search order, not a transfer.
+     */
+    private void townRequisitionPass(FactionsHook.FactionInfo f) {
+        if (!plugin.getConfig().getBoolean("director.requisition-enabled", true)) return;
+        String gov = f.governmentId() == null ? "" : f.governmentId().toLowerCase(Locale.ROOT);
+        RequisitionMath.Policy pol = requisitionPolicyOf(gov);
+        if (!RequisitionMath.requisitionAllowed(pol)) return; // anarchist: towns are sovereign — no transfers, no logs
+        int bufferPct = RequisitionMath.effectiveBufferPct(pol);
+        int foodDays = plugin.getConfig().getInt("director.requisition-food-days", 3);
+        String fid = f.id().toString();
+        var entry = phase9.directorIfPresent(fid);
+        List<Town> myTowns = new ArrayList<>();
+        for (Town t : towns.townsOf(f.id())) if (!t.dissolved && towns.townAiEnabled(t)) myTowns.add(t);
+        if (myTowns.size() < 2) return;
+        Map<String, String> factionStore = town.storeFor(factionKey(f.id()));
+        Inventory fMat = BuildEngine.chestInventoryAt(factionStore.getOrDefault("material", ""));
+        Inventory fFood = BuildEngine.chestInventoryAt(factionStore.getOrDefault("food", ""));
+        Map<String, Integer> fMatTotals = fMat == null ? Map.of() : BuildEngine.chestTotals(fMat);
+        int fFoodUnits = fFood == null ? 0 : edibleCount(fFood);
+        for (Town t : myTowns) {
+            Map<String, String> store = towns.storeFor(t);
+            // (a) build materials: bill shortfall after the town's own chest + the faction store
+            Inventory matInv = BuildEngine.chestInventoryAt(store.getOrDefault("material", ""));
+            if (matInv != null) {
+                Map<String, Integer> totals = BuildEngine.chestTotals(matInv);
+                Map<String, Integer> needs = new TreeMap<>();
+                for (var pn : townNeedsReport(t).allProjects())
+                    for (var in : pn.items()) needs.merge(in.item(), in.need(), Integer::sum);
+                for (var need : needs.entrySet()) {
+                    int have = totals.getOrDefault(need.getKey(), 0) + fMatTotals.getOrDefault(need.getKey(), 0);
+                    int shortfall = need.getValue() - have;
+                    if (shortfall <= 0) continue;
+                    requisitionMove(f, pol, bufferPct, foodDays, entry, t, need.getKey(), shortfall, matInv, false);
+                }
+            }
+            // (b) food: days on hand below the threshold, after the town's food chest + the faction store
+            Inventory foodInv = BuildEngine.chestInventoryAt(store.getOrDefault("food", ""));
+            if (foodInv != null) {
+                int citizens = towns.citizensOfTown(t).size();
+                if (citizens <= 0) continue;
+                int have = edibleCount(foodInv) + fFoodUnits;
+                int shortfall = RequisitionMath.foodShortfall(citizens, foodDays, have);
+                if (shortfall <= 0) continue;
+                // Pull the sisters' edible surpluses in deterministic item order until the threshold is met.
+                Set<String> items = new TreeSet<>();
+                for (Town s : myTowns) {
+                    if (s == t) continue;
+                    Inventory sInv = BuildEngine.chestInventoryAt(towns.storeFor(s).getOrDefault("food", ""));
+                    if (sInv == null) continue;
+                    for (var e2 : BuildEngine.chestTotals(sInv).entrySet()) {
+                        Material m = Material.matchMaterial(e2.getKey());
+                        if (m != null && m.isEdible() && e2.getValue() > 0) items.add(e2.getKey());
+                    }
+                }
+                for (String item : items) {
+                    if (shortfall <= 0) break;
+                    shortfall -= requisitionMove(f, pol, bufferPct, foodDays, entry, t, item, shortfall, foodInv, true);
+                }
+            }
+        }
+    }
+
+    /**
+     * Move up to {@code needed} units of one item from the best
+     * sister towns into the receiver's chest, compensating each
+     * supplier's town pool. Returns the units actually moved.
+     */
+    private int requisitionMove(FactionsHook.FactionInfo f, RequisitionMath.Policy pol, int bufferPct, int foodDays,
+                                NpcFactionStore.DirectorEntry entry, Town receiver, String item, int needed,
+                                Inventory receiverInv, boolean food) {
+        Material mat = Material.matchMaterial(item);
+        if (mat == null || needed <= 0) return 0;
+        String fid = f.id().toString();
+        record Source(Town town, Inventory inv, int surplus) {}
+        List<Source> sources = new ArrayList<>();
+        for (Town s : towns.townsOf(f.id())) {
+            if (s == receiver || s.dissolved || !towns.townAiEnabled(s)) continue;
+            Inventory sInv = BuildEngine.chestInventoryAt(towns.storeFor(s).getOrDefault(food ? "food" : "material", ""));
+            if (sInv == null) continue;
+            int total = BuildEngine.chestTotals(sInv).getOrDefault(item, 0);
+            if (total <= 0) continue;
+            int surplus = food
+                    ? RequisitionMath.foodSurplus(total, towns.citizensOfTown(s).size(), foodDays)
+                    : RequisitionMath.surplusAfterBuffer(total, reservedForItem(s, item), bufferPct);
+            if (surplus > 0) sources.add(new Source(s, sInv, surplus));
+        }
+        sources.sort((a, b) -> RequisitionMath.SUPPLIER_ORDER.compare(
+                new RequisitionMath.Supplier(townKeyOf(a.town()), a.surplus()),
+                new RequisitionMath.Supplier(townKeyOf(b.town()), b.surplus())));
+        double unit = priceLayerUnit(item);
+        double compUnit = RequisitionMath.unitComp(unit, pol);
+        int movedTotal = 0;
+        for (Source src : sources) {
+            if (needed <= 0) break;
+            int want = Math.min(Math.min(needed, src.surplus()), fittableIn(receiverInv, mat));
+            if (want <= 0) continue;
+            int qty = want;
+            double cost = 0;
+            if (compUnit > 0) {
+                var dash = dashboardFor(f, phase9.isNpcFaction(fid));
+                double spendable = dash.treasury() - dash.reserveFloor();
+                if (entry != null) spendable = Math.min(spendable, Math.max(0, entry.dailyBudgetCap - entry.spentToday));
+                qty = RequisitionMath.payableQty(want, src.surplus(), spendable, compUnit);
+                if (qty <= 0) continue;
+                cost = qty * compUnit;
+            }
+            if (!BuildEngine.consume(src.inv(), mat, qty)) continue;
+            int dep = depositInto(receiverInv, mat, qty);
+            if (dep < qty) { // the receiver filled mid-move: the remainder goes straight back — goods are never invented or lost
+                depositInto(src.inv(), mat, qty - dep);
+                qty = dep;
+                cost = qty * compUnit;
+                if (qty <= 0) continue;
+            }
+            if (cost > 0) {
+                if (!factions.treasuryWithdraw(f.id(), cost)) { // cannot happen after payableQty — but never move goods unpaid
+                    depositInto(src.inv(), mat, qty);
+                    continue;
+                }
+                IndustryData.poolCredit(IndustryData.poolEntry(town.townPools, townKeyOf(src.town()), fid, true), cost);
+                if (entry != null) entry.spentToday += cost;
+            }
+            movedTotal += qty;
+            needed -= qty;
+            String compText = cost > 0 ? " — compensated " + (long) Math.ceil(cost) + " to " + src.town().name + "'s asset pool"
+                    : " — no compensation under " + (f.governmentId() == null ? "its" : f.governmentId().toLowerCase(Locale.ROOT)) + " law";
+            industryLog(fid, "REQUISITION_OUT", "Requisitioned " + qty + "× " + item + " from " + src.town().name
+                    + " to " + receiver.name + compText + ".");
+            industryLog(fid, "REQUISITION_IN", receiver.name + " received " + qty + "× " + item
+                    + " by requisition from " + src.town().name + compText + ".");
+        }
+        if (movedTotal > 0 && !phase9.isNpcFaction(fid)) {
+            NpcEvents.emit(plugin, "requisition", receiver.name, f.name(),
+                    receiver.name + " received " + movedTotal + "× " + item + " by requisition from a sister town.");
+        }
+        return movedTotal;
+    }
+
+    /** Edible units in an inventory — the food-chest count the daily food beats have always used. */
+    private static int edibleCount(Inventory inv) {
+        int n = 0;
+        for (ItemStack it : inv.getContents()) if (it != null && it.getType().isEdible()) n += it.getAmount();
+        return n;
+    }
+
+    /** The §50 price layer for one unit: live Divinity price → snapshot shadow mimic → the flat reference. */
+    private double priceLayerUnit(String item) {
+        Double ref = marketReference(item);
+        return ref != null && ref > 0 ? ref : FLAT_REFERENCE;
+    }
+
+    // ------------------------------------------------------------ §60 citizen maintenance (Director decisions passes + daily)
+
+    /**
+     * §60 CITIZEN MAINTENANCE — Tyler's orders 2026-11-29
+     * 13:14–13:16 EST: "will the npcs maintain the claimed
+     * chunks" → citizens do the work, for citizen towns and
+     * player-led faction towns alike → "go" (deploy held for
+     * the one big deploy). Land upkeep and road maintenance
+     * already existed; BUILDING repair did not — this is it.
+     *
+     * Runs beside §58 on both Director surfaces (the daily
+     * cycle for every Director faction, and every §59
+     * decisions slot for player factions), under the same
+     * gates. Scope: COMPLETE TownStore BUILDING projects —
+     * the kinds whose placed blocks the build system persists
+     * (planner houses/huts, institutions, industry buildings,
+     * in capitals and §36 towns alike) — in towns of a faction
+     * that has citizens. §30 Great Projects persist no block
+     * map (abstract stage builds) and player-designated
+     * buildings record none either, so both are out of scope
+     * by construction; roads already have §20.3.
+     *
+     * Detection is honest: only loaded chunks are observed,
+     * no chunk is ever loaded by a scan, and the away-work
+     * simulation is NOT extended to repairs — unverifiable
+     * world edits are never faked. Repair restores ONLY
+     * recorded blocks, only into air/vegetation, from the
+     * town's material chest, at build pace, by the town's own
+     * crew (BUILDER first, else any employed citizen). A town
+     * with no crew keeps its bill and waits — no citizens,
+     * no maintenance crew; that arithmetic is Tyler's.
+     */
+    private void townMaintenancePass(FactionsHook.FactionInfo f) {
+        if (!plugin.getConfig().getBoolean("director.maintenance-enabled", true)) return;
+        if (citizensOf(f.id()).isEmpty()) return; // §60 scope gate: a faction with no citizens has no crew anywhere
+        int scanCap = Math.max(1, plugin.getConfig().getInt("director.maintenance-scan-cap", 2048));
+        int budget = Math.max(1, plugin.getConfig().getInt("building.blocks-per-hour", 120));
+        String fid = f.id().toString();
+        for (Town t : towns.townsOf(f.id())) {
+            if (!towns.townAiEnabled(t)) continue; // §44: a silenced town's Director decides nothing here either
+            NpcRecord crew = maintenanceCrewFor(t);
+            for (Map<String, Object> p : new ArrayList<>(town.projects)) {
+                // §70.5 (1.5.34): ACTIVE buildings get the same scan on the same
+                // surfaces — visited-prefix damage folds into the CONSTRUCTION
+                // bill (the plan outranks the edit while the build is young).
+                if ("BUILDING".equals(p.get("kind")) && "ACTIVE".equals(p.get("state"))
+                        && fid.equals(String.valueOf(p.get("faction-id")))) {
+                    String pTownA = String.valueOf(p.getOrDefault("town-id", ""));
+                    if (pTownA.equals(t.id) || (pTownA.isBlank() && t.capital)) build.constructionPass(p, scanCap);
+                    continue;
+                }
+                if (!"BUILDING".equals(p.get("kind")) || !"COMPLETE".equals(p.get("state"))) continue;
+                if (!fid.equals(String.valueOf(p.get("faction-id")))) continue;
+                String pTown = String.valueOf(p.getOrDefault("town-id", ""));
+                if (!(pTown.equals(t.id) || (pTown.isBlank() && t.capital))) continue;
+                Object blocks = p.get("blocks");
+                if (blocks == null || String.valueOf(blocks).isBlank()) continue; // no recorded block map: out of scope, untouched
+                maintenanceProject(f, t, p, crew, scanCap, budget);
+            }
+        }
+    }
+
+    /** The town's maintenance crew: a working BUILDER citizen of the town first, else any employed (worker-role) citizen of it. Null = no crew. */
+    private NpcRecord maintenanceCrewFor(Town t) {
+        NpcRecord employed = null;
+        for (NpcRecord r : towns.citizensOfTown(t)) {
+            if (!StrikeMath.willWork(r.state()) || isChild(r)) continue;
+            if (r.role() == NpcRole.BUILDER) return r;
+            if (employed == null && r.role() != null && r.role().isWorkerRole()) employed = r;
+        }
+        return employed;
+    }
+
+    /** One building's §60 beat: fold the latest scan into its repair bill, then let the crew work the bill down. */
+    private void maintenanceProject(FactionsHook.FactionInfo f, Town t, Map<String, Object> p, NpcRecord crew,
+                                    int scanCap, int budget) {
+        String fid = f.id().toString();
+        String template = String.valueOf(p.getOrDefault("template", "building")).replace('_', ' ');
+        // 1) DETECTION — recorded map vs the live world (loaded chunks only), folded into the bill:
+        //    newly missing entries join it; entries observed intact or altered leave it (altered is
+        //    never restored — a different solid stands there, and hands stay off it).
+        MaintenanceMath.Diff diff = build.scanProjectDamage(p, scanCap);
+        Map<String, String> byKey = new LinkedHashMap<>();
+        Object rb = p.get("repair-blocks");
+        if (rb != null && !String.valueOf(rb).isBlank())
+            for (String e : String.valueOf(rb).split(" ")) MaintenanceMath.parseEntry(e).ifPresent(en -> byKey.put(en.key(), en.encode()));
+        boolean hadBill = !byKey.isEmpty();
+        for (String k : diff.intactKeys()) byKey.remove(k);
+        for (String k : diff.alteredKeys()) byKey.remove(k);
+        for (MaintenanceMath.BlockEntry e : diff.missing()) byKey.put(e.key(), e.encode());
+        List<String> bill = new ArrayList<>(byKey.values());
+        if (bill.isEmpty()) p.remove("repair-blocks"); else p.put("repair-blocks", String.join(" ", bill));
+        if (!hadBill && !bill.isEmpty()) {
+            industryLog(fid, "MAINTENANCE", t.name + " — " + template + ": " + bill.size()
+                    + " recorded block(s) damaged or missing; repair bill raised ("
+                    + billLine(MaintenanceMath.billOf(diff.missing())) + ").");
+        }
+        if (bill.isEmpty() || crew == null) return; // no damage, or no crew: the bill waits for hands
+        // 2) REPAIR — the crew restores at build pace, materials from the project's town chest.
+        BuildEngine.RepairOutcome out = build.repairStepProject(p, bill, budget);
+        if (out.remainingBill().isEmpty()) p.remove("repair-blocks");
+        else p.put("repair-blocks", String.join(" ", out.remainingBill()));
+        if (out.restored() > 0) {
+            p.remove("repair-stall-mat");
+            boolean complete = out.remainingBill().isEmpty();
+            industryLog(fid, "MAINTENANCE", t.name + " — " + template + ": restored " + out.restored()
+                    + " block(s) (" + billLine(out.materials()) + ") — crew: " + crew.name() + "."
+                    + (complete ? " Repair complete." : ""));
+            if (complete && !phase9.isNpcFaction(fid)) {
+                NpcEvents.emit(plugin, "maintenance", t.name, f.name(),
+                        f.name() + " — the maintenance crew completed repairs on " + template + " in " + t.name + ".");
+            }
+        }
+        if (out.stalledMaterial() != null) {
+            String stallMat = out.stalledMaterial();
+            // One book entry per stall episode: a fresh contract posting, or a newly-stalling material.
+            if (out.contractPosted() || !stallMat.equals(String.valueOf(p.getOrDefault("repair-stall-mat", "")))) {
+                p.put("repair-stall-mat", stallMat);
+                industryLog(fid, "MAINTENANCE_STALLED", t.name + " — " + template + ": repair stalled — short "
+                        + out.stalledShortfall() + "× " + stallMat + " in the town material chest"
+                        + (out.contractPosted() ? " (supply contract posted)" : "")
+                        + "; " + out.remainingBill().size() + " block(s) still outstanding.");
+            }
+        }
+    }
+
+    /** "OAK_LOG×12, GLASS×3" — a bill/materials map as one log-ready line (deterministic order). */
+    private static String billLine(Map<String, Integer> bill) {
+        List<String> parts = new ArrayList<>();
+        for (var e : new TreeMap<>(bill).entrySet()) parts.add(e.getKey() + "×" + e.getValue());
+        return String.join(", ", parts);
+    }
+
+    // ------------------------------------------------------------ §56.5 company investment
+
+    /**
+     * §56.5(a): a COMPANY funds a town project through the §52
+     * escrow flow with its treasury. The contribution lands under
+     * a "COMPANY:<uuid>" key, so completion forms a COMPANY
+     * position (§52's formPositions) whose rent/dividend payouts
+     * and dissolution refunds route back to the company treasury
+     * through payPosition / the refund branches. Only the
+     * company's CEO (its CompaniesHook owner) can commit its
+     * treasury.
+     */
+    public String investCompany(Player p, CompaniesHook.CompanyInfo company, Town t, String template, double amount) {
+        String tpl = template.toUpperCase(Locale.ROOT);
+        if (INSTITUTION_TEMPLATES.contains(tpl))
+            return tpl + " is an institution — institutions carry no revenue line and take no investment in v1.";
+        if (amount <= 0) return "Amount must be positive.";
+        if (!companies.available()) return "Companies are not live — company investment is paused.";
+        var live = companies.byId(company.id());
+        if (live == null) return "That company is gone.";
+        if (!p.getUniqueId().equals(live.ceo())) return "Only the leader of " + live.name() + " can commit its treasury.";
+        Map<String, Integer> bill = queuedBill(t, tpl);
+        if (bill == null && !projectActive(t, tpl))
+            return "No queued or active " + tpl + " project in " + t.name + " to fund.";
+        if (live.treasury() < amount) return live.name() + "'s treasury cannot cover " + (long) Math.ceil(amount) + ".";
+        if (!companies.companyTreasuryWithdraw(live.id(), amount)) return "Payment failed — nothing was escrowed.";
+        var escrow = PropertyData.escrowFor(town.propertyEscrows, townKeyOf(t), tpl, t.factionId, true);
+        PropertyData.escrowContribute(escrow, PropertyData.companyKey(live.id().toString()), amount);
+        save();
+        double target = bill == null ? 0 : priceBill(bill);
+        return "Escrowed " + (long) Math.ceil(amount) + " from " + live.name() + "'s treasury into " + t.name + "'s " + tpl
+                + (target > 0 ? " (funded " + (long) Math.ceil(PropertyData.escrowTotal(escrow)) + " of " + (long) Math.ceil(target) + ")" : "")
+                + ". Company investments carry the same town risk as personal ones: dissolution refunds are pro-rata to the company treasury.";
+    }
+
+    /** The build-queue bill for one template in one town, or null when the template is not queued there (shared by invest / investCompany). */
+    private Map<String, Integer> queuedBill(Town t, String tpl) {
+        var tf = factions.byId(UUID.fromString(t.factionId));
+        var queue = TownPlanner.buildQueue(towns.townTier(t), tf == null ? "" : tf.governmentId(),
+                tf == null ? "" : tf.doctrineId(),
+                towns.industriesOfTown(t), BuildEngine.chestTotals(BuildEngine.chestInventoryAt(towns.storeFor(t).getOrDefault("material", ""))),
+                towns.citizensOfTown(t).size(), townHoused(t));
+        for (var qp : queue) if (qp.template().equals(tpl)) return qp.bill();
+        return null;
+    }
+
+    /** Whether a project of this template is ACTIVE in this town (shared by invest / investCompany). */
+    private boolean projectActive(Town t, String tpl) {
+        for (Map<String, Object> pr : town.projects) {
+            if (!"ACTIVE".equals(pr.get("state")) || !tpl.equals(String.valueOf(pr.get("template")))) continue;
+            String ptid = String.valueOf(pr.getOrDefault("town-id", ""));
+            if (ptid.equals(townKeyOf(t)) && t.factionId.equals(String.valueOf(pr.get("faction-id")))) return true;
+        }
+        return false;
+    }
+
+    // ------------------------------------------------------------ §52 player transactions (commands + board share these)
+
+    /** Buy a listed unit. Atomic: payee resolved first, payment failure = no transfer, transfer failure = refund. */
+    public String propertyBuy(Player buyer, String unitId) {
+        var unit = PropertyData.findUnit(town.propertyUnits, unitId);
+        if (unit == null) return "No such unit: " + unitId;
+        // §68 (1.5.34, S4): the ruler's residence is never sold — the refusal
+        // names why, on both the board and the text door (one manager call).
+        if (PropertyData.isReserved(unit)) return "That unit is the ruler's residence — it is never listed, sold or rented.";
+        Double price = PropertyData.listedPrice(unit);
+        if (price == null) return "That unit is not for sale.";
+        String type = String.valueOf(unit.getOrDefault("ownerType", "TOWN"));
+        String ownerId = String.valueOf(unit.getOrDefault("ownerId", ""));
+        if ("PLAYER".equals(type) && buyer.getUniqueId().toString().equals(ownerId)) return "You already own that unit.";
+        var eco = economy();
+        if (eco == null) return "No economy is live — property sales are paused.";
+        if (eco.getBalance(buyer) < price) return "You cannot afford that unit (" + (long) Math.ceil(price) + ").";
+        NpcRecord citizenPayee = null;
+        if ("CITIZEN".equals(type)) {
+            try { citizenPayee = records.get(UUID.fromString(ownerId)); } catch (IllegalArgumentException ignored) {}
+            if (citizenPayee == null) return "The citizen selling that unit is gone — the sale cannot settle.";
+        }
+        var wr = eco.withdrawPlayer(buyer, price);
+        if (wr == null || !wr.transactionSuccess()) return "Payment failed — no transfer made.";
+        boolean paid = switch (type) {
+            case "TOWN" -> {
+                boolean ok = false;
+                try { ok = factions.treasuryDeposit(UUID.fromString(String.valueOf(unit.get("factionId"))), price); }
+                catch (IllegalArgumentException ignored) {}
+                yield ok;
+            }
+            case "CITIZEN" -> { citizenPayee.setPurseBalance(citizenPayee.purseBalance() + price); yield true; }
+            case "PLAYER" -> {
+                var res = eco.depositPlayer(Bukkit.getOfflinePlayer(UUID.fromString(ownerId)), price);
+                yield res != null && res.transactionSuccess();
+            }
+            default -> false;
+        };
+        if (!paid) {
+            eco.depositPlayer(buyer, price); // refund — transfer failure means the buyer keeps their money
+            return "The sale could not settle — you have been refunded in full.";
+        }
+        // The previous owner's bed spawn at this unit clears (when they're online to clear it).
+        if ("PLAYER".equals(type)) {
+            Player seller = Bukkit.getPlayer(UUID.fromString(ownerId));
+            Location loc = unitLocation(unit);
+            if (seller != null && loc != null && loc.equals(seller.getBedSpawnLocation())) seller.setBedSpawnLocation(null, true);
+        }
+        unit.put("ownerType", "PLAYER");
+        unit.put("ownerId", buyer.getUniqueId().toString());
+        unit.remove("listedPrice");
+        Location loc = unitLocation(unit);
+        if (loc != null) buyer.setBedSpawnLocation(loc, true); // your home is your spawn
+        save();
+        return "Bought " + unitId + " for " + (long) Math.ceil(price) + ". Your bed spawn is set to your new home.";
+    }
+
+    /** List (price > 0) or delist (price ≤ 0) a unit the player owns, at a self-set price. */
+    public String propertySetListing(Player seller, String unitId, double price) {
+        var unit = PropertyData.findUnit(town.propertyUnits, unitId);
+        if (unit == null) return "No such unit: " + unitId;
+        if (PropertyData.isReserved(unit)) return "That unit is the ruler's residence — it is never listed, sold or rented.";
+        if (!"PLAYER".equals(unit.get("ownerType")) || !seller.getUniqueId().toString().equals(String.valueOf(unit.get("ownerId"))))
+            return "You can only list units you own.";
+        if (price > 0) unit.put("listedPrice", price); else unit.remove("listedPrice");
+        save();
+        return price > 0 ? "Listed " + unitId + " at " + (long) Math.ceil(price) + "." : "Delisted " + unitId + ".";
+    }
+
+    /**
+     * §69 (1.5.34, L4/Q1 settled): flag or unflag a §52 unit as a B&B —
+     * the ONE manager call behind the HousingBoard row action and
+     * /property bnb (interface parity: same data, same rules, same
+     * refusal sentences). Eligibility is LodgingMath's: the unit must
+     * be CITIZEN- or PLAYER-owned (never TOWN, never the reserved
+     * seat unit), and a citizen B&B's tenant must be its owning
+     * citizen. Who may flip the flag: the player owner of a
+     * PLAYER unit; for a CITIZEN unit, the leader of the unit's
+     * faction (the householder is a citizen — they have no hands to
+     * click with; the leader designates on the household's behalf,
+     * the designate-family precedent). A B&B takes NO §52 investment:
+     * there is no project to escrow into, and none is offered.
+     */
+    public String propertySetBnb(Player actor, String unitId, boolean on) {
+        var unit = PropertyData.findUnit(town.propertyUnits, unitId);
+        if (unit == null) return "No such unit: " + unitId;
+        if (!on) {
+            if (PropertyData.isBnb(unit)) {
+                // Unflagging is the owner's stop, judged by the same rights as flagging.
+                String err = bnbRightsError(actor, unit);
+                if (err != null) return err;
+                PropertyData.setBnb(unit, false);
+                save();
+                return "Unit " + unitId + " no longer runs as a B&B — its spare rooms are its own again.";
+            }
+            return "Unit " + unitId + " is not running as a B&B.";
+        }
+        String refusal = com.argutus.npcs.logic.LodgingMath.bnbFlagError(
+                String.valueOf(unit.getOrDefault("ownerType", "")),
+                String.valueOf(unit.getOrDefault("ownerId", "")),
+                String.valueOf(unit.getOrDefault("tenant", "")),
+                PropertyData.isReserved(unit));
+        if (refusal != null) return refusal;
+        String err = bnbRightsError(actor, unit);
+        if (err != null) return err;
+        PropertyData.setBnb(unit, true);
+        save();
+        return "Unit " + unitId + " now runs as a B&B — 2 guest rooms, let by its householder at the nightly B&B rate.";
+    }
+
+    /** Who may flip a unit's §69 B&B flag (see propertySetBnb). Null = allowed. */
+    private String bnbRightsError(Player actor, Map<String, Object> unit) {
+        String type = String.valueOf(unit.getOrDefault("ownerType", ""));
+        String ownerId = String.valueOf(unit.getOrDefault("ownerId", ""));
+        if ("PLAYER".equals(type))
+            return actor.getUniqueId().toString().equals(ownerId) ? null
+                    : "You can only run a B&B in a unit you own.";
+        if ("CITIZEN".equals(type)) {
+            var f = factions.factionOf(actor.getUniqueId());
+            boolean leaderOfUnitFaction = f != null && f.leader() != null
+                    && f.leader().equals(actor.getUniqueId())
+                    && f.id().toString().equals(String.valueOf(unit.getOrDefault("factionId", "")));
+            return leaderOfUnitFaction ? null
+                    : "A citizen's B&B is flagged by their faction leader, on the householder's behalf.";
+        }
+        return "That unit cannot run as a B&B.";
+    }
+
+    /**
+     * §53 (1.5.16): set (amount != null) or clear (amount == null)
+     * the owner-set rent on a PLAYER-owned unit, under the
+     * landlord law of the unit's town government. FREE/CAPPED
+     * towns accept the number, clamped to the cap with the clamp
+     * explained (naming the government); SOCIALIZED / FORMULA /
+     * UNENFORCEABLE towns refuse the number and explain the
+     * regime instead. Citizen and town owners never pass through
+     * here — citizen landlords ride the policy default, and town
+     * units rent to the asset pool at the resolved policy rent.
+     */
+    public String propertySetRent(Player owner, String unitId, Double amount) {
+        var unit = PropertyData.findUnit(town.propertyUnits, unitId);
+        if (unit == null) return "No such unit: " + unitId;
+        if (!"PLAYER".equals(unit.get("ownerType")) || !owner.getUniqueId().toString().equals(String.valueOf(unit.get("ownerId"))))
+            return "You can only set rent on units you own.";
+        String gov = governmentOfUnit(unit, new HashMap<>());
+        RentPolicyMath.Policy policy = rentPolicyOf(gov);
+        String govName = gov.isBlank() ? "this town's government" : gov;
+        switch (policy.mode()) {
+            case UNENFORCEABLE -> { return "That unit stands under an anarchist regime (" + govName + ") — rent cannot be enforced there. Ownership still trades, but no rent is ever collected."; }
+            case SOCIALIZED -> { return "That unit stands under a collective regime (" + govName + ") — rent is socialized: a fixed "
+                    + (long) RentPolicyMath.SOCIALIZED_RENT + "/day routes to the town, and owners cannot set rent."; }
+            case FORMULA -> { return "That unit stands under a technocracy regime (" + govName + ") — rent follows the formula (appraisal × "
+                    + plugin.getConfig().getDouble("director.rent-formula-rate", 0.02) + "), currently "
+                    + (long) Math.ceil(effectiveRentOf(unit)) + "/day. Owners cannot set it."; }
+            default -> {}
+        }
+        if (amount == null) {
+            unit.remove("rentPerDay");
+            save();
+            return "Rent on " + unitId + " cleared — the default " + (long) Math.ceil(plugin.getConfig().getDouble("director.rent-per-day", 2))
+                    + "/day applies (the " + govName + " cap is " + (long) Math.ceil(policy.cap()) + ").";
+        }
+        if (amount < 0) return "Rent cannot be negative.";
+        double stored = RentPolicyMath.clampForSetting(policy, amount);
+        unit.put("rentPerDay", stored);
+        save();
+        String taxNote = policy.taxPercent() > 0
+                ? " The town treasury taxes player rents at " + (long) policy.taxPercent() + "% here." : "";
+        if (stored < amount) return "Rent on " + unitId + " set to " + (long) Math.ceil(stored) + "/day — the " + govName
+                + " cap is " + (long) Math.ceil(policy.cap()) + "/day, so your ask of " + (long) Math.ceil(amount) + " was clamped." + taxNote;
+        return "Rent on " + unitId + " set to " + (long) Math.ceil(stored) + "/day." + taxNote;
+    }
+
+    /** §53 GUI parity: the HousingBoard's right-click cycles the owner-set rent through the policy ladder (unset → cap → half cap → 1 → 0 → unset). */
+    public String propertyCycleRent(Player owner, String unitId) {
+        var unit = PropertyData.findUnit(town.propertyUnits, unitId);
+        if (unit == null) return "No such unit: " + unitId;
+        if (!"PLAYER".equals(unit.get("ownerType")) || !owner.getUniqueId().toString().equals(String.valueOf(unit.get("ownerId"))))
+            return "You can only set rent on units you own.";
+        RentPolicyMath.Policy policy = rentPolicyOf(governmentOfUnit(unit, new HashMap<>()));
+        if (!RentPolicyMath.ownerSettable(policy)) return propertySetRent(owner, unitId, 0.0); // refuses with the regime explanation
+        return propertySetRent(owner, unitId, RentPolicyMath.nextRentStep(PropertyData.ownerRent(unit), policy));
+    }
+
+    /** Town buyback of a player unit at appraisal × 0.8 — refused cleanly when the treasury cannot cover it. */
+    public String propertyBuyback(Player seller, String unitId) {
+        var unit = PropertyData.findUnit(town.propertyUnits, unitId);
+        if (unit == null) return "No such unit: " + unitId;
+        if (!"PLAYER".equals(unit.get("ownerType")) || !seller.getUniqueId().toString().equals(String.valueOf(unit.get("ownerId"))))
+            return "You can only sell back units you own.";
+        double price = appraisalOf(unit) * 0.8;
+        if (price <= 0) return "That unit has no appraisal — the town cannot price a buyback.";
+        UUID fid;
+        try { fid = UUID.fromString(String.valueOf(unit.get("factionId"))); } catch (IllegalArgumentException e) { return "That unit's town is gone."; }
+        var f = factions.byId(fid);
+        if (f == null || f.treasuryBalance() < price) return "The town treasury cannot cover the buyback (" + (long) Math.ceil(price) + ") right now.";
+        var eco = economy();
+        if (eco == null) return "No economy is live — buybacks are paused.";
+        if (!factions.treasuryWithdraw(fid, price)) return "The town treasury cannot cover the buyback right now.";
+        var res = eco.depositPlayer(seller, price);
+        if (res == null || !res.transactionSuccess()) {
+            factions.treasuryDeposit(fid, price);
+            return "Payment failed — the buyback was rolled back.";
+        }
+        Location loc = unitLocation(unit);
+        if (loc != null && loc.equals(seller.getBedSpawnLocation())) seller.setBedSpawnLocation(null, true);
+        unit.put("ownerType", "TOWN");
+        unit.put("ownerId", "");
+        unit.remove("listedPrice"); // the daily pass re-lists it at appraisal
+        save();
+        return "Sold " + unitId + " back to the town for " + (long) Math.ceil(price) + ".";
+    }
+
+    /**
+     * Escrow a development contribution into a town's queued (or
+     * active) project. Money leaves the player into the persisted
+     * escrow — it is spent on that project's material contracts
+     * before any treasury money, and it is the player's position
+     * principal when the project completes.
+     */
+    public String invest(Player p, Town t, String template, double amount) {
+        String tpl = template.toUpperCase(Locale.ROOT);
+        if (INSTITUTION_TEMPLATES.contains(tpl))
+            return tpl + " is an institution — institutions carry no revenue line and take no investment in v1.";
+        if (amount <= 0) return "Amount must be positive.";
+        Map<String, Integer> bill = queuedBill(t, tpl);
+        if (bill == null && !projectActive(t, tpl)) return "No queued or active " + tpl + " project in " + t.name + " to fund.";
+        var eco = economy();
+        if (eco == null) return "No economy is live — investment is paused.";
+        if (eco.getBalance(p) < amount) return "You cannot afford " + (long) Math.ceil(amount) + ".";
+        var wr = eco.withdrawPlayer(p, amount);
+        if (wr == null || !wr.transactionSuccess()) return "Payment failed — nothing was escrowed.";
+        var escrow = PropertyData.escrowFor(town.propertyEscrows, t.capital ? "" : t.id, tpl, t.factionId, true);
+        PropertyData.escrowContribute(escrow, p.getUniqueId().toString(), amount);
+        save();
+        double target = bill == null ? 0 : priceBill(bill);
+        return "Escrowed " + (long) Math.ceil(amount) + " into " + t.name + "'s " + tpl
+                + (target > 0 ? " (funded " + (long) Math.ceil(PropertyData.escrowTotal(escrow)) + " of " + (long) Math.ceil(target) + ")" : "")
+                + ". Investments carry town risk: if the town falls or dissolves, escrow refunds are pro-rata and position principal is only as safe as the town treasury.";
+    }
+
     /** (4) Jobs: residents take the missing industry posts (farmer first when food is short; Warband keeps guards). */
     private void directorAssignJobs(FactionsHook.FactionInfo f, GrowthLoopMath.Dashboard dash, boolean warband) {
         List<NpcRecord> citizens = citizensOf(f.id());
         Set<String> have = industriesOfFaction(f.id());
         List<String> want = new ArrayList<>();
         if (dash.foodDays() < plugin.getConfig().getInt("director.food-reserve-days", 5)) { want.add("farmer"); want.add("fisher"); }
+        // §62 (1.5.20): a faction with building to do and no builder can never
+        // advance a project — live stepping and the §37 away-work pass both run
+        // through BUILDER hands, and no Director path ever created one, so a
+        // founding faction without a born builder stalled with its first house
+        // ACTIVE forever (its only fixes were a player hiring/releasing a
+        // builder, or standing at the site). While a project stands active or
+        // housing is short, the Director keeps a builder on the roster — behind
+        // food security, ahead of the general industries.
+        boolean hasBuilder = citizens.stream().anyMatch(r -> r.role() == NpcRole.BUILDER
+                && r.state() == NpcState.ACTIVE && !isChild(r));
+        if (!hasBuilder && (build.activeProject(f.id()) != null || dash.freeBeds() <= 0)) want.add("builder");
         for (String ind : INDUSTRIES) if (!have.contains(ind)) want.add(ind);
         // §40: a farm without a baker grows wheat nobody eats — once the faction
         // runs a farmer and has no baker, the bakery is wanted (staffed by the
@@ -4191,8 +7532,98 @@ public final class NpcManager implements Listener {
             // AI-OFF town is never re-roled by the Director (and consumes no want doing it).
             if (!towns.citizenTownAiEnabled(r)) continue;
             String ind = want.remove(0);
-            setRoleInternal(r, roleOfIndustry(ind));
+            setRoleInternal(r, "builder".equals(ind) ? NpcRole.BUILDER : roleOfIndustry(ind));
         }
+    }
+
+    /**
+     * Queue the Director's expansion target for leader approval —
+     * the standing path for non-VICEROY mandates, and the VICEROY
+     * fallback when an outright purchase is refused on budget or
+     * reserve-floor grounds (the expansion is not lost; the
+     * leader's signature can still buy it).
+     */
+    private void queueClaimForApproval(NpcFactionStore.DirectorEntry entry, FactionsHook.FactionInfo f, boolean capitalAi) {
+        Location loc = capitalAi ? factions.nextExpansionLocation(f.id(),
+                f.hasHome() ? Bukkit.getWorld(f.homeWorld()) : (Bukkit.getWorlds().isEmpty() ? null : Bukkit.getWorlds().get(0))) : null;
+        if (loc != null && entry.claimQueue.size() < 5) {
+            String q = loc.getWorld().getName() + "," + loc.getBlockX() + "," + loc.getBlockZ() + "," + town.dayIndex;
+            if (entry.claimQueue.stream().noneMatch(s -> s.startsWith(loc.getWorld().getName() + "," + loc.getBlockX() + "," + loc.getBlockZ()))) {
+                entry.claimQueue.add(q);
+                NpcFactionStore.logActivity(entry, town.dayIndex, "QUEUE_CLAIM", 0,
+                        "Claim queued for leader approval at " + loc.getBlockX() + "," + loc.getBlockZ() + " (leader approval buys it)", "QUEUE", q);
+            }
+        }
+    }
+
+    /**
+     * §54 (1.5.16) VICEROY OUTRIGHT PURCHASE — Tyler's ruling
+     * (2026-11-29 12:12: "Make VICEROY buy claims outright")
+     * reverses the QUEUE_CLAIM step's standing "NEVER a purchase"
+     * law for the VICEROY mandate ONLY. The Director buys the
+     * SAME target the queue would have proposed
+     * (nextExpansionLocation — no second expansion strategy)
+     * through the claimForFaction rails, under every hand-claim
+     * gate in order: ClaimVeto (read first, through the hook) →
+     * ownership → claim cap (the last two inside claimForFaction's
+     * gate, the cap being Factions' own claimLimit). The price is
+     * Factions' TIERED claim cost read live from Factions' config
+     * via the hook — never a second price table — and the spend
+     * obeys §50's mandate gating exactly (directorCanSpend's
+     * budget caps + the reserve floor binding the slice, via
+     * ClaimPurchaseMath.canAfford). Refusals land in the book as
+     * PAUSED with the reason, like every other Director refusal;
+     * budget/floor refusals additionally fall back to the approval
+     * queue, while veto and claim-gate refusals do not queue (a
+     * later pass re-offers the target once the veto window lapses).
+     */
+    private void directorViceroyBuyClaim(NpcFactionStore.DirectorEntry entry, FactionsHook.FactionInfo f,
+                                         GrowthLoopMath.Dashboard dash) {
+        World world = f.hasHome() ? Bukkit.getWorld(f.homeWorld()) : (Bukkit.getWorlds().isEmpty() ? null : Bukkit.getWorlds().get(0));
+        if (world == null) return;
+        Location loc = factions.nextExpansionLocation(f.id(), world);
+        if (loc == null) return;
+        double cost = factions.claimCostFor(f.id());
+        if (cost < 0) {
+            NpcFactionStore.logActivity(entry, town.dayIndex, "PAUSED", 0,
+                    "VICEROY claim purchase skipped — the tiered claim cost could not be read from ArgutusFactions", "-", "-");
+            return;
+        }
+        if (factions.claimVetoed(f.id(), f.leader(), loc)) {
+            NpcFactionStore.logActivity(entry, town.dayIndex, "PAUSED", 0,
+                    "VICEROY claim purchase at " + loc.getBlockX() + "," + loc.getBlockZ()
+                            + " refused by a charter first-refusal veto (ClaimVeto gate)", "-", "-");
+            return;
+        }
+        if (!ClaimPurchaseMath.canAfford(cost, entry.spentToday, entry.actionCap, entry.dailyBudgetCap,
+                dash.treasury(), dash.reserveFloor())) {
+            NpcFactionStore.logActivity(entry, town.dayIndex, "PAUSED", 0,
+                    "VICEROY claim purchase of " + (long) cost + " " + ClaimPurchaseMath.refusalReason(cost, entry.spentToday,
+                            entry.actionCap, entry.dailyBudgetCap, dash.treasury(), dash.reserveFloor())
+                            + " — queued for leader approval instead", "-", "-");
+            queueClaimForApproval(entry, f, true);
+            return;
+        }
+        if (cost > 0 && !factions.treasuryWithdraw(f.id(), cost)) {
+            NpcFactionStore.logActivity(entry, town.dayIndex, "PAUSED", 0,
+                    "VICEROY claim purchase of " + (long) cost + " refused — the treasury could not pay", "-", "-");
+            return;
+        }
+        int cap = factions.claimLimitOf(f.id());
+        var res = factions.claimForFaction(f.id(), loc, cap < 0 ? Integer.MAX_VALUE : cap);
+        if (res != FactionsHook.ClaimResult.CLAIMED) {
+            if (cost > 0) factions.treasuryDeposit(f.id(), cost);
+            NpcFactionStore.logActivity(entry, town.dayIndex, "PAUSED", 0,
+                    "VICEROY claim purchase at " + loc.getBlockX() + "," + loc.getBlockZ()
+                            + " refused at the claim gate: " + res + " (cost refunded)", "-", "-");
+            return;
+        }
+        entry.spentToday += cost;
+        var now = factions.byId(f.id());
+        int claims = now != null ? now.claimCount() : dash.claims() + 1;
+        NpcFactionStore.logActivity(entry, town.dayIndex, "CLAIM_PURCHASED", cost,
+                "VICEROY outright claim purchase at " + loc.getBlockX() + "," + loc.getBlockZ() + " in " + loc.getWorld().getName()
+                        + " — tiered cost " + (long) cost + ", claims now " + claims, "-", "-");
     }
 
     /** (5) NPC territory: one claim at the nearest unclaimed chunk (§43 — enclaves allowed), cost + reserve floor held, cap enforced. Returns true on a claim. */
@@ -4211,17 +7642,32 @@ public final class NpcManager implements Listener {
     }
 
     /**
-     * §25.7 amendment (Tyler ruling 2026-11-28): AUTO-PLOT survey. When a
-     * VICEROY player faction with the leader's autoplot opt-in has no
-     * designated plot, survey candidate origins in an 11-block grid
-     * outward from HQ inside ALREADY-OWNED claims and let AutoPlotMath
-     * pick the nearest one passing the planner's existing checks
-     * unchanged. NEVER claims new land; NEVER touches player blocks
-     * (the Core tracker exposes no API — the named §19.4 gap — so the
-     * survey uses the same conservative occupancy rule the build engine
-     * enforces: any worked/built top block in the footprint rejects it).
-     * On success the designation is stored like a hand-marked plot and
-     * logged with the previous designation as the undo ref.
+     * §25.7 amendment (Tyler ruling 2026-11-28): AUTO-PLOT survey,
+     * RELAXED by §47 (Tyler orders 2026-11-29 08:06 EST: "Have it
+     * find one even if it has trees, outside my wall" / "Have the
+     * director claim if need be"). When a VICEROY player faction
+     * with the leader's autoplot opt-in has no designated plot:
+     *
+     *   PHASE A — survey candidate origins derived from ALL of the
+     *   faction's owned claims in the HQ world (the pre-§47 survey
+     *   only walked a 66-block square around HQ, so claims beyond
+     *   it — including ground outside the leader's wall — were
+     *   never seen). Candidates are judged on GROUND facts
+     *   (SiteSurvey.samplePlot: canopy excluded), so trees pass —
+     *   SitePrep (§35) fells them at project start. Only plots in
+     *   already-generated chunks are sampled (the §42 discipline);
+     *   ungenerated ones defer to a later pass.
+     *   PHASE B — CLAIM-FOR-PLOT FALLBACK: if no in-claim plot
+     *   passes, survey unclaimed land around HQ with the §42
+     *   machinery (spiral + shared generation budget) and claim
+     *   the winning plot's footprint through the existing claim
+     *   rails, under PlotClaimMath's pre-flight plan (mandate
+     *   table + atomic cap checks). This is a scoped exception to
+     *   the §25.7 "auto-plot never claims" law, carved by Tyler's
+     *   2026-11-29 order for build plots only.
+     *
+     * On success the designation is stored like a hand-marked plot
+     * and logged with the previous designation as the undo ref.
      */
     private Location ensureDirectorPlot(FactionsHook.FactionInfo f, NpcFactionStore.DirectorEntry entry,
                                           FactionDirectorMath.Mandate effectiveMandate) {
@@ -4234,68 +7680,265 @@ public final class NpcManager implements Listener {
         World world = Bukkit.getWorld(f.homeWorld());
         if (world == null) return null;
         int hqX = (int) f.homeX(), hqZ = (int) f.homeZ();
-        int maxDelta = plugin.getConfig().getInt("building.max-terrain-delta-blocks", 3);
-        int maxCut = plugin.getConfig().getInt("building.max-cut-depth-blocks", 2);
-        int radius = Math.max(11, plugin.getConfig().getInt("director.autoplot-search-radius-blocks", 66));
-        Set<String> naturalTop = Set.of("GRASS_BLOCK", "DIRT", "COARSE_DIRT", "ROOTED_DIRT", "PODZOL", "MYCELIUM",
-                "STONE", "ANDESITE", "DIORITE", "GRANITE", "GRAVEL", "SAND", "RED_SAND", "SANDSTONE", "RED_SANDSTONE",
-                "SNOW", "SNOW_BLOCK", "ICE", "PACKED_ICE", "CLAY", "TERRACOTTA", "BEDROCK", "MOSS_BLOCK", "MUD",
-                "SHORT_GRASS", "TALL_GRASS", "FERN", "LARGE_FERN", "DEAD_BUSH", "DANDELION", "POPPY");
-        List<com.argutus.npcs.logic.AutoPlotMath.Candidate> candidates = new ArrayList<>();
-        Map<String, Location> byKey = new HashMap<>();
-        for (int dx = -radius; dx <= radius; dx += 11) {
-            for (int dz = -radius; dz <= radius; dz += 11) {
-                int ox = hqX + dx, oz = hqZ + dz;
-                // Footprint = the engine's 11x11 project cell; sample corners + center + edge midpoints.
-                int[][] pts = {{ox, oz}, {ox + 10, oz}, {ox, oz + 10}, {ox + 10, oz + 10}, {ox + 5, oz + 5},
-                        {ox + 5, oz}, {ox + 5, oz + 10}, {ox, oz + 5}, {ox + 10, oz + 5}};
-                boolean inClaim = true, occupied = false;
-                int minY = Integer.MAX_VALUE, maxY = Integer.MIN_VALUE, originY = 0;
-                for (int[] pt : pts) {
-                    var owner = factions.claimOwnerAt(new Location(world, pt[0], 0, pt[1]));
-                    if (owner == null || !owner.id().equals(f.id())) { inClaim = false; break; }
-                }
-                if (inClaim) {
-                    for (int x = ox; x <= ox + 10 && !occupied; x += 2) {
-                        for (int z = oz; z <= oz + 10; z += 2) {
-                            int y = world.getHighestBlockYAt(x, z);
-                            String top = world.getBlockAt(x, y, z).getType().name();
-                            if (!naturalTop.contains(top) && !top.endsWith("_LEAVES") && !top.endsWith("_LOG")
-                                    && !top.endsWith("_WOOD") && !top.equals("SNOW")) occupied = true;
-                        }
-                    }
-                    for (int[] pt : pts) {
-                        int y = world.getHighestBlockYAt(pt[0], pt[1]);
-                        minY = Math.min(minY, y); maxY = Math.max(maxY, y);
-                        if (pt[0] == ox && pt[1] == oz) originY = y;
-                    }
-                }
-                boolean overlaps = false;
-                for (Map<String, Object> proj : town.projects) {
-                    if (!f.id().toString().equals(String.valueOf(proj.get("faction-id")))) continue;
-                    if ("CANCELLED".equals(proj.get("state")) || "COMPLETE".equals(proj.get("state"))) continue;
-                    Location o = BuildEngine.parseLoc(String.valueOf(proj.get("origin")));
-                    if (o != null && Math.abs(o.getBlockX() - ox) < 11 && Math.abs(o.getBlockZ() - oz) < 11) { overlaps = true; break; }
-                }
-                var c = new com.argutus.npcs.logic.AutoPlotMath.Candidate(ox, oz, inClaim, occupied,
-                        inClaim ? maxY - minY : 0, inClaim ? Math.max(0, maxY - originY) : 0, overlaps);
-                candidates.add(c);
-                byKey.put(ox + "," + oz, new Location(world, ox, originY, oz));
+        int terraformCap = siteSurvey.terraformCap();
+
+        // PHASE A — the in-claim survey over the full claim set.
+        var inClaim = surveyInClaimPlot(f, world, hqX, hqZ, terraformCap);
+        if (inClaim.candidate() != null) {
+            var chosen = inClaim.candidate();
+            Location plot = new Location(world, chosen.x(), inClaim.groundY(), chosen.z());
+            String prev = store.getOrDefault("plot", "");
+            store.put("plot", BuildEngine.locRef(plot));
+            NpcFactionStore.logActivity(entry, town.dayIndex, "AUTO_PLOT", 0,
+                    "Auto-selected build plot at " + chosen.x() + "," + chosen.z() + " inside owned claims (relaxed ground survey"
+                            + (chosen.vegetated() ? "; trees on the plot will be felled by site prep" : "")
+                            + "; no new land claimed)",
+                    "PLOT", prev == null || prev.isBlank() ? "-" : prev);
+            return plot;
+        }
+
+        // PHASE B — claim-for-plot fallback ("claim if need be").
+        String fallbackNote;
+        if (plugin.getConfig().getBoolean("director.autoplot-claim-fallback", true)) {
+            var fb = claimFallbackPlot(f, entry, effectiveMandate, world, hqX, hqZ, terraformCap, store);
+            if (fb.plot() != null) return fb.plot();
+            fallbackNote = fb.note();
+        } else fallbackNote = "claim fallback disabled by config (director.autoplot-claim-fallback)";
+        NpcFactionStore.logActivity(entry, town.dayIndex, "PAUSED", 0,
+                "Auto-plot: no plot inside owned claims passed the relaxed checks (" + inClaim.summary() + "); " + fallbackNote,
+                "-", "-");
+        return null;
+    }
+
+    /** Phase A result: the winning candidate (null when none passed) + survey counts for the brake line. */
+    private record InClaimResult(com.argutus.npcs.logic.AutoPlotMath.Candidate candidate, int groundY,
+                                 int evaluated, int deferred, Map<String, Integer> tally) {
+        String summary() {
+            String top = "-";
+            int topN = 0;
+            for (var e : tally.entrySet()) if (e.getValue() > topN) { topN = e.getValue(); top = e.getKey(); }
+            return "evaluated " + evaluated + ", skipped " + deferred + " in ungenerated chunks"
+                    + (tally.isEmpty() ? "" : ", top brake " + top + " ×" + topN);
+        }
+    }
+
+    /**
+     * PHASE A (§47): candidate origins from EVERY owned claim chunk
+     * in the world (origins at chunk offsets 0 and 5, so footprints
+     * may straddle into a neighbouring owned chunk — the 9-point
+     * ownership sample decides), nearest-to-HQ first (the sort key
+     * is exactly AutoPlotMath.selectNearest's ordering, so the
+     * first passing candidate IS the nearest valid one), bounded by
+     * director.autoplot-max-candidates.
+     */
+    private InClaimResult surveyInClaimPlot(FactionsHook.FactionInfo f, World world, int hqX, int hqZ, int terraformCap) {
+        List<int[]> origins = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (String key : factions.claimKeys(f.id())) {
+            String[] p = key.split(":");
+            if (p.length != 3 || !p[0].equals(world.getName())) continue;
+            int cx, cz;
+            try { cx = Integer.parseInt(p[1]); cz = Integer.parseInt(p[2]); }
+            catch (NumberFormatException ignored) { continue; }
+            for (int o : new int[]{0, 5}) for (int o2 : new int[]{0, 5}) {
+                int ox = cx * 16 + o, oz = cz * 16 + o2;
+                if (seen.add(ox + "," + oz)) origins.add(new int[]{ox, oz});
             }
         }
-        var chosen = com.argutus.npcs.logic.AutoPlotMath.selectNearest(candidates, hqX, hqZ, maxDelta, maxCut);
-        if (chosen == null) {
-            NpcFactionStore.logActivity(entry, town.dayIndex, "PAUSED", 0,
-                    "Auto-plot: no plot inside owned claims passed the planner checks (claims/terrain/occupancy) — nothing claimed, nothing forced", "-", "-");
-            return null;
+        origins.sort((a, b) -> {
+            long da = ((long) a[0] - hqX) * ((long) a[0] - hqX) + ((long) a[1] - hqZ) * ((long) a[1] - hqZ);
+            long db = ((long) b[0] - hqX) * ((long) b[0] - hqX) + ((long) b[1] - hqZ) * ((long) b[1] - hqZ);
+            if (da != db) return Long.compare(da, db);
+            if (a[0] != b[0]) return Integer.compare(a[0], b[0]);
+            return Integer.compare(a[1], b[1]);
+        });
+        int maxCandidates = Math.max(1, plugin.getConfig().getInt("director.autoplot-max-candidates", 600));
+        int evaluated = 0, deferred = 0;
+        Map<String, Integer> tally = new HashMap<>();
+        for (int[] o : origins) {
+            if (evaluated + deferred >= maxCandidates) break;
+            int ox = o[0], oz = o[1];
+            boolean generated = true;
+            for (int[] ch : com.argutus.npcs.logic.PlotClaimMath.footprintChunks(ox, oz))
+                if (!chunkGeneratedSafe(world, ch[0], ch[1])) { generated = false; break; }
+            if (!generated) { deferred++; continue; }
+            evaluated++;
+            // Ownership: the footprint's 9 sample points must ALL be the faction's (a plot sits inside owned claims).
+            int[][] pts = {{ox, oz}, {ox + 10, oz}, {ox, oz + 10}, {ox + 10, oz + 10}, {ox + 5, oz + 5},
+                    {ox + 5, oz}, {ox + 5, oz + 10}, {ox, oz + 5}, {ox + 10, oz + 5}};
+            boolean inClaim = true;
+            for (int[] pt : pts) {
+                var owner = factions.claimOwnerAt(new Location(world, pt[0], 0, pt[1]));
+                if (owner == null || !owner.id().equals(f.id())) { inClaim = false; break; }
+            }
+            if (!inClaim) { tally.merge("OUTSIDE_OWNED_CLAIMS", 1, Integer::sum); continue; }
+            com.argutus.npcs.build.SiteSurvey.PlotSample s;
+            try { s = siteSurvey.samplePlot(world, ox, oz); }
+            catch (RuntimeException e) { tally.merge("SAMPLE_FAILED", 1, Integer::sum); continue; }
+            var c = new com.argutus.npcs.logic.AutoPlotMath.Candidate(ox, oz, true, false,
+                    s.liquidPresent(), s.occupied(), s.treesPresent(),
+                    s.groundSamples() == 0 ? 0 : s.groundMaxY() - s.groundMinY(), overlapsProject(f, ox, oz));
+            String reason = com.argutus.npcs.logic.AutoPlotMath.rejectionReason(c, terraformCap);
+            if (reason == null) return new InClaimResult(c, siteSurvey.groundY(world, ox, oz), evaluated, deferred, tally);
+            tally.merge(reason, 1, Integer::sum);
         }
-        Location plot = byKey.get(chosen.x() + "," + chosen.z());
-        String prev = store.getOrDefault("plot", "");
-        store.put("plot", BuildEngine.locRef(plot));
-        NpcFactionStore.logActivity(entry, town.dayIndex, "AUTO_PLOT", 0,
-                "Auto-selected build plot at " + chosen.x() + "," + chosen.z() + " inside owned claims (planner checks passed; no new land claimed)",
-                "PLOT", prev == null || prev.isBlank() ? "-" : prev);
-        return plot;
+        return new InClaimResult(null, 0, evaluated, deferred, tally);
+    }
+
+    /** Phase B result: the designated plot (null when the fallback could not land one) + the brake/outcome note. */
+    private record FallbackResult(Location plot, String note) {}
+
+    /**
+     * PHASE B (§47): CLAIM-FOR-PLOT. Survey unclaimed land around
+     * HQ with the §42 machinery — SiteSurveyMath's spiral over plot
+     * centers (step/radius from the seeding config), generated-first
+     * ordering, the shared per-day chunk-generation budget — judge
+     * each footprint with the relaxed fallback judge, and for the
+     * first winner run PlotClaimMath's pre-flight plan:
+     *   BUY   — buy each unowned footprint chunk through the
+     *           existing rails (treasuryWithdraw → claimForFaction
+     *           → refund on refusal, the directorBuyClaim pattern),
+     *           charging the shared daily ledger per chunk; then
+     *           designate. A mid-sequence failure stops the
+     *           sequence: chunks already bought stay the faction's
+     *           (ordinary claims, not a partial plot), the plot is
+     *           NOT designated, and the fallback retries next pass.
+     *   QUEUE — (ADVISOR discipline) queue one QUEUE_CLAIM proposal
+     *           per unowned chunk and spend nothing.
+     *   BLOCKED — a cap refused the whole footprint in pre-flight;
+     *           nothing is claimed.
+     */
+    private FallbackResult claimFallbackPlot(FactionsHook.FactionInfo f, NpcFactionStore.DirectorEntry entry,
+                                             FactionDirectorMath.Mandate effectiveMandate, World world,
+                                             int hqX, int hqZ, int terraformCap, Map<String, String> store) {
+        Set<String> foreign = siteSurvey.foreignClaimChunks(world.getName(), f.id());
+        var budget = surveyBudget();
+        int step = siteSurvey.stepBlocks();
+        long total = com.argutus.npcs.logic.SiteSurveyMath.cellsWithin(siteSurvey.maxRadius(), step);
+        int window = (int) Math.min(total, siteSurvey.candidatesPerCycle());
+        boolean[] gen = new boolean[window];
+        for (int i = 0; i < window; i++) {
+            int[] off = com.argutus.npcs.logic.SiteSurveyMath.spiralOffset(i);
+            gen[i] = chunkGeneratedSafe(world, (hqX + off[0] * step) >> 4, (hqZ + off[1] * step) >> 4);
+        }
+        int evaluated = 0, deferred = 0;
+        for (int idx : com.argutus.npcs.logic.SiteSurveyMath.evaluationOrder(gen)) {
+            int[] off = com.argutus.npcs.logic.SiteSurveyMath.spiralOffset(idx);
+            int cx = hqX + off[0] * step, cz = hqZ + off[1] * step;
+            int ox = cx - 5, oz = cz - 5;   // the 11×11 footprint centered on the surveyed site
+            if (siteSurvey.insideSpawnProtection(world, cx, cz)) continue;
+            List<int[]> chunks = com.argutus.npcs.logic.PlotClaimMath.footprintChunks(ox, oz);
+            boolean foreignTouch = false;
+            for (int[] ch : chunks) if (foreign.contains(ch[0] + "," + ch[1])) { foreignTouch = true; break; }
+            if (foreignTouch || overlapsProject(f, ox, oz)) continue;
+            if (!siteSurvey.ensurePlotChunks(world, cx, cz, budget)) { deferred++; continue; }
+            com.argutus.npcs.build.SiteSurvey.PlotSample s;
+            try { s = siteSurvey.samplePlot(world, ox, oz); }
+            catch (RuntimeException e) { continue; }   // one bad candidate never kills the survey (§42 discipline)
+            evaluated++;
+            // Authoritative per-chunk ownership: foreign-owned anywhere in the footprint refuses the site.
+            List<int[]> unowned = new ArrayList<>();
+            boolean foreignOwned = false;
+            for (int[] ch : chunks) {
+                var owner = factions.claimOwnerAt(new Location(world, ch[0] * 16 + 8, 0, ch[1] * 16 + 8));
+                if (owner == null) unowned.add(ch);
+                else if (!owner.id().equals(f.id())) { foreignOwned = true; break; }
+            }
+            if (foreignOwned) continue;
+            var c = new com.argutus.npcs.logic.AutoPlotMath.Candidate(ox, oz, false, false,
+                    s.liquidPresent(), s.occupied(), s.treesPresent(),
+                    s.groundSamples() == 0 ? 0 : s.groundMaxY() - s.groundMinY(), false);
+            if (com.argutus.npcs.logic.AutoPlotMath.fallbackRejectionReason(c, terraformCap) != null) continue;
+
+            // A winner. Pre-flight the claim buy — atomic on the caps (PlotClaimMath).
+            double claimCost = plugin.getConfig().getDouble("npc-faction.claim-cost", 50);
+            int claimCap = factions.claimLimitOf(f.id());
+            var plan = com.argutus.npcs.logic.PlotClaimMath.plan(effectiveMandate, unowned.size(), claimCost,
+                    entry.spentToday, entry.actionCap, entry.dailyBudgetCap,
+                    factions.claimKeys(f.id()).size(), claimCap);
+            switch (plan.mode()) {
+                case BLOCKED -> {
+                    return new FallbackResult(null, "claim fallback found a plot at " + ox + "," + oz
+                            + " but the claim buy is blocked in pre-flight: " + plan.brake()
+                            + " (footprint needs " + plan.chunksToBuy() + " chunk(s), cost " + (long) plan.totalCost()
+                            + ") — nothing claimed, nothing forced");
+                }
+                case QUEUE -> {
+                    int queued = queuePlotClaims(entry, world, unowned);
+                    return new FallbackResult(null, "claim fallback queued " + queued
+                            + " claim proposal(s) for a build plot at " + ox + "," + oz
+                            + " — ADVISOR proposes and never spends; the plot designates once the land is owned");
+                }
+                case BUY -> {
+                    int capArg = claimCap < 0 ? Integer.MAX_VALUE : claimCap;
+                    double spent = 0;
+                    int bought = 0;
+                    String fail = null;
+                    for (int[] ch : unowned) {
+                        int bx = ch[0] * 16 + 8, bz = ch[1] * 16 + 8;
+                        Location cl = new Location(world, bx, world.getHighestBlockYAt(bx, bz) + 1, bz);
+                        if (claimCost > 0 && !factions.treasuryWithdraw(f.id(), claimCost)) { fail = "the treasury cannot cover the claim cost"; break; }
+                        var res = factions.claimForFaction(f.id(), cl, capArg);
+                        if (res != FactionsHook.ClaimResult.CLAIMED && res != FactionsHook.ClaimResult.ALREADY_OWNED) {
+                            if (claimCost > 0) factions.treasuryDeposit(f.id(), claimCost);
+                            fail = "the claim was refused at chunk " + ch[0] + "," + ch[1] + " (" + res + ")";
+                            break;
+                        }
+                        if (res == FactionsHook.ClaimResult.CLAIMED) { entry.spentToday += claimCost; spent += claimCost; bought++; }
+                    }
+                    if (fail != null) return new FallbackResult(null, "claim fallback found a plot at " + ox + "," + oz
+                            + " but stopped mid-claim: " + fail + " (" + bought
+                            + " chunk(s) already claimed stay the faction's; the plot was NOT designated — it retries next pass)");
+                    Location plot = new Location(world, ox, siteSurvey.groundY(world, ox, oz), oz);
+                    String prev = store.getOrDefault("plot", "");
+                    store.put("plot", BuildEngine.locRef(plot));
+                    NpcFactionStore.logActivity(entry, town.dayIndex, "AUTO_PLOT", spent,
+                            "Claimed " + bought + " chunk(s) (cost " + (long) spent + ") to found a build plot at " + ox + "," + oz
+                                    + " — no plot inside owned claims passed; plot designated on the new land"
+                                    + (s.treesPresent() ? "; trees on the plot will be felled by site prep" : ""),
+                            "PLOT", prev == null || prev.isBlank() ? "-" : prev);
+                    return new FallbackResult(plot, "");
+                }
+            }
+        }
+        return new FallbackResult(null, "claim fallback found no suitable unclaimed plot within survey reach (evaluated "
+                + evaluated + ", deferred " + deferred + " on the chunk-generation budget)");
+    }
+
+    /** Queue one QUEUE_CLAIM proposal per chunk (the approveclaim format), deduped, under the queue's size cap. */
+    private int queuePlotClaims(NpcFactionStore.DirectorEntry entry, World world, List<int[]> unowned) {
+        int queued = 0;
+        String firstRef = null;
+        for (int[] ch : unowned) {
+            if (entry.claimQueue.size() >= 5) break;
+            String prefix = world.getName() + "," + (ch[0] * 16 + 8) + "," + (ch[1] * 16 + 8);
+            if (entry.claimQueue.stream().anyMatch(q -> q.startsWith(prefix))) continue;
+            String q = prefix + "," + town.dayIndex;
+            entry.claimQueue.add(q);
+            if (firstRef == null) firstRef = q;
+            queued++;
+        }
+        if (queued > 0) NpcFactionStore.logActivity(entry, town.dayIndex, "QUEUE_CLAIM", 0,
+                "Claim queued for leader approval: " + queued + " chunk(s) for a build plot (no plot inside owned claims; §47 fallback — ADVISOR proposes, never spends)",
+                "QUEUE", firstRef == null ? "-" : firstRef);
+        return queued;
+    }
+
+    /** True when an ACTIVE project of this faction overlaps the 11×11 footprint at (ox, oz). */
+    private boolean overlapsProject(FactionsHook.FactionInfo f, int ox, int oz) {
+        for (Map<String, Object> proj : town.projects) {
+            if (!f.id().toString().equals(String.valueOf(proj.get("faction-id")))) continue;
+            if ("CANCELLED".equals(proj.get("state")) || "COMPLETE".equals(proj.get("state"))) continue;
+            Location o = BuildEngine.parseLoc(String.valueOf(proj.get("origin")));
+            if (o != null && Math.abs(o.getBlockX() - ox) < 11 && Math.abs(o.getBlockZ() - oz) < 11) return true;
+        }
+        return false;
+    }
+
+    /** Chunk-generated check that treats the hybrid region accessor's throw as "not generated" (the §42 caution). */
+    private boolean chunkGeneratedSafe(World world, int cx, int cz) {
+        try { return world.isChunkGenerated(cx, cz); }
+        catch (RuntimeException e) { return false; }
     }
 
     /**
@@ -4409,8 +8052,10 @@ public final class NpcManager implements Listener {
                 if (plot == null) plot = ensureDirectorPlot(f, entry, effective);
                 if (plot != null) {
                     Inventory inv = BuildEngine.chestInventoryAt(store.getOrDefault("material", ""));
-                    var queue = TownPlanner.buildQueue(tierOf(f.id()), f.governmentId(), f.doctrineId(),
-                            industriesOfFaction(f.id()), BuildEngine.chestTotals(inv));
+                    var queue = TownPlanner.buildQueue(tierOf(f.id()), build.queueGovFor(f, null), f.doctrineId(),
+                            industriesOfFaction(f.id()), BuildEngine.chestTotals(inv),
+                            citizensOf(f.id()).size(), housedOf(citizensOf(f.id())));
+                    build.vernacularizeQueue(f, null, queue); // §64
                     Map<String, Integer> completed = new HashMap<>();
                     List<String> order = new ArrayList<>();
                     for (var proj : queue) {
@@ -4431,7 +8076,7 @@ public final class NpcManager implements Listener {
             }
         }
         if (npc && random.nextDouble() > handicap().buildCadenceMult()) return;
-        build.checkAutoStart(f, tierOf(f.id()), industriesOfFaction(f.id()));
+        autoStartFor(f);
     }
 
     /** Hire one citizen from the unaligned pool for a faction, fee burned from its treasury (no spawned money). */
@@ -4453,6 +8098,7 @@ public final class NpcManager implements Listener {
         r.setAnchorRef(BuildEngine.locRef(anchor));
         r.setZoneRef(BuildEngine.locRef(anchor));
         if (dashboardFor(f, phase9.isNpcFaction(f.id().toString())).freeBeds() > 0) r.setBedRef(BuildEngine.locRef(anchor));
+        propertyOnBedAssigned(r); // §52 (1.5.15): a Director bed assignment grants a free town unit's ownership to its tenant
         r.setWage(plugin.getConfig().getDouble("citizens.daily-wage", 10));
         records.put(r.id(), r);
         if (anchor.getWorld().isChunkLoaded(anchor.getBlockX() >> 4, anchor.getBlockZ() >> 4)) spawn(r);
@@ -4720,6 +8366,54 @@ public final class NpcManager implements Listener {
     }
 
     /** Officer power (§25.3): approve/deny citizen + transit requests. Returns an error or null. */
+    /**
+     * §67 (1.5.25, V-03): the STANDING panel's data as text lines —
+     * infamy / outlaw / reparation debt / bounty, the faction's
+     * Dread, tier, pull score and grievances, the server outlaw
+     * list and crime counts. This is what /npc standing prints;
+     * the contribution math (standingLines) lives under
+     * /npc politics, exactly as the GUI Politics panel shows it.
+     * Same numbers the hub Standing panel renders — one source.
+     */
+    public List<String> standingPanelLines(Player p) {
+        List<String> out = new ArrayList<>();
+        int infamy = infamyOf(p.getUniqueId());
+        boolean outlaw = isOutlaw(p.getUniqueId());
+        var myRec = town.atrocity.get(p.getUniqueId().toString());
+        double debt = myRec == null ? 0 : ((Number) myRec.getOrDefault("debt", 0.0)).doubleValue();
+        Double bounty = town.bounties.get(p.getUniqueId().toString());
+        out.add("§eYour standing");
+        out.add("§7Infamy: §f" + infamy + (outlaw ? " §c(OUTLAW)" : ""));
+        out.add("§7Reparation debt: §f" + (long) debt);
+        out.add(bounty != null ? "§cBounty on you: " + (long) (double) bounty : "§7No bounty on you");
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f != null) {
+            int stacks = dreadStacks(factionKey(f.id()));
+            boolean tyrant = ownerIsTyrant(factionKey(f.id()), f.governmentId());
+            out.add("§e" + f.name());
+            out.add("§7Dread: §f" + stacks + (tyrant ? " §c(TYRANT — general strike, tiers frozen)" : ""));
+            out.add("§7Population tier: §f" + tierOf(f.id()).name());
+            out.add("§7Pull score (migration): §f" + (long) pullScore(f, null));
+            out.add("§7Grievances held: §f" + town.grievances.stream().filter(g -> g.startsWith(f.id() + "|")).count());
+        }
+        for (var e : town.atrocity.entrySet()) {
+            UUID who = UUID.fromString(e.getKey());
+            if (!isOutlaw(who)) continue;
+            out.add("§cOutlaw: " + plugin.getServer().getOfflinePlayer(who).getName()
+                    + " §7· infamy " + infamyOf(who)
+                    + (town.bounties.containsKey(e.getKey())
+                            ? " · bounty " + (long) (double) town.bounties.get(e.getKey()) : " · no funded bounty"));
+        }
+        long thefts = town.crimeLog.stream().filter(l -> l.startsWith("THEFT|")).count();
+        long caught = town.crimeLog.stream().filter(l -> l.startsWith("THEFT|caught")).count();
+        long smuggled = town.crimeLog.stream().filter(l -> l.startsWith("SMUGGLE|")).count();
+        out.add("§eCrime (server log)");
+        out.add("§7Thefts: " + thefts + " (caught " + caught + ")");
+        out.add("§7Smuggling incidents: " + smuggled);
+        out.add("§7Shadow-board postings: " + town.shadowBoard.size());
+        return out;
+    }
+
     public String officerDecideRequest(Player p, String requestId, boolean approve) {
         var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
         if (f == null) return "You are in no faction.";
@@ -5008,6 +8702,7 @@ public final class NpcManager implements Listener {
     /** Login notice: once per open ballot per member (§25.10 — one notice, no nagging). */
     @EventHandler
     public void onJoinBallotNotice(org.bukkit.event.player.PlayerJoinEvent e) {
+        settleBackupMarket(); // §51 (1.5.15): a join is a settlement retry beat (offline deposits make it global, not just the joiner's)
         Player p = e.getPlayer();
         if (!factions.available()) return;
         var f = factions.factionOf(p.getUniqueId());
@@ -6307,6 +10002,8 @@ public final class NpcManager implements Listener {
                     + " · food " + dash.foodDays() + "d · beds " + dash.beds() + " · unemployed " + dash.unemployed());
             out.add("Faction AI by town (§44): " + townAiSummary(f.id()) + " — admin: /npc director ai <town> on|off");
             for (int i = Math.max(0, e.log.size() - 8); i < e.log.size(); i++) out.add("· " + e.log.get(i));
+            // §67 addendum 3 (1.5.28, FA-12): the latest-8 window is labelled, never silent.
+            if (e.log.size() > 8) out.add("· … and " + (e.log.size() - 8) + " earlier entries (this panel shows the latest 8)");
             return out;
         }
         var e = phase9.directorFor(f.id().toString());
@@ -6330,8 +10027,14 @@ public final class NpcManager implements Listener {
         out.addAll(e.briefing.isEmpty() ? List.of("(first briefing lands at the next daily cycle)") : e.briefing);
         out.add("— Claim approval queue (" + e.claimQueue.size() + ") —");
         for (String q : e.claimQueue) out.add("· " + q + " — approve with /npc director approveclaim");
+        // §49 (1.5.14): the annex proposal queue — leader approval ONLY; a proposal never executes on its own.
+        out.add("— Annex proposals (" + e.annexQueue.size() + ") —");
+        for (var t : towns.annexProposals(e)) out.add("· Annex " + (t != null ? t.name : "(town gone — approval drops it)")
+                + " — approve with /npc director approveannex, deny with /npc director denyannex");
         out.add("— Activity log —");
         for (int i = Math.max(0, e.activityLog.size() - 8); i < e.activityLog.size(); i++) out.add("· " + e.activityLog.get(i));
+        // §67 addendum 3 (1.5.28, FA-12): the latest-8 window points at the full text log.
+        if (e.activityLog.size() > 8) out.add("· … and " + (e.activityLog.size() - 8) + " earlier entries — /npc director log prints the full log");
         return out;
     }
 
@@ -6491,28 +10194,13 @@ public final class NpcManager implements Listener {
         return null;
     }
 
-    private void windDownPass() {
-        for (var entry : new ArrayList<>(town.npcFlags.entrySet())) {
-            String key = entry.getKey();
-            if (npcsEnabled(key)) continue;
-            var flag = entry.getValue();
-            long until = ((Number) flag.getOrDefault("windDownUntil", 0)).longValue();
-            int daysLeft = (int) Math.max(0, until - town.dayIndex);
-            List<NpcRecord> mine = new ArrayList<>();
-            for (NpcRecord r : records.values())
-                if (r.ownerType() == OwnerType.FACTION && key.equals(ownerKeyOf(r)) && r.state() != NpcState.PRISONER) mine.add(r);
-            if (mine.isEmpty()) continue;
-            int batch = ToggleMath.windDownBatch(mine.size(), daysLeft);
-            var fac = factions.byId(java.util.UUID.fromString(key.substring("faction:".length())));
-            for (int i = 0; i < Math.min(batch, mine.size()); i++) {
-                NpcRecord r = mine.get(i);
-                despawn(r);
-                records.remove(r.id());
-                flag.put("departed", ((Number) flag.getOrDefault("departed", 0)).intValue() + 1);
-                postEvent("MIGRATION", r.name() + " emigrated from " + (fac == null ? "their faction" : fac.name()) + " (NPCs off; purse, household and faith intact).");
-            }
-        }
-    }
+    // 1.5.33 (code-quality pass): windDownPass() was REMOVED from here as
+    // dead code — a complete NPC-toggle wind-down pass that no caller ever
+    // invoked (grep proof: its only occurrence in main+test was the
+    // declaration). The toggle state it consumed (npcFlags / windDownUntil)
+    // is still written by the toggle path, and ToggleMath.windDownBatch +
+    // its tests remain. Wiring the pass into runDaily would be a behaviour
+    // change requiring a SPEC entry.
 
     public String seasonLine() {
         if (!seasonsEnabled()) return "Seasons: not yet enabled (seasons.enabled: false in config).";
@@ -6921,7 +10609,7 @@ public final class NpcManager implements Listener {
                 yield co != null && co.ceo().equals(p.getUniqueId());
             }
             case BAND -> {
-                var b = merc.band(r.ownerId());
+                var b = mercStore.band(r.ownerId());
                 yield b != null && b.captainKey.equals("PLAYER:" + p.getUniqueId());
             }
         };
@@ -7523,6 +11211,29 @@ public final class NpcManager implements Listener {
         return null;
     }
 
+    /**
+     * §67 addendum (1.5.26, NEW-3): commission a ship for a sea route — the
+     * COMBINED gate in one home, like cycleToll/convertRoute/blockadeRoute
+     * above. Before this, the text leg checked ownership but not route
+     * state and the GUI handler checked state (at render) but not
+     * ownership, while BuildEngine.startShipBuild itself was ungated —
+     * neither leg enforced both. Now both legs call here: the clicker's
+     * faction must OWN the route AND the route must be NEEDS_SHIP.
+     */
+    public String commissionShip(Player p, Map<String, Object> route, int capacityTier) {
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null || !f.id().toString().equals(String.valueOf(route.get("faction-id")))) {
+            return "Ships are commissioned by the route's owner.";
+        }
+        if (!"NEEDS_SHIP".equals(String.valueOf(route.get("state")))) {
+            return "This route is not waiting on a ship.";
+        }
+        Location port = BuildEngine.parseLoc(String.valueOf(route.get("from")));
+        if (port == null) return "The route's port point is unreadable.";
+        build.startShipBuild(f, port, String.valueOf(route.get("id")), f.name() + " Ship", capacityTier);
+        return null;
+    }
+
     // ============================================================ PHASE 10 (v1.3.0): Great Projects §30, fleet service §29.11, seams
 
     private boolean gpOn() { return plugin.getConfig().getBoolean("great-projects.enabled", true); }
@@ -7834,7 +11545,7 @@ public final class NpcManager implements Listener {
 
     /** A band's naval capability, earned from its sea-service record (§29.11). */
     public String bandCapability(String bandId) {
-        var b = merc.band(bandId);
+        var b = mercStore.band(bandId);
         if (b == null) return "LAND";
         return com.argutus.npcs.logic.FleetMath.capabilityFor(b.seaServiceDays, b.hasLandRecord,
                 plugin.getConfig().getDouble("mercenaries.fleet.sea-service-days", 10)).name();
@@ -7842,7 +11553,7 @@ public final class NpcManager implements Listener {
 
     /** Record sea time for a band's roster (escort/trade sailings) — the earning path for the naval attribute. */
     public void recordSeaService(String bandId, double days) {
-        var b = merc.band(bandId);
+        var b = mercStore.band(bandId);
         if (b == null || days <= 0) return;
         String before = bandCapability(bandId);
         b.seaServiceDays += days;
