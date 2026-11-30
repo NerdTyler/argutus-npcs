@@ -1,5 +1,5 @@
 name: ArgutusNpcs
-version: 1.5.34-hybrid1
+version: 1.5.35-hybrid1
 main: com.argutus.npcs.ArgutusNpcs
 api-version: '1.21'
 author: Gord (for Argutus Gaming)
@@ -20,7 +20,7 @@ commands:
     permission: argutusnpcs.use
   town:
     description: Multiple towns per faction - mayors by government, elections, exploration parties (SPEC S36)
-    usage: /town [list|info|needs|found|rename|annex|village|give|givefood|dissolve|join|assign|mayor|appoint|dismiss|candidates|vote|mandate|mandatecap|store|startproject|upgradeapartment|help]
+    usage: /town [list|info|needs|found|rename|annex|village|give|givefood|dissolve|join|assign|mayor|appoint|dismiss|candidates|vote|mandate|mandatecap|store|startproject|upgradeapartment|donate|help]
     permission: argutusnpcs.use
   backupmarket:
     description: Backup market - trade against the price backup while DivinityEconomy is down (SPEC S51)

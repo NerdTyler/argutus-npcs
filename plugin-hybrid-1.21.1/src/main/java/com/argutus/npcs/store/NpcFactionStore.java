@@ -262,6 +262,11 @@ public final class NpcFactionStore {
         // soft teeth accrue in this book (Companies 1.3.14 exposes no seizure-risk write seam).
         // Absent in pre-1.5.34 saves = empty ledgers (no backfill).
         public Map<String, Object> companyDonors = new LinkedHashMap<>();
+        // §72 (1.5.34): the CONTRIBUTOR LEDGER — player uuid -> {name, value, acts, first, unbonused,
+        // net, capday, capused} for PLAYER coin + goods given to this faction (see ContributorMath).
+        // PLAYERS only: companies are never bonused (§71's wall) and citizens cannot contribute.
+        // Absent in pre-1.5.34 saves = an empty ledger (no backfill).
+        public Map<String, Object> contributors = new LinkedHashMap<>();
         public List<String> donationArrears = new ArrayList<>();
         public Map<String, Integer> donationRisk = new LinkedHashMap<>();
         public List<String> briefing = new ArrayList<>();       // latest daily briefing lines
@@ -289,6 +294,9 @@ public final class NpcFactionStore {
             Map<String, Object> cd = new LinkedHashMap<>();
             companyDonors.forEach((k, v) -> cd.put(k, v instanceof Map<?, ?> e ? new LinkedHashMap<>(cast(e)) : v));
             m.put("company-donors", cd);
+            Map<String, Object> cb = new LinkedHashMap<>();
+            contributors.forEach((k, v) -> cb.put(k, v instanceof Map<?, ?> e ? deepCopy(cast(e)) : v));
+            m.put("contributors", cb);
             m.put("donation-arrears", new ArrayList<>(donationArrears));
             m.put("donation-risk", new LinkedHashMap<>(donationRisk));
             m.put("briefing", new ArrayList<>(briefing)); m.put("log", new ArrayList<>(activityLog));
@@ -323,6 +331,10 @@ public final class NpcFactionStore {
             // §71: absent (pre-1.5.34 saves) = empty company ledgers — honour starts clean, never an error.
             if (m.get("company-donors") instanceof Map<?, ?> dm) dm.forEach((k, v) -> {
                 if (v instanceof Map<?, ?> ve) e.companyDonors.put(String.valueOf(k), new LinkedHashMap<>(cast(ve)));
+            });
+            // §72: absent (pre-1.5.34 saves) = an empty contributor ledger — standing starts clean, never an error.
+            if (m.get("contributors") instanceof Map<?, ?> dm) dm.forEach((k, v) -> {
+                if (v instanceof Map<?, ?> ve) e.contributors.put(String.valueOf(k), deepCopy(cast(ve)));
             });
             if (m.get("donation-arrears") instanceof List<?> l) for (Object o : l) e.donationArrears.add(String.valueOf(o));
             if (m.get("donation-risk") instanceof Map<?, ?> rm) rm.forEach((k, v) -> {
@@ -445,6 +457,13 @@ public final class NpcFactionStore {
     private static Map<String, Object> cast(Map<?, ?> m) {
         Map<String, Object> out = new LinkedHashMap<>();
         m.forEach((k, v) -> out.put(String.valueOf(k), v));
+        return out;
+    }
+
+    /** §72: deep copy for nested ledger maps (the contributor netting state is a map inside the entry map). */
+    private static Map<String, Object> deepCopy(Map<String, Object> m) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        m.forEach((k, v) -> out.put(k, v instanceof Map<?, ?> sub ? deepCopy(cast(sub)) : v));
         return out;
     }
 

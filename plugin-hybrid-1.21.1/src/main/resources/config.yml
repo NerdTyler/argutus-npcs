@@ -486,6 +486,31 @@ director:
     technocracy: { posture: EXPECTED,   assess-pct: 3,   floor: 500, cap-pct: 10,  landing: TREASURY, credit: DATA }
     warband:     { posture: VOLUNTARY,  assess-pct: 0,   floor: 500, cap-pct: 10,  landing: TREASURY, credit: ANNOUNCED }
     anarchist:   { posture: VOLUNTARY,  assess-pct: 0,   floor: 500, cap-pct: 10,  landing: POOL,     credit: NONE }
+  # §72 (1.5.34) Contribution log + loyalty bonuses — goods deposited into a town's designated
+  # stores book at DEPOSIT-TIME market value (live price → daily snapshot shadow; unpriced books
+  # 0 and still logs), netted per (faction, giver, material) by the high-water rule so the same
+  # goods can never be given twice, with a credited-value cap per giver per faction per day as
+  # backstop (coin gifts via /town donate are exempt — coin cannot cycle). The weekly bonus beat
+  # pays contributors rate% of their unbonused value (flat 10 — Tyler's settled Q2; the bend is
+  # eligibility / destination / the Theocracy adherent split), pool-capped at pool-cap-pct of
+  # (treasury − reserve floor), deferring WHOLE when over the pool, and suspended entirely while
+  # the §65.5 runway (sustainability-runway-days) is short. Anarchist keeps NO standing.
+  contribution:
+    daily-value-cap: 500       # §72.5 backstop: max credited GOODS value per giver per faction per day
+  loyalty-bonus:
+    pool-cap-pct: 10           # §72.8: one beat pays at most this % of (treasury − reserve floor)
+    min-unbonused: 50          # §72.6: gratitude is not paid in dust
+    republic:    { rate: 10, eligibility: EVERYONE,     destination: COIN, adherent-split: false }
+    fascist:     { rate: 10, eligibility: MEMBERS_ONLY, destination: COIN, adherent-split: false }
+    monarchy:    { rate: 10, eligibility: EVERYONE,     destination: COIN, adherent-split: false }
+    theocracy:   { rate: 10, eligibility: EVERYONE,     destination: COIN, adherent-split: true }
+    collective:  { rate: 10, eligibility: EVERYONE,     destination: POOL, adherent-split: false }
+    oligarchy:   { rate: 10, eligibility: EVERYONE,     destination: COIN, adherent-split: false }
+    anarchist:   { rate: 0,  eligibility: NONE,         destination: NONE, adherent-split: false }
+    warband:     { rate: 10, eligibility: EVERYONE,     destination: COIN, adherent-split: false }
+    junta:       { rate: 10, eligibility: MEMBERS_ONLY, destination: COIN, adherent-split: false }
+    feudal:      { rate: 10, eligibility: EVERYONE,     destination: COIN, adherent-split: false }
+    technocracy: { rate: 10, eligibility: EVERYONE,     destination: COIN, adherent-split: false }
   # §56 (1.5.18) Industry engine — Tyler's orders 2026-11-29 12:38–12:43 + the 12:54 amendment.
   # Staffed town industries produce real output daily into a stock ledger; the stock feeds the
   # town's chests (food in full; materials up to the reserved-bills + surplus-buffer band), and
