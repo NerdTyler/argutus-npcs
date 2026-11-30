@@ -415,15 +415,20 @@ public final class BuildEngine {
     /**
      * §68 (1.5.34, S1b): the one-seat-per-town verdict over this store's
      * project records — the pure SeatMath.seatStanding rule with the
-     * scope resolved here (an unstamped seat belongs to the capital).
-     * Public: the player designate path checks the same guard.
+     * town resolved here: the town by id, or (townId null) the given
+     * faction's capital town. An unstamped (designated) seat counts
+     * only against its OWN faction's capital (audit fix: the shipped
+     * scope counted it against every capital). Public: the player
+     * designate path checks the same guard for the designating
+     * faction's own capital.
      */
-    public boolean seatStanding(String townId) {
-        boolean capitalScope = townId == null;
-        if (!capitalScope) {
-            for (var t : town.towns) if (t.id.equals(townId)) { capitalScope = t.capital; break; }
-        }
-        return com.argutus.npcs.logic.SeatMath.seatStanding(town.projects, townId, capitalScope);
+    public boolean seatStanding(String townId, String factionId) {
+        com.argutus.npcs.model.Town t = townId != null ? town.townById(townId)
+                : factionId != null ? town.capitalOf(factionId) : null;
+        String effTownId = t != null ? t.id : townId;
+        String effFactionId = t != null ? t.factionId : factionId;
+        boolean capital = t != null ? t.capital : townId == null;
+        return com.argutus.npcs.logic.SeatMath.seatStanding(town.projects, effTownId, effFactionId, capital);
     }
 
     public Map<String, Object> startProject(FactionsHook.FactionInfo f, String template, Location origin, String cancelMode,
@@ -433,7 +438,7 @@ public final class BuildEngine {
         // town already holds a completed or ACTIVE seat, on every start
         // path that flows through here (Director auto-start, approved
         // plans, /town startproject, transport panel builds).
-        if ("RULERS_SEAT".equals(template) && seatStanding(townId)) return null;
+        if ("RULERS_SEAT".equals(template) && seatStanding(townId, f == null ? null : f.id().toString())) return null;
         // §64 (1.5.22): PER-TOWN style resolution. A village-scope town builds
         // in its copied culture's §19 row; a culturally blank village builds in
         // vanilla vernacular (biome palette over the template geometry, NO
@@ -795,7 +800,11 @@ public final class BuildEngine {
                 block.getState() instanceof TileState,
                 registryPlaced,
                 ctx.otherPlanCells().contains(target.getWorld().getName() + "," + target.getBlockX() + "," + target.getBlockY() + "," + target.getBlockZ()),
-                claimOwner != null && !claimOwner.id().equals(ctx.factionId),
+                // §70.4 (audit fix): the claim fact is "not the building town's own
+                // claim" — an UNCLAIMED cell (claimOwner null) is outside it exactly
+                // as a foreign-owned one is, so a solid there pends HELD, named.
+                BuildMath.outsideOwnClaim(claimOwner == null ? null : claimOwner.id().toString(),
+                        ctx.factionId == null ? null : ctx.factionId.toString()),
                 foliageRejection, protectionReady, terraformOn,
                 plugin.getConfig().getBoolean("building.clear-obstructions", true)));
         switch (decision.kind()) {
