@@ -115,7 +115,10 @@ class NeedsMathTest {
     // ------------------------------------------------------------ the report verdict
 
     private static Report report(List<ProjectNeed> active, List<ProjectNeed> queued, FoodNeed food, MoneyNeed money) {
-        return new Report("Town", "Faction", active, queued, food, money);
+        // §66 (1.5.24): the care section rides the report; the verdict tests below
+        // pin that care NEVER gates allMet (the settled recovery law).
+        return new Report("Town", "Faction", active, queued, food, money,
+                new CareNeed(0, 0, false, false, 0, false, false, ""));
     }
 
     @Test void allMetWhenStockedFedAndCovered() {
@@ -126,6 +129,21 @@ class NeedsMathTest {
                 new MoneyNeed(true, 1000, List.of(new Obligation("wages", 100))));
         assertTrue(r.allMet());
         assertEquals(0, r.totalMissingUnits());
+    }
+
+    // §66 (1.5.24): care is REPORTED, never gated — a town with no hospital and
+    // citizens abed still reads allMet when stocked, fed and covered (the
+    // settled recovery law: no hospital is viable, just slower and more fragile).
+    @Test void careNeverGatesAllMet() {
+        var stocked = new ProjectNeed("CITIZEN_HOUSE", "QUEUED",
+                itemNeeds(Map.of("OAK_LOG", 20), Map.of("OAK_LOG", 20)));
+        var r = new Report("Town", "Faction", List.of(), List.of(stocked),
+                new FoodNeed(40, 4, 10, List.of()),
+                new MoneyNeed(true, 1000, List.of()),
+                new CareNeed(0, 0, false, false, 3, false, false, ""));
+        assertTrue(r.allMet(), "three citizens abed and no hospital anywhere — still allMet");
+        assertEquals(3, r.care().injuredCitizens());
+        assertFalse(r.care().anyCare());
     }
 
     @Test void anyShortfallBreaksAllMet() {

@@ -38,6 +38,50 @@ public final class Town {
     public List<String> candidates = new ArrayList<>();      // candidate keys: "P:<uuid>" | "N:<npcId>"
     public Map<String, String> votes = new LinkedHashMap<>(); // voter player uuid -> candidate key
 
+    // ------------------------------------------------------------ §64 village polity (1.5.22)
+    /** True while this town is a FREE village: a town-tier polity with NO faction (factionId ""). Set false forever at annexation/founding-union. */
+    public boolean village = false;
+    /** True for any town that began as a village (founded upon or annexed) — its standing stock, census and copied culture outlive the free state. */
+    public boolean villageOrigin = false;
+    /** Standing village stock from the census: real beds and houses that were already in the world. NOT §52 project units (no block map, no appraisal). */
+    public int villageBeds = 0;
+    public int villageHouses = 0;
+    /** LocRefs of the village's bed blocks — §62 bed assignment may hand these to citizens. */
+    public List<String> villageBedRefs = new ArrayList<>();
+    /** The building census by type (houses/farms/smithy/pens/shepherd/fisher/butcher/tannery/fletcher/mason/library/cartographer/church…), counted at registration and on rescan. */
+    public Map<String, Integer> villageCensus = new LinkedHashMap<>();
+    /** A free village's own purse and food store (abstract balances on the §50 rail — never a faction treasury). */
+    public double villagePurse = 0;
+    public int villageFood = 0;
+    /** The leaning ledger: "factionId|VECTOR" -> points. Points only ever arrive from real flows (VillageMath). */
+    public Map<String, Double> leaning = new LinkedHashMap<>();
+    /** Force tracking: the faction currently holding center+majority of the footprint, and for how many consecutive days. */
+    public String forceHolder = "";
+    public int forceDays = 0;
+    /** Seizure unrest: arrivals/recruitment blocked through this day (bed assignment is not). -1 = none. */
+    public long unrestUntilDay = -1;
+    /** Factions that seized this village once: the peaceful road back is closed to them permanently. */
+    public List<String> peaceBarred = new ArrayList<>();
+    /** Project ids already credited to the BUILDING leaning vector (completion is credited once). */
+    public List<String> villageCreditedBuilds = new ArrayList<>();
+    public long villageStockDay = -1;   // last stock rescan day
+    public long discoveredDay = -1;
+    // The village church (Tyler 14:45): a standing religious site, UNCLAIMED at registration (churchFaith "").
+    public boolean churchPresent = false;
+    public String churchFaith = "";              // the holding faith's id ("" = unclaimed)
+    public String churchContestedFaith = "";     // challenger in a rededication interval ("" = uncontested)
+    public long churchContestedUntilDay = -1;
+    // Culture (Amendment 2 + the 14:41 correction): copied and relayed, NEVER originated by the village.
+    public String culture = "";                  // current copied culture (a government id; "" = culturally blank)
+    public Map<String, Double> cultureHeritage = new LinkedHashMap<>();
+    public Map<String, Double> cultureFloor = new LinkedHashMap<>();
+    public String cultureChallenger = "";        // gov whose pressure is currently challenging the incumbent
+    public int cultureChallengeDays = 0;
+    /** The current holder's government + since when (heritage accrual and the long-holding floor stamp). */
+    public String holderGov = "";
+    public String holderFaction = "";
+    public long holderSinceDay = -1;
+
     public Map<String, Object> toMap() {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("id", id); m.put("faction", factionId); m.put("name", name); m.put("center", centerRef);
@@ -50,6 +94,25 @@ public final class Town {
         m.put("election-open", electionOpen); m.put("election-close", electionCloseDay);
         m.put("candidates", new ArrayList<>(candidates));
         m.put("votes", new LinkedHashMap<>(votes));
+        // §64: village polity state. Written always; pre-1.5.22 saves simply lack the keys and default (see fromMap).
+        m.put("village", village); m.put("village-origin", villageOrigin);
+        m.put("village-beds", villageBeds); m.put("village-houses", villageHouses);
+        m.put("village-bed-refs", new ArrayList<>(villageBedRefs));
+        m.put("village-census", new LinkedHashMap<>(villageCensus));
+        m.put("village-purse", villagePurse); m.put("village-food", villageFood);
+        m.put("leaning", new LinkedHashMap<>(leaning));
+        m.put("force-holder", forceHolder); m.put("force-days", forceDays);
+        m.put("unrest-until", unrestUntilDay);
+        m.put("peace-barred", new ArrayList<>(peaceBarred));
+        m.put("village-credited-builds", new ArrayList<>(villageCreditedBuilds));
+        m.put("village-stock-day", villageStockDay); m.put("discovered-day", discoveredDay);
+        m.put("church-present", churchPresent); m.put("church-faith", churchFaith);
+        m.put("church-contested-faith", churchContestedFaith); m.put("church-contested-until", churchContestedUntilDay);
+        m.put("culture", culture);
+        m.put("culture-heritage", new LinkedHashMap<>(cultureHeritage));
+        m.put("culture-floor", new LinkedHashMap<>(cultureFloor));
+        m.put("culture-challenger", cultureChallenger); m.put("culture-challenge-days", cultureChallengeDays);
+        m.put("holder-gov", holderGov); m.put("holder-faction", holderFaction); m.put("holder-since", holderSinceDay);
         return m;
     }
 
@@ -75,6 +138,35 @@ public final class Town {
         t.electionCloseDay = m.get("election-close") instanceof Number n ? n.longValue() : -1;
         if (m.get("candidates") instanceof List<?> l) for (Object o : l) t.candidates.add(String.valueOf(o));
         if (m.get("votes") instanceof Map<?, ?> mp) mp.forEach((k, v) -> t.votes.put(String.valueOf(k), String.valueOf(v)));
+        // §64: village polity state — every key optional (pre-1.5.22 saves load as an ordinary faction town).
+        t.village = Boolean.TRUE.equals(m.get("village"));
+        t.villageOrigin = Boolean.TRUE.equals(m.get("village-origin"));
+        t.villageBeds = m.get("village-beds") instanceof Number n ? n.intValue() : 0;
+        t.villageHouses = m.get("village-houses") instanceof Number n ? n.intValue() : 0;
+        if (m.get("village-bed-refs") instanceof List<?> l) for (Object o : l) t.villageBedRefs.add(String.valueOf(o));
+        if (m.get("village-census") instanceof Map<?, ?> mp) mp.forEach((k, v) -> { if (v instanceof Number n) t.villageCensus.put(String.valueOf(k), n.intValue()); });
+        t.villagePurse = m.get("village-purse") instanceof Number n ? n.doubleValue() : 0;
+        t.villageFood = m.get("village-food") instanceof Number n ? n.intValue() : 0;
+        if (m.get("leaning") instanceof Map<?, ?> mp) mp.forEach((k, v) -> { if (v instanceof Number n) t.leaning.put(String.valueOf(k), n.doubleValue()); });
+        t.forceHolder = String.valueOf(m.getOrDefault("force-holder", ""));
+        t.forceDays = m.get("force-days") instanceof Number n ? n.intValue() : 0;
+        t.unrestUntilDay = m.get("unrest-until") instanceof Number n ? n.longValue() : -1;
+        if (m.get("peace-barred") instanceof List<?> l) for (Object o : l) t.peaceBarred.add(String.valueOf(o));
+        if (m.get("village-credited-builds") instanceof List<?> l) for (Object o : l) t.villageCreditedBuilds.add(String.valueOf(o));
+        t.villageStockDay = m.get("village-stock-day") instanceof Number n ? n.longValue() : -1;
+        t.discoveredDay = m.get("discovered-day") instanceof Number n ? n.longValue() : -1;
+        t.churchPresent = Boolean.TRUE.equals(m.get("church-present"));
+        t.churchFaith = String.valueOf(m.getOrDefault("church-faith", ""));
+        t.churchContestedFaith = String.valueOf(m.getOrDefault("church-contested-faith", ""));
+        t.churchContestedUntilDay = m.get("church-contested-until") instanceof Number n ? n.longValue() : -1;
+        t.culture = String.valueOf(m.getOrDefault("culture", ""));
+        if (m.get("culture-heritage") instanceof Map<?, ?> mp) mp.forEach((k, v) -> { if (v instanceof Number n) t.cultureHeritage.put(String.valueOf(k), n.doubleValue()); });
+        if (m.get("culture-floor") instanceof Map<?, ?> mp) mp.forEach((k, v) -> { if (v instanceof Number n) t.cultureFloor.put(String.valueOf(k), n.doubleValue()); });
+        t.cultureChallenger = String.valueOf(m.getOrDefault("culture-challenger", ""));
+        t.cultureChallengeDays = m.get("culture-challenge-days") instanceof Number n ? n.intValue() : 0;
+        t.holderGov = String.valueOf(m.getOrDefault("holder-gov", ""));
+        t.holderFaction = String.valueOf(m.getOrDefault("holder-faction", ""));
+        t.holderSinceDay = m.get("holder-since") instanceof Number n ? n.longValue() : -1;
         return t;
     }
 }

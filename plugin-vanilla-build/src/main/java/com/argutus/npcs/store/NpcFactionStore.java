@@ -38,6 +38,8 @@ public final class NpcFactionStore {
         public long lastExpansionDay = -1;
         public double spentToday = 0;
         public long spentDay = -1;
+        public double soldToday = 0;            // §50 (1.5.15): surplus-sale value banked today (the daily sell ledger)
+        public long soldDay = -1;
         public List<String> log = new ArrayList<>();       // "day|text" capped
         // ---- Phase 9 wave 2 (politics / graduation / regency / ideology) ----
         public String leaderName = "";            // current NPC leader citizen name (persona holder)
@@ -70,7 +72,9 @@ public final class NpcFactionStore {
             m.put("control", control.name()); m.put("persona", persona); m.put("founded-day", foundedDay);
             m.put("origin", origin); m.put("founder", founderNpcId); m.put("capital", capitalRef);
             m.put("stage", stage.name()); m.put("beds", beds); m.put("last-expansion-day", lastExpansionDay);
-            m.put("spent-today", spentToday); m.put("spent-day", spentDay); m.put("log", new ArrayList<>(log));
+            m.put("spent-today", spentToday); m.put("spent-day", spentDay);
+            m.put("sold-today", soldToday); m.put("sold-day", soldDay);
+            m.put("log", new ArrayList<>(log));
             m.put("leader-name", leaderName); m.put("leader-npc", leaderNpcId);
             m.put("last-leadership-day", lastLeadershipDay); m.put("graduated-day", graduatedDay);
             m.put("leader-player", leaderPlayer); m.put("leader-last-active-day", leaderLastActiveDay);
@@ -102,6 +106,8 @@ public final class NpcFactionStore {
             e.lastExpansionDay = m.get("last-expansion-day") instanceof Number n ? n.longValue() : -1;
             e.spentToday = m.get("spent-today") instanceof Number n ? n.doubleValue() : 0;
             e.spentDay = m.get("spent-day") instanceof Number n ? n.longValue() : -1;
+            e.soldToday = m.get("sold-today") instanceof Number n ? n.doubleValue() : 0; // §50: absent (pre-1.5.15 saves) = nothing sold yet
+            e.soldDay = m.get("sold-day") instanceof Number n ? n.longValue() : -1;
             if (m.get("log") instanceof List<?> l) for (Object o : l) e.log.add(String.valueOf(o));
             e.leaderName = String.valueOf(m.getOrDefault("leader-name", ""));
             e.leaderNpcId = String.valueOf(m.getOrDefault("leader-npc", ""));
@@ -250,11 +256,27 @@ public final class NpcFactionStore {
         // GIFTED to this faction via §38 release (see DonorMath). Per-faction by construction:
         // this book belongs to one faction. Absent in pre-1.5.6 saves = an empty ledger (no backfill).
         public Map<String, Object> donors = new LinkedHashMap<>();
+        // §71 (1.5.34): the COMPANY DONOR LEDGER — company uuid -> {name, total, gifts, first, ceo, standing}
+        // for COIN given to this faction (see CompanyDonorMath), plus the donation ARREARS book
+        // ("companyUuid|amount|day" per missed weekly assessment) and the seizure-risk index the
+        // soft teeth accrue in this book (Companies 1.3.14 exposes no seizure-risk write seam).
+        // Absent in pre-1.5.34 saves = empty ledgers (no backfill).
+        public Map<String, Object> companyDonors = new LinkedHashMap<>();
+        // §72 (1.5.34): the CONTRIBUTOR LEDGER — player uuid -> {name, value, acts, first, unbonused,
+        // net, capday, capused} for PLAYER coin + goods given to this faction (see ContributorMath).
+        // PLAYERS only: companies are never bonused (§71's wall) and citizens cannot contribute.
+        // Absent in pre-1.5.34 saves = an empty ledger (no backfill).
+        public Map<String, Object> contributors = new LinkedHashMap<>();
+        public List<String> donationArrears = new ArrayList<>();
+        public Map<String, Integer> donationRisk = new LinkedHashMap<>();
         public List<String> briefing = new ArrayList<>();       // latest daily briefing lines
         public List<String> activityLog = new ArrayList<>();    // "day|action|cost|detail|undoKind|undoRef" capped
         public List<String> claimQueue = new ArrayList<>();     // "world,x,z,day" — leader one-click approval ONLY
+        public List<String> annexQueue = new ArrayList<>();     // §49 (1.5.14): "townId,day" — Director annex PROPOSALS; leader approval ONLY, never auto-executes
         public double spentToday = 0;
         public long spentDay = -1;
+        public double soldToday = 0;            // §50 (1.5.15): surplus-sale value banked today (the daily sell ledger, separate from spent)
+        public long soldDay = -1;
         public String lastPauseReason = "";
         public Map<String, Object> toMap() {
             Map<String, Object> m = new LinkedHashMap<>();
@@ -269,8 +291,18 @@ public final class NpcFactionStore {
             Map<String, Object> dn = new LinkedHashMap<>();
             donors.forEach((k, v) -> dn.put(k, v instanceof Map<?, ?> e ? new LinkedHashMap<>(cast(e)) : v));
             m.put("donors", dn);
+            Map<String, Object> cd = new LinkedHashMap<>();
+            companyDonors.forEach((k, v) -> cd.put(k, v instanceof Map<?, ?> e ? new LinkedHashMap<>(cast(e)) : v));
+            m.put("company-donors", cd);
+            Map<String, Object> cb = new LinkedHashMap<>();
+            contributors.forEach((k, v) -> cb.put(k, v instanceof Map<?, ?> e ? deepCopy(cast(e)) : v));
+            m.put("contributors", cb);
+            m.put("donation-arrears", new ArrayList<>(donationArrears));
+            m.put("donation-risk", new LinkedHashMap<>(donationRisk));
             m.put("briefing", new ArrayList<>(briefing)); m.put("log", new ArrayList<>(activityLog));
-            m.put("claims", new ArrayList<>(claimQueue)); m.put("spent-today", spentToday); m.put("spent-day", spentDay);
+            m.put("claims", new ArrayList<>(claimQueue)); m.put("annex-queue", new ArrayList<>(annexQueue));
+            m.put("spent-today", spentToday); m.put("spent-day", spentDay);
+            m.put("sold-today", soldToday); m.put("sold-day", soldDay);
             m.put("pause", lastPauseReason);
             return m;
         }
@@ -296,11 +328,26 @@ public final class NpcFactionStore {
             if (m.get("donors") instanceof Map<?, ?> dm) dm.forEach((k, v) -> {
                 if (v instanceof Map<?, ?> ve) e.donors.put(String.valueOf(k), new LinkedHashMap<>(cast(ve)));
             });
+            // §71: absent (pre-1.5.34 saves) = empty company ledgers — honour starts clean, never an error.
+            if (m.get("company-donors") instanceof Map<?, ?> dm) dm.forEach((k, v) -> {
+                if (v instanceof Map<?, ?> ve) e.companyDonors.put(String.valueOf(k), new LinkedHashMap<>(cast(ve)));
+            });
+            // §72: absent (pre-1.5.34 saves) = an empty contributor ledger — standing starts clean, never an error.
+            if (m.get("contributors") instanceof Map<?, ?> dm) dm.forEach((k, v) -> {
+                if (v instanceof Map<?, ?> ve) e.contributors.put(String.valueOf(k), deepCopy(cast(ve)));
+            });
+            if (m.get("donation-arrears") instanceof List<?> l) for (Object o : l) e.donationArrears.add(String.valueOf(o));
+            if (m.get("donation-risk") instanceof Map<?, ?> rm) rm.forEach((k, v) -> {
+                if (v instanceof Number n) e.donationRisk.put(String.valueOf(k), n.intValue());
+            });
             if (m.get("briefing") instanceof List<?> l) for (Object o : l) e.briefing.add(String.valueOf(o));
             if (m.get("log") instanceof List<?> l) for (Object o : l) e.activityLog.add(String.valueOf(o));
             if (m.get("claims") instanceof List<?> l) for (Object o : l) e.claimQueue.add(String.valueOf(o));
+            if (m.get("annex-queue") instanceof List<?> l) for (Object o : l) e.annexQueue.add(String.valueOf(o)); // §49: absent (pre-1.5.14 saves) = no proposals pending
             e.spentToday = m.get("spent-today") instanceof Number n ? n.doubleValue() : 0;
             e.spentDay = m.get("spent-day") instanceof Number n ? n.longValue() : -1;
+            e.soldToday = m.get("sold-today") instanceof Number n ? n.doubleValue() : 0; // §50: absent (pre-1.5.15 saves) = nothing sold yet
+            e.soldDay = m.get("sold-day") instanceof Number n ? n.longValue() : -1;
             e.lastPauseReason = String.valueOf(m.getOrDefault("pause", ""));
             return e;
         }
@@ -410,6 +457,13 @@ public final class NpcFactionStore {
     private static Map<String, Object> cast(Map<?, ?> m) {
         Map<String, Object> out = new LinkedHashMap<>();
         m.forEach((k, v) -> out.put(String.valueOf(k), v));
+        return out;
+    }
+
+    /** §72: deep copy for nested ledger maps (the contributor netting state is a map inside the entry map). */
+    private static Map<String, Object> deepCopy(Map<String, Object> m) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        m.forEach((k, v) -> out.put(k, v instanceof Map<?, ?> sub ? deepCopy(cast(sub)) : v));
         return out;
     }
 

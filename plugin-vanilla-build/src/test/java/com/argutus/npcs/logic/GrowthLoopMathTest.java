@@ -9,7 +9,7 @@ class GrowthLoopMathTest {
 
     private static GrowthLoopMath.Dashboard dash(int citizens, int beds, int foodDays, int unemployed,
                                                  double treasury, double floor, int claims, int cap, boolean deficit) {
-        return new GrowthLoopMath.Dashboard(citizens, beds, foodDays, unemployed, treasury, floor, claims, cap, deficit, false);
+        return new GrowthLoopMath.Dashboard(citizens, beds, foodDays, unemployed, treasury, floor, claims, cap, deficit, false, Integer.MAX_VALUE);
     }
 
     @Test void noClaimPurchaseWhileFoodBelowReserve() {
@@ -172,5 +172,41 @@ class GrowthLoopMathTest {
         assertEquals(350, GrowthLoopMath.reserveFloor(1000, 0.35, 100), 1e-9);
         assertEquals(100, GrowthLoopMath.reserveFloor(100, 0.35, 100), 1e-9);
         assertEquals(50, GrowthLoopMath.foodReserveUnits(5, 2, 5));
+    }
+
+    // ------------------------------------------------------------ §65 runway gate (1.5.23)
+
+    private static GrowthLoopMath.Dashboard dashRunway(int runwayDays) {
+        // A healthy town in every other respect: food at reserve, beds ahead,
+        // some unemployed to absorb, money in hand, above its floor.
+        return new GrowthLoopMath.Dashboard(12, 14, 9, 3, 5000, 500, 3, 10, false, false, runwayDays);
+    }
+
+    @Test void shortRunwayPausesExpansionButKeepsTheIncomeBase() {
+        var plan = GrowthLoopMath.decide(dashRunway(5), true, FactionDirectorMath.Mandate.VICEROY,
+                GrowthLoopMath.Posture.GROW, 15, 5, true, 50, 30);
+        assertTrue(plan.runwayMode(), "the plan is a runway plan");
+        assertFalse(plan.consolidationMode(), "runway mode is not consolidation — the town is above its floor");
+        assertTrue(plan.steps().contains(GrowthLoopMath.Step.ASSIGN_JOBS), "jobs run — they are the income base");
+        assertTrue(plan.steps().contains(GrowthLoopMath.Step.FOUND_STATE_COMPANY), "state companies run — income base");
+        assertFalse(plan.steps().contains(GrowthLoopMath.Step.GROW_POPULATION), "recruitment waits for the buffer");
+        assertFalse(plan.steps().contains(GrowthLoopMath.Step.EXPAND_TERRITORY), "territory waits for the buffer");
+        assertFalse(plan.steps().contains(GrowthLoopMath.Step.QUEUE_INSTITUTION), "institutions wait for the buffer");
+        assertTrue(plan.pauseReasons().stream().anyMatch(r -> r.contains("runway")), "the pause names the runway");
+    }
+
+    @Test void longRunwayLeavesThePlanUntouched() {
+        var plan = GrowthLoopMath.decide(dashRunway(Integer.MAX_VALUE), true, FactionDirectorMath.Mandate.VICEROY,
+                GrowthLoopMath.Posture.GROW, 15, 5, true, 50, 30);
+        assertFalse(plan.runwayMode());
+        assertTrue(plan.steps().contains(GrowthLoopMath.Step.GROW_POPULATION));
+        assertTrue(plan.steps().contains(GrowthLoopMath.Step.QUEUE_INSTITUTION));
+    }
+
+    @Test void runwayGateDisabledAtZeroThreshold() {
+        var plan = GrowthLoopMath.decide(dashRunway(0), true, FactionDirectorMath.Mandate.VICEROY,
+                GrowthLoopMath.Posture.GROW, 15, 5, true, 50, 0);
+        assertFalse(plan.runwayMode(), "a threshold of 0 disables the §65 gate entirely");
+        assertTrue(plan.steps().contains(GrowthLoopMath.Step.GROW_POPULATION));
     }
 }

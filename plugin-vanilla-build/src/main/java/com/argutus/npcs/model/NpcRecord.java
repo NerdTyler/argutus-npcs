@@ -35,6 +35,23 @@ public final class NpcRecord {
     // releaser's UUID + the name they bore at gift time). Blank on every record that
     // was never released; permanent once set (a gift's attribution does not wash off).
     private String giftedBy; private String giftedByName;
+    // §63 (1.5.21): secular tourism — the citizen's live trip (phase "" = home) and the
+    // trip report they may bark on return. Destination facts are snapshotted at departure
+    // so the stay, the verdict and the gazette line never depend on later lookups.
+    private String tourDest; private String tourDestName; private String tourDestFaction; private String tourPhase;
+    private long tourPhaseDay; private int tourTravelDays; private int tourStayDays; private double tourSpent;
+    private String tourDraw; private long tourCooldownUntil; private String tourReport; private long tourReportUntil;
+    // §66 (1.5.24): injury — the persistent MARK (injCount never decreases; it is the
+    // third-strike ledger) plus the live injury being recovered from: days left,
+    // severity, the care path actually received ("" = not injured; HOME / STATION /
+    // STATION_UNSTAFFED / TEMPLE per InjuryMath.Care), the town providing the care
+    // ("" = home town) and the station project serving them ("" unless STATION*).
+    private int injCount; private int injDays; private String injSeverity; private String injCare;
+    private String injCareTown; private String injStation;
+    // §69 (1.5.34): the trip's LODGING assignment, made at arrival and held
+    // for the whole stay: kind "" (unlodged — the trip is byte-identical to
+    // shipped §63) / HOTEL / BNB, plus the house's id (project id / unit id).
+    private String tourLodgeKind; private String tourLodgeId;
 
     public NpcRecord(UUID id, NpcKind kind, NpcRole role, OwnerType ownerType, String ownerId, String name){
         this.id=id; this.kind=kind; this.role=role; this.ownerType=ownerType; this.ownerId=ownerId; this.name=name;
@@ -46,6 +63,11 @@ public final class NpcRecord {
         this.coverHandler=""; this.coverTarget=""; this.coverMission=""; this.coverPlantedDay=-1; this.coverDays=0; this.coverTurned=false;
         this.townId=""; this.liveWorked=false; this.bakerAutoFind=true;
         this.giftedBy=""; this.giftedByName="";
+        this.tourDest=""; this.tourDestName=""; this.tourDestFaction=""; this.tourPhase="";
+        this.tourPhaseDay=-1; this.tourTravelDays=0; this.tourStayDays=0; this.tourSpent=0;
+        this.tourDraw=""; this.tourCooldownUntil=-1; this.tourReport=""; this.tourReportUntil=-1;
+        this.injCount=0; this.injDays=0; this.injSeverity=""; this.injCare=""; this.injCareTown=""; this.injStation="";
+        this.tourLodgeKind=""; this.tourLodgeId="";
     }
     public Map<String,Object> toMap(){
         Map<String,Object> m=new LinkedHashMap<>();
@@ -60,7 +82,12 @@ public final class NpcRecord {
         m.put("partner",partnerId); m.put("sick",sick); m.put("education",education); m.put("playerLineage",playerLineage); m.put("ambassadorTo",ambassadorTo); m.put("marriageRegistered",marriageRegistered); m.put("registeredLineage",registeredLineage); m.put("lineId",lineId); m.put("marriedLineId",marriedLineId); m.put("fosterHost",fosterHost); m.put("fosterStatus",fosterStatus);
         m.put("cover-handler",coverHandler); m.put("cover-target",coverTarget); m.put("cover-mission",coverMission); m.put("cover-planted-day",coverPlantedDay); m.put("cover-days",coverDays); m.put("cover-turned",coverTurned);
         m.put("town",townId); m.put("live-worked",liveWorked); m.put("baker-auto-find",bakerAutoFind);
-        m.put("gifted-by",giftedBy); m.put("gifted-by-name",giftedByName); return m;
+        m.put("gifted-by",giftedBy); m.put("gifted-by-name",giftedByName);
+        m.put("tour-dest",tourDest); m.put("tour-dest-name",tourDestName); m.put("tour-dest-faction",tourDestFaction); m.put("tour-phase",tourPhase);
+        m.put("tour-phase-day",tourPhaseDay); m.put("tour-travel-days",tourTravelDays); m.put("tour-stay-days",tourStayDays); m.put("tour-spent",tourSpent);
+        m.put("tour-draw",tourDraw); m.put("tour-cooldown-until",tourCooldownUntil); m.put("tour-report",tourReport); m.put("tour-report-until",tourReportUntil);
+        m.put("inj-count",injCount); m.put("inj-days",injDays); m.put("inj-severity",injSeverity); m.put("inj-care",injCare); m.put("inj-care-town",injCareTown); m.put("inj-station",injStation);
+        m.put("tour-lodge-kind",tourLodgeKind); m.put("tour-lodge-id",tourLodgeId); return m;
     }
     public static NpcRecord fromMap(Map<String,Object> m){
         NpcRecord r=new NpcRecord(UUID.fromString((String)m.get("id")),
@@ -83,7 +110,15 @@ public final class NpcRecord {
         r.townId=(String)m.getOrDefault("town",""); r.liveWorked=Boolean.TRUE.equals(m.get("live-worked"));
         r.bakerAutoFind=!Boolean.FALSE.equals(m.get("baker-auto-find"));
         // §41: pre-1.5.6 records carry no provenance keys — absent reads blank (never gifted), never an error.
-        r.giftedBy=(String)m.getOrDefault("gifted-by",""); r.giftedByName=(String)m.getOrDefault("gifted-by-name",""); return r;
+        r.giftedBy=(String)m.getOrDefault("gifted-by",""); r.giftedByName=(String)m.getOrDefault("gifted-by-name","");
+        // §63: pre-1.5.21 records carry no tour keys — absent reads as "home, no report", never an error.
+        r.tourDest=(String)m.getOrDefault("tour-dest",""); r.tourDestName=(String)m.getOrDefault("tour-dest-name",""); r.tourDestFaction=(String)m.getOrDefault("tour-dest-faction",""); r.tourPhase=(String)m.getOrDefault("tour-phase","");
+        r.tourPhaseDay=m.get("tour-phase-day") instanceof Number tp?tp.longValue():-1; r.tourTravelDays=m.get("tour-travel-days") instanceof Number tt?tt.intValue():0; r.tourStayDays=m.get("tour-stay-days") instanceof Number ts?ts.intValue():0; r.tourSpent=m.get("tour-spent") instanceof Number tsp?tsp.doubleValue():0;
+        r.tourDraw=(String)m.getOrDefault("tour-draw",""); r.tourCooldownUntil=m.get("tour-cooldown-until") instanceof Number tc?tc.longValue():-1; r.tourReport=(String)m.getOrDefault("tour-report",""); r.tourReportUntil=m.get("tour-report-until") instanceof Number tr?tr.longValue():-1;
+        // §66: pre-1.5.24 records carry no injury keys — absent reads as "never injured", never an error.
+        r.injCount=m.get("inj-count") instanceof Number ic?ic.intValue():0; r.injDays=m.get("inj-days") instanceof Number idy?idy.intValue():0; r.injSeverity=(String)m.getOrDefault("inj-severity",""); r.injCare=(String)m.getOrDefault("inj-care",""); r.injCareTown=(String)m.getOrDefault("inj-care-town",""); r.injStation=(String)m.getOrDefault("inj-station","");
+        // §69: pre-1.5.34 records carry no lodging keys — absent reads as unlodged, never an error.
+        r.tourLodgeKind=(String)m.getOrDefault("tour-lodge-kind",""); r.tourLodgeId=(String)m.getOrDefault("tour-lodge-id",""); return r;
     }
     public UUID id(){return id;} public NpcKind kind(){return kind;} public NpcRole role(){return role;}
     public void setKind(NpcKind v){kind=v;} public void setRole(NpcRole v){role=v;}
@@ -135,4 +170,30 @@ public final class NpcRecord {
     public String giftedByName(){return giftedByName;} public void setGiftedByName(String v){giftedByName=v==null?"":v;}
     /** True while this citizen is a planted agent (cover state live). */
     public boolean isAgent(){return !coverHandler.isBlank() && !coverTarget.isBlank();}
+    public String tourDest(){return tourDest;} public void setTourDest(String v){tourDest=v==null?"":v;}
+    public String tourDestName(){return tourDestName;} public void setTourDestName(String v){tourDestName=v==null?"":v;}
+    public String tourDestFaction(){return tourDestFaction;} public void setTourDestFaction(String v){tourDestFaction=v==null?"":v;}
+    public String tourPhase(){return tourPhase;} public void setTourPhase(String v){tourPhase=v==null?"":v;}
+    public long tourPhaseDay(){return tourPhaseDay;} public void setTourPhaseDay(long v){tourPhaseDay=v;}
+    public int tourTravelDays(){return tourTravelDays;} public void setTourTravelDays(int v){tourTravelDays=v;}
+    public int tourStayDays(){return tourStayDays;} public void setTourStayDays(int v){tourStayDays=v;}
+    public double tourSpent(){return tourSpent;} public void setTourSpent(double v){tourSpent=v;}
+    public String tourDraw(){return tourDraw;} public void setTourDraw(String v){tourDraw=v==null?"":v;}
+    public long tourCooldownUntil(){return tourCooldownUntil;} public void setTourCooldownUntil(long v){tourCooldownUntil=v;}
+    public String tourReport(){return tourReport;} public void setTourReport(String v){tourReport=v==null?"":v;}
+    public long tourReportUntil(){return tourReportUntil;} public void setTourReportUntil(long v){tourReportUntil=v;}
+    /** True while a §63 trip is live (any phase). */
+    public boolean touring(){return !tourPhase.isBlank();}
+    public int injCount(){return injCount;} public void setInjCount(int v){injCount=Math.max(0,v);}
+    public int injDays(){return injDays;} public void setInjDays(int v){injDays=Math.max(0,v);}
+    public String injSeverity(){return injSeverity;} public void setInjSeverity(String v){injSeverity=v==null?"":v;}
+    public String injCare(){return injCare;} public void setInjCare(String v){injCare=v==null?"":v;}
+    public String injCareTown(){return injCareTown;} public void setInjCareTown(String v){injCareTown=v==null?"":v;}
+    public String injStation(){return injStation;} public void setInjStation(String v){injStation=v==null?"":v;}
+    /** §66: currently recovering from an injury (the mark — injCount — outlives this). */
+    public boolean injured(){return injDays>0;}
+    public String tourLodgeKind(){return tourLodgeKind;} public void setTourLodgeKind(String v){tourLodgeKind=v==null?"":v;}
+    public String tourLodgeId(){return tourLodgeId;} public void setTourLodgeId(String v){tourLodgeId=v==null?"":v;}
+    /** §69: this trip holds a lodging room (assigned at arrival, held for the whole stay). */
+    public boolean lodged(){return !tourLodgeKind.isBlank();}
 }

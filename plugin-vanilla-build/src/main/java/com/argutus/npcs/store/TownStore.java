@@ -19,6 +19,16 @@ public final class TownStore {
     private final File file;
     public final Map<String, Map<String, String>> stores = new LinkedHashMap<>();      // ownerKey -> {material, food, plot, cancelMode}
     public final List<Map<String, Object>> projects = new ArrayList<>();              // build projects (active + recent)
+    // §52 (1.5.15): player property books — home units, project escrows, investor positions (PropertyData shapes).
+    public final List<Map<String, Object>> propertyUnits = new ArrayList<>();
+    public final List<Map<String, Object>> propertyEscrows = new ArrayList<>();
+    public final List<Map<String, Object>> propertyPositions = new ArrayList<>();
+    // §56/§57 (1.5.18): industry & union books — stock ledgers, per-day revenue, union locals, server-wide market day state (IndustryData shapes).
+    public final List<Map<String, Object>> industryStock = new ArrayList<>();
+    public final List<Map<String, Object>> industryRevenue = new ArrayList<>();
+    public final List<Map<String, Object>> unionLocals = new ArrayList<>();
+    public final List<Map<String, Object>> marketDay = new ArrayList<>();
+    public final List<Map<String, Object>> townPools = new ArrayList<>(); // §58: per-town §52 asset-pool accounts (requisition compensation)
     public final List<Map<String, Object>> roads = new ArrayList<>();                 // road segments
     public final Map<String, Map<String, Object>> npcCompanies = new LinkedHashMap<>(); // companyId -> bookkeeping
     public final Map<String, Map<String, Integer>> companyStorage = new LinkedHashMap<>(); // companyId -> item -> count
@@ -32,6 +42,15 @@ public final class TownStore {
     public final List<String> events = new ArrayList<>();                              // gazette event log: "epochMillis|type|npc|actor|detail" (capped)
     public String lastDailyDate = "";
     public String lastDecisionsDate = ""; // §46 (1.5.11): watermark for the 16:00 decisions-only Director pass
+    public long lastTourismDay = -1; // §63 (1.5.21): dayIndex the tourism pass last ran for (watermark — daily cycle + decisions passes share it, the pass acts once per day)
+    public long lastHealingDay = -1; // §66 (1.5.24): dayIndex the injury/healing pass last ran for (same watermark discipline as tourism)
+    public long lastVillageDay = -1; // §64 (1.5.22): dayIndex the village pass last ran for (same watermark discipline as tourism)
+    public final Map<String, Integer> townVisitors = new LinkedHashMap<>(); // §63: townId -> lifetime tourist arrivals (the destination's visible draw)
+    public final Map<String, Integer> townGuestNights = new LinkedHashMap<>(); // §69: townId -> lifetime LODGED guest-nights (beside townVisitors, §69 readout)
+    public long tourismLinesDay = -1; // §63: dayIndex tourismLinesToday belongs to (gazette anti-spam cap)
+    public int tourismLinesToday = 0;
+    public String decisionSlotsDate = ""; // §55 (1.5.17): the Detroit date decisionSlotsFired belongs to (rolled by the scheduler tick)
+    public final List<Integer> decisionSlotsFired = new ArrayList<>(); // §55: decisions-only slot hours already fired on decisionSlotsDate — the per-slot once-a-day guard
     public String lastWeeklyTaxDate = "";
     // v1.1 (SPEC SS28): routes/ships/prisoners/requests/plague/caravans/crime + the global day counter.
     public final List<Map<String, Object>> routes = new ArrayList<>();                 // transport routes (all modes)
@@ -82,7 +101,18 @@ public final class TownStore {
         YamlConfiguration y = YamlConfiguration.loadConfiguration(file);
         lastDailyDate = y.getString("last-daily-date", "");
         lastDecisionsDate = y.getString("last-decisions-date", "");
+        decisionSlotsDate = y.getString("decision-slots-date", "");
+        decisionSlotsFired.addAll(y.getIntegerList("decision-slots-fired"));
         lastWeeklyTaxDate = y.getString("last-weekly-tax-date", "");
+        lastTourismDay = y.getLong("last-tourism-day", -1);
+        lastHealingDay = y.getLong("last-healing-day", -1);
+        lastVillageDay = y.getLong("last-village-day", -1);
+        tourismLinesDay = y.getLong("tourism-lines-day", -1);
+        tourismLinesToday = y.getInt("tourism-lines-today", 0);
+        var vsec = y.getConfigurationSection("town-visitors");
+        if (vsec != null) for (String k : vsec.getKeys(false)) townVisitors.put(k, vsec.getInt(k));
+        var gsec = y.getConfigurationSection("town-guest-nights");
+        if (gsec != null) for (String k : gsec.getKeys(false)) townGuestNights.put(k, gsec.getInt(k));
         dayIndex = y.getLong("day-index", 0);
         for (Map<?, ?> m : y.getMapList("routes")) routes.add(cast(m));
         for (Map<?, ?> m : y.getMapList("ships")) ships.add(cast(m));
@@ -116,6 +146,14 @@ public final class TownStore {
             stores.put(s.getOrDefault("owner", ""), s);
         }
         for (Map<?, ?> m : y.getMapList("projects")) projects.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("property-units")) propertyUnits.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("property-escrows")) propertyEscrows.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("property-positions")) propertyPositions.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("industry-stock")) industryStock.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("industry-revenue")) industryRevenue.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("union-locals")) unionLocals.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("market-day")) marketDay.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("town-pools")) townPools.add(cast(m));
         for (Map<?, ?> m : y.getMapList("roads")) roads.add(cast(m));
         for (Map<?, ?> m : y.getMapList("npc-companies")) {
             Map<String, Object> c = cast(m);
@@ -150,7 +188,8 @@ public final class TownStore {
         // capitals are synthesised by the load-path migration, never here.
         for (Map<?, ?> m : y.getMapList("towns")) {
             Town t = Town.fromMap(cast(m));
-            if (!t.id.isBlank() && !t.factionId.isBlank()) towns.add(t);
+            // §64: a FREE village is factionless by design (factionId "") — it must survive the load, or it would vanish every restart.
+            if (!t.id.isBlank() && (!t.factionId.isBlank() || t.village)) towns.add(t);
         }
         for (Map<?, ?> m : y.getMapList("parties")) parties.add(cast(m));
     }
@@ -165,7 +204,16 @@ public final class TownStore {
         YamlConfiguration y = new YamlConfiguration();
         y.set("last-daily-date", lastDailyDate);
         y.set("last-decisions-date", lastDecisionsDate);
+        y.set("decision-slots-date", decisionSlotsDate);
+        y.set("decision-slots-fired", new ArrayList<>(decisionSlotsFired));
         y.set("last-weekly-tax-date", lastWeeklyTaxDate);
+        y.set("last-tourism-day", lastTourismDay);
+        y.set("last-healing-day", lastHealingDay);
+        y.set("last-village-day", lastVillageDay);
+        y.set("tourism-lines-day", tourismLinesDay);
+        y.set("tourism-lines-today", tourismLinesToday);
+        for (var e : townVisitors.entrySet()) y.set("town-visitors." + e.getKey(), e.getValue());
+        for (var e : townGuestNights.entrySet()) y.set("town-guest-nights." + e.getKey(), e.getValue());
         y.set("day-index", dayIndex);
         y.set("routes", routes);
         y.set("ships", ships);
@@ -187,6 +235,14 @@ public final class TownStore {
         for (var e : lines.entrySet()) for (var f : e.getValue().entrySet()) y.set("lines." + e.getKey() + "." + f.getKey(), f.getValue());
         y.set("stores", new ArrayList<>(stores.values()));
         y.set("projects", projects);
+        y.set("property-units", propertyUnits);
+        y.set("property-escrows", propertyEscrows);
+        y.set("property-positions", propertyPositions);
+        y.set("industry-stock", industryStock);
+        y.set("industry-revenue", industryRevenue);
+        y.set("union-locals", unionLocals);
+        y.set("market-day", marketDay);
+        y.set("town-pools", townPools);
         y.set("roads", roads);
         y.set("npc-companies", new ArrayList<>(npcCompanies.values()));
         y.set("memorials", memorials);
