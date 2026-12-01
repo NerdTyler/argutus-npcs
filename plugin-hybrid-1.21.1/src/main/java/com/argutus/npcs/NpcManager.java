@@ -100,6 +100,7 @@ public final class NpcManager implements Listener {
     private final Set<String> unionPremiumMissedToday = new HashSet<>();
     private final Map<String, Integer> councilPremiumCache = new HashMap<>();
     private int currentSlotHour = 4;
+    private final com.argutus.npcs.hook.MmoHook mmo; // §M (1.5.36, N-1): ArgutusMmo quest poster seams
     private final com.argutus.npcs.hook.FactionsSubSeams factionsSubSeams;
     private final com.argutus.npcs.hook.CrownSubSeams crownSubSeams;
     // §42 (1.5.7): the shared site survey (capital seeding + §36 town
@@ -128,6 +129,7 @@ public final class NpcManager implements Listener {
         this.factions = factions;
         this.companies = companies;
         this.faith = faith;
+        this.mmo = new com.argutus.npcs.hook.MmoHook(plugin.getLogger());
         this.crown = new com.argutus.npcs.hook.CrownHook(plugin.getLogger());
         this.justice = new com.argutus.npcs.hook.JusticeHook(plugin.getLogger());
         this.esp = new com.argutus.npcs.store.EspionageStore(plugin.getDataFolder());
@@ -213,6 +215,7 @@ public final class NpcManager implements Listener {
     public FactionsHook factions() { return factions; }
     public CompaniesHook companies() { return companies; }
     public FaithHook faith() { return faith; }
+    public com.argutus.npcs.hook.MmoHook mmo() { return mmo; }
     public com.argutus.npcs.hook.CrownHook crown() { return crown; }
     public com.argutus.npcs.hook.JusticeHook justice() { return justice; }
     public com.argutus.npcs.store.EspionageStore espionage() { return esp; }
@@ -228,6 +231,7 @@ public final class NpcManager implements Listener {
     public PriceBackupStore priceBackup() { return priceBackup; }
     public Random rng() { return random; }
     public TownStore town() { return town; }
+
     public NpcFactionStore phase9() { return phase9; }
     public Collection<NpcRecord> records() { return records.values(); }
 
@@ -298,7 +302,7 @@ public final class NpcManager implements Listener {
     public java.util.List<com.argutus.npcs.hook.RetryableHook> retryableHooks() {
         return java.util.List.of(factions, companies, faith, crown, justice, artifacts,
                 military, tradition, core, citizenInvestor.market(),
-                vaultEconomy, factionsSubSeams, crownSubSeams, marketPrices, divinityTrade);
+                vaultEconomy, factionsSubSeams, crownSubSeams, marketPrices, divinityTrade, mmo);
     }
 
     /**
@@ -2413,6 +2417,7 @@ public final class NpcManager implements Listener {
             }
         }
         settleBackupMarket(); // §51 (1.5.15): no-ops unless an outage's ledger awaits a recovered market
+        villages.discoverAllPlayers(); // §64.10 (1.5.37): the discovery backstop sweep — watermark-free, throttled per player/chunk/day (VillageDiscoveryMath); the arrival events below are the primary trigger
         maybeBark();
     }
 
@@ -4927,6 +4932,9 @@ public final class NpcManager implements Listener {
         // §60 (1.5.19): citizen maintenance — completed buildings checked against their recorded
         // block maps; each town's own crew repairs real damage from the town material chest.
         if (capitalAi) townMaintenancePass(f);
+        // §M/IA-2 (1.5.36, N-1): NPC factions post needs-driven quests under
+        // the capital-AI gate, their budget law the reserve floor (as contracts).
+        if (capitalAi) directorQuestPass(f, null, entry);
         // Feudal flavor (light touch): note fief pressure in the log when claims outgrow the capital.
         if (gov.equals("feudal") && f.claimCount() >= 6) {
             NpcFactionStore.logFaction(entry, town.dayIndex, "Feudal note: outlying claims are held as fiefs of the capital (flavor bookkeeping; full fief splintering is a later wave).");
@@ -5034,6 +5042,10 @@ public final class NpcManager implements Listener {
         // §60 (1.5.19): citizen maintenance — completed buildings checked against their recorded
         // block maps; each town's own crew repairs real damage from the town material chest.
         if (capitalAi && mandate != FactionDirectorMath.Mandate.ADVISOR) townMaintenancePass(f);
+        // §M/IA-2 (1.5.36, N-1): the Director quest pass — needs-driven quest
+        // posting on the SAME gates as its material contracts (capital AI,
+        // mandate above ADVISOR, directorCanSpend inside the pass).
+        if (capitalAi && mandate != FactionDirectorMath.Mandate.ADVISOR) directorQuestPass(f, entry, null);
         // STEWARD standing orders: wage-shortfall alert + request auto-approve under the value cap.
         if (capitalAi && (mandate == FactionDirectorMath.Mandate.STEWARD || mandate == FactionDirectorMath.Mandate.VICEROY)) {
             long unpaid = citizensOf(f.id()).stream().filter(r -> r.unpaidDays() > 0).count();
@@ -9084,6 +9096,43 @@ public final class NpcManager implements Listener {
         return out;
     }
 
+    // ------------------------------------------------------------ §64.10 village discovery triggers (1.5.37)
+    // Discovery is event-driven: arriving in a village registers it when the
+    // player arrives (§64.3's promise), not at the daily beat's 04:00 snapshot.
+    // Every handler funnels into the one throttled VillageManager.discover*
+    // path; the per-minute sweep in minuteTick is the standing backstop.
+
+    /** A player logging in already standing in a village discovers it at the door. */
+    @EventHandler
+    public void onJoinVillageDiscovery(org.bukkit.event.player.PlayerJoinEvent e) {
+        villages.discoverForPlayer(e.getPlayer());
+    }
+
+    /** Walking in: only a chunk-boundary crossing can enter new scan ground. Judged at the DESTINATION — during the event the player still stands at the from-position. */
+    @EventHandler
+    public void onMoveVillageDiscovery(org.bukkit.event.player.PlayerMoveEvent e) {
+        org.bukkit.Location to = e.getTo();
+        if (to == null) return;
+        org.bukkit.Location from = e.getFrom();
+        if (!VillageDiscoveryMath.chunkChanged(from.getBlockX() >> 4, from.getBlockZ() >> 4,
+                to.getBlockX() >> 4, to.getBlockZ() >> 4)) return;
+        villages.discoverAt(e.getPlayer(), to);
+    }
+
+    /** Teleports (incl. portals) arrive without a move event — same discovery, judged at the destination. */
+    @EventHandler
+    public void onTeleportVillageDiscovery(org.bukkit.event.player.PlayerTeleportEvent e) {
+        org.bukkit.Location to = e.getTo();
+        if (to == null) return;
+        villages.discoverAt(e.getPlayer(), to);
+    }
+
+    /** A respawn at a village bed discovers the village — judged at the respawn point, not the death point. */
+    @EventHandler
+    public void onRespawnVillageDiscovery(org.bukkit.event.player.PlayerRespawnEvent e) {
+        villages.discoverAt(e.getPlayer(), e.getRespawnLocation());
+    }
+
     /** Login notice: once per open ballot per member (§25.10 — one notice, no nagging). */
     @EventHandler
     public void onJoinBallotNotice(org.bukkit.event.player.PlayerJoinEvent e) {
@@ -12145,6 +12194,337 @@ public final class NpcManager implements Listener {
                     && citizensOf(f.id()).stream().anyMatch(r -> r.role() == NpcRole.TEACHER);
             if (school) feedTradition(f.id(), "school_days", 1, npcF);
         }
+    }
+
+
+    // ------------------------------------------------------------ §M quests (1.5.36, patch N-1: IA-2 + N-2)
+
+    /** Config: the quests block's family toggles as the pure selector's set. */
+    private java.util.Set<String> questEnabledFamilies() {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (var f : com.argutus.npcs.logic.QuestNeedsMath.Family.values())
+            if (plugin.getConfig().getBoolean("quests.families." + f.name().toLowerCase(), true)) out.add(f.name());
+        return out;
+    }
+
+    private double questReward(com.argutus.npcs.logic.QuestNeedsMath.Family f) {
+        double def = switch (f) {
+            case C1 -> 100; case C2 -> 150; case C3 -> 120; case C4 -> 200; case C5 -> 200; case F1 -> 200;
+        };
+        return plugin.getConfig().getDouble("quests.reward-" + f.name().toLowerCase(), def);
+    }
+
+    /** A town's quest-relevant state, snapshotted from the same reads the Director already judges. */
+    private com.argutus.npcs.logic.QuestNeedsMath.Needs questNeedsFor(FactionsHook.FactionInfo f) {
+        var dash = dashboardFor(f, phase9.isNpcFaction(f.id().toString()));
+        int injured = 0; boolean guardPressure = false;
+        for (NpcRecord r : citizensOf(f.id())) {
+            if (r.injured()) { injured++; if (r.role() == NpcRole.GUARD) guardPressure = true; }
+        }
+        if (!guardPressure) guardPressure = town.grievances.stream().anyMatch(g -> g.startsWith(f.id() + "|"));
+        UUID pilgrim = null;
+        for (NpcRecord r : citizensOf(f.id())) if (pilgrimActive(r.id())) { pilgrim = r.id(); break; }
+        boolean atWar = false;
+        if (factions.available()) for (var other : factions.allFactions())
+            if (!other.id().equals(f.id()) && factions.atWarBetween(f.id(), other.id())) { atWar = true; break; }
+        String bossId = plugin.getConfig().getString("quests.c5-boss-id", "");
+        boolean stockNeed = injured > 0 && plugin.getConfig().getBoolean("quests.c1-stock-need-on-injury", true);
+        return new com.argutus.npcs.logic.QuestNeedsMath.Needs(injured, guardPressure,
+                dash.foodDays(), plugin.getConfig().getInt("director.food-reserve-days", 5),
+                stockNeed, pilgrim, atWar, bossId, mmo.encounterSourceExists(bossId), questEnabledFamilies());
+    }
+
+    /**
+     * §M/IA-2 (1.5.36) THE DIRECTOR QUEST PASS — runs inside the Director's
+     * existing pass cadence (runPlayerDirector + runNpcFactionDirector,
+     * beside the §50/§56/§58/§60 passes, under capital-AI + mandate gates
+     * judged by the callers). Needs→family selection is the pure
+     * QuestNeedsMath; every coin is judged through directorCanSpend
+     * exactly like material contracts (NPC factions: the reserve floor,
+     * as with their contracts), ADDITIONALLY through
+     * MmoHook.questPostingAllowed BEFORE any escrow moves, and the
+     * whole pass suspends under the §65.5 runway rule — the same check
+     * the §72 bonus beat suspends on (QuestNeedsMath.suspended over the
+     * dashboard runway). One quest per faction per pass, and never a
+     * duplicate of a live board row with the same description.
+     */
+    private void directorQuestPass(FactionsHook.FactionInfo f, NpcFactionStore.DirectorEntry entry,
+                                   NpcFactionStore.FactionEntry npcEntry) {
+        if (!plugin.getConfig().getBoolean("quests.enabled", true)
+                || !plugin.getConfig().getBoolean("quests.director-posting", true)) return;
+        if (!companies.available() || !mmo.available()) return;
+        Town town = towns.capitalOf(f.id());
+        if (town == null || town.dissolved) return;
+        var dash = dashboardFor(f, npcEntry != null);
+        int runwayThreshold = plugin.getConfig().getInt("director.sustainability-runway-days", 30);
+        if (com.argutus.npcs.logic.QuestNeedsMath.suspended(dash.runwayDays(), runwayThreshold)) return; // §65.5: wages, food, housing outrank adventure
+        var needs = questNeedsFor(f);
+        var famOpt = com.argutus.npcs.logic.QuestNeedsMath.select(needs);
+        if (famOpt.isEmpty()) return;
+        var fam = famOpt.get();
+        double reward = questReward(fam);
+        if (!com.argutus.npcs.logic.QuestPostFlow.rewardPostable(reward)) return;
+        // Dedupe: a live row with this exact description already carries the need.
+        String desc = com.argutus.npcs.logic.QuestNeedsMath.description(fam, town.name);
+        for (var ct : companies.openContracts())
+            if (desc.equals(ct.description()) && f.id().equals(ct.posterId())) return;
+        boolean directorGate = entry != null ? directorCanSpend(entry, reward)
+                : dash.treasury() - reward >= dash.reserveFloor();
+        boolean moduleAllowed = mmo.questPostingAllowed(f.id(), "TOWN", reward); // IA-5 caps — BEFORE escrow moves
+        if (!com.argutus.npcs.logic.QuestPostFlow.mayWithdraw(true, false, directorGate, moduleAllowed)) return;
+        String err = postQuestEscrowed(f, town, fam, reward, needs, "TOWN");
+        if (err == null) {
+            if (entry != null) {
+                entry.spentToday += reward;
+                NpcFactionStore.logActivity(entry, this.town.dayIndex, "POST_QUEST", reward,
+                        "Quest: " + fam.name() + " (" + fam.label() + ") for " + town.name, "-", "-");
+            } else if (npcEntry != null) {
+                NpcFactionStore.logFaction(npcEntry, this.town.dayIndex,
+                        "Posted a quest: " + fam.name() + " (" + fam.label() + ") for " + town.name + " — " + (long) reward + " escrowed from the treasury.");
+            }
+        }
+    }
+
+    /**
+     * The ONE quest posting flow (Director + ruler share it): escrow is
+     * withdrawn from the town's faction treasury first (the Director
+     * contract rail), the contract posts (C1 as a DELIVERY to the town's
+     * designated store chest, everything else SERVICE), then the module
+     * registers the objective. A registerQuest refusal unwinds exactly
+     * as QuestPostFlow.onRegister rules: cancel the OPEN contract +
+     * refund the escrow to the treasury. Returns null on success, else
+     * the refusal line (with every coin already refunded).
+     */
+    private String postQuestEscrowed(FactionsHook.FactionInfo f, Town town,
+                                     com.argutus.npcs.logic.QuestNeedsMath.Family fam, double reward,
+                                     com.argutus.npcs.logic.QuestNeedsMath.Needs needs, String giverKind) {
+        String desc = com.argutus.npcs.logic.QuestNeedsMath.description(fam, town.name);
+        if (!mmo.questFamilyKnown(fam.name())) return "The module does not know the " + fam.name() + " family.";
+        if (!factions.treasuryWithdraw(f.id(), reward)) return "The treasury cannot cover " + (long) reward + ".";
+        UUID contractId;
+        if (fam == com.argutus.npcs.logic.QuestNeedsMath.Family.C1) {
+            String item = plugin.getConfig().getString("quests.c1-item", "PAPER");
+            int amount = Math.max(1, plugin.getConfig().getInt("quests.c1-amount", 16));
+            if (needs != null && needs.foodDays() < needs.foodReserveDays() && !needs.stockNeed()) {
+                item = plugin.getConfig().getString("quests.c1-food-item", "BREAD");
+            }
+            contractId = companies.postDeliveryContract("FACTION", f.id(), f.name(), f.governmentId(),
+                    item, amount, desc, reward, plugin.getConfig().getLong("quests.expiry-hours", 72));
+            if (contractId != null) stampDirectorContract(contractId, f, flavorStoreEntry(item));
+        } else {
+            contractId = companies.postServiceContract("FACTION", f.id(), f.name(), f.governmentId(), desc, reward, plugin.getConfig().getLong("quests.expiry-hours", 72));
+        }
+        if (contractId == null) { factions.treasuryDeposit(f.id(), reward); return "The board refused the posting — escrow refunded."; }
+        var spec = questSpecFor(f, town, fam, needs);
+        boolean registered = mmo.registerQuest(fam.name(), contractId, f.id(), giverKind, null, spec);
+        switch (com.argutus.npcs.logic.QuestPostFlow.onRegister(registered, true)) {
+            case KEEP -> { return null; }
+            case CANCEL_AND_REFUND -> {
+                companies.cancelOpenContract(contractId);
+                factions.treasuryDeposit(f.id(), reward);
+                return "The module refused the quest — contract cancelled, escrow refunded to the treasury.";
+            }
+            default -> { factions.treasuryDeposit(f.id(), reward); return "The module refused the quest — escrow refunded."; }
+        }
+    }
+
+    private java.util.Map<String, String> questSpecFor(FactionsHook.FactionInfo f, Town town,
+                                                       com.argutus.npcs.logic.QuestNeedsMath.Family fam,
+                                                       com.argutus.npcs.logic.QuestNeedsMath.Needs needs) {
+        int radius = plugin.getConfig().getInt("quests.c2-radius", 48);
+        int count = plugin.getConfig().getInt("quests.c2-count", 12);
+        if (fam == com.argutus.npcs.logic.QuestNeedsMath.Family.C3) {
+            radius = plugin.getConfig().getInt("quests.c3-radius", 16); // C3 point: the town centre (no designated guard-post point is read — see SPEC 1.5.36)
+        }
+        if (fam == com.argutus.npcs.logic.QuestNeedsMath.Family.C4) radius = plugin.getConfig().getInt("quests.c4-radius", 32);
+        if (fam == com.argutus.npcs.logic.QuestNeedsMath.Family.F1) count = plugin.getConfig().getInt("quests.f1-count", 3);
+        String item = plugin.getConfig().getString("quests.c1-item", "PAPER");
+        int amount = Math.max(1, plugin.getConfig().getInt("quests.c1-amount", 16));
+        UUID pilgrim = needs == null ? null : needs.pilgrimCitizen();
+        String bossId = needs == null ? plugin.getConfig().getString("quests.c5-boss-id", "") : needs.bossId();
+        return com.argutus.npcs.logic.QuestNeedsMath.spec(fam, town.centerRef, radius, count, pilgrim, item, amount, bossId, f.id());
+    }
+
+    // ------------------------------------------------------------ ruler manual posting (IA-2, second door)
+
+    /** The town a ruler's quest panel serves: the player's own capital town. */
+    private Town rulerTown(FactionsHook.FactionInfo f) { return f == null ? null : towns.capitalOf(f.id()); }
+
+    /** Text lines for /town quest (no family arg): the families, the town's state against them, and the posting rule. One provider — the GUI panel renders the same facts. */
+    public java.util.List<String> questPanelLines(Player p) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) { out.add("§cYou are in no faction."); return out; }
+        Town town = rulerTown(f);
+        if (town == null) { out.add("§cYour faction has no capital town to commission from."); return out; }
+        boolean leader = f.leader() != null && f.leader().equals(p.getUniqueId());
+        out.add("§eIssue commission — by decree of " + f.name() + " §7(" + town.name + ")");
+        out.add("§7Only the faction leader commissions in the faction's name. " + (leader ? "§aThat is you." : "§cThat is not you."));
+        var needs = questNeedsFor(f);
+        for (var fam : com.argutus.npcs.logic.QuestNeedsMath.Family.values()) {
+            if (fam == com.argutus.npcs.logic.QuestNeedsMath.Family.C5 || fam == com.argutus.npcs.logic.QuestNeedsMath.Family.F1) continue;
+            boolean applicable = com.argutus.npcs.logic.QuestNeedsMath.manualApplicable(fam, needs);
+            out.add("§7" + fam.name() + " " + fam.label() + ": §f" + (applicable ? "applicable to " + town.name + "'s state" : "not applicable now")
+                    + " §7· default reward §f" + (long) questReward(fam));
+        }
+        out.add("§7Post with /town quest post <family> <reward> — escrow leaves the town treasury at posting; module caps bind.");
+        return out;
+    }
+
+    /**
+     * Ruler manual posting (IA-2): the leader of the town's faction —
+     * and only the leader — commissions C1/C2/C3/C4 as applicable to
+     * the town's state. NOT Director-capped (the leader's own call);
+     * the module's caps (questPostingAllowed) and the treasury balance
+     * bind. Same post+register+refund-on-refusal flow as the Director.
+     * Returns null on success, else the refusal line.
+     */
+    public String postManualQuest(Player p, String familyCode, double reward) {
+        if (!plugin.getConfig().getBoolean("quests.enabled", true)) return "Quests are disabled in config.";
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) return "You are in no faction.";
+        if (f.leader() == null || !f.leader().equals(p.getUniqueId())) return "Only the leader of " + f.name() + " commissions in the faction's name.";
+        Town town = rulerTown(f);
+        if (town == null) return "Your faction has no capital town to commission from.";
+        var fam = com.argutus.npcs.logic.QuestNeedsMath.Family.byCode(familyCode);
+        if (fam == null) return "Unknown quest family '" + familyCode + "'. Families: C1, C2, C3, C4.";
+        if (!questEnabledFamilies().contains(fam.name())) return "The " + fam.name() + " family is disabled in config.";
+        var needs = questNeedsFor(f);
+        if (!com.argutus.npcs.logic.QuestNeedsMath.manualApplicable(fam, needs))
+            return fam.name() + " (" + fam.label() + ") is not applicable to " + town.name + "'s state right now.";
+        if (!com.argutus.npcs.logic.QuestPostFlow.rewardPostable(reward)) return "Reward must be a positive amount.";
+        if (!companies.available()) return "ArgutusCompanies is not available — there is no board to post on.";
+        if (!mmo.available()) return "ArgutusMmo is not available — no module judges quests.";
+        boolean moduleAllowed = mmo.questPostingAllowed(f.id(), "TOWN", reward); // module caps — BEFORE escrow moves
+        boolean treasuryCovers = f.treasuryBalance() >= reward;
+        if (!com.argutus.npcs.logic.QuestPostFlow.mayWithdrawManual(true, moduleAllowed, treasuryCovers))
+            return !moduleAllowed ? "The module refuses this posting (per-quest cap / daily quest budget)."
+                    : "The treasury cannot cover " + (long) reward + ".";
+        return postQuestEscrowed(f, town, fam, reward, needs, "TOWN");
+    }
+
+    // ------------------------------------------------------------ N-2: the pilgrim read (read-only, reflection-friendly)
+
+    /**
+     * Faith's citizen PilgrimState for one citizen, read reflectively
+     * through Faith's own public shape (ArgutusFaith#manager →
+     * FaithManager#data → FaithData#pilgrim("C:<uuid>")). Null when
+     * Faith is absent or holds no state — the read never invents one.
+     */
+    private Object faithPilgrimState(UUID citizenId) {
+        try {
+            var fp = Bukkit.getPluginManager().getPlugin("ArgutusFaith");
+            if (fp == null || !fp.isEnabled()) return null;
+            Object fmgr = fp.getClass().getMethod("manager").invoke(fp);
+            if (fmgr == null) return null;
+            Object data = fmgr.getClass().getMethod("data").invoke(fmgr);
+            if (data == null) return null;
+            return data.getClass().getMethod("pilgrim", String.class).invoke(data, "C:" + citizenId);
+        } catch (ReflectiveOperationException | RuntimeException e) { return null; }
+    }
+
+    private static String pilgrimField(Object state, String method) {
+        if (state == null) return "";
+        try {
+            Object v = state.getClass().getMethod(method).invoke(state);
+            return v == null ? "" : String.valueOf(v);
+        } catch (ReflectiveOperationException | RuntimeException e) { return ""; }
+    }
+
+    private static boolean pilgrimFlag(Object state, String method) {
+        return "true".equals(pilgrimField(state, method));
+    }
+
+    /** The citizen's open PILGRIMAGE filing on the /npc requests board (§F13.4), or null. */
+    private java.util.Map<String, Object> pilgrimageFiling(UUID citizenId) {
+        if (citizenId == null) return null;
+        for (var q : town.citizenRequests)
+            if ("PILGRIMAGE".equals(String.valueOf(q.get("kind"))) && citizenId.toString().equals(String.valueOf(q.get("npc")))) return q;
+        return null;
+    }
+
+    /**
+     * N-2: is this citizen's pilgrimage IN PROGRESS — granted and on
+     * the road under Faith's §F13.4 citizen transit (citizenPhase
+     * OUTBOUND/STAY/RETURN, or the journey status ACTIVE)? A mere
+     * filing on the requests board is NOT progress (named in SPEC
+     * 1.5.36): the citizen has not departed until Faith sends them.
+     */
+    public boolean pilgrimActive(UUID citizenId) {
+        if (citizenId == null) return false;
+        Object st = faithPilgrimState(citizenId);
+        if (st == null) return false;
+        if (!pilgrimField(st, "citizenPhase").isBlank()) return true;
+        return pilgrimFlag(st, "active");
+    }
+
+    /**
+     * N-2: the pilgrim's live position as "world;x;y;z", or null.
+     * HONEST SHAPE: citizen pilgrims travel as abstract §F13.4 transit
+     * (a phase + day counts in Faith's record) — there is no embodied
+     * walking position to report while on the road, so this returns
+     * the citizen's live entity position when an entity is embodied
+     * here, and null otherwise (never a fabricated interpolation).
+     */
+    public String pilgrimPosition(UUID citizenId) {
+        if (citizenId == null) return null;
+        for (var e : entityToRecord.entrySet()) {
+            if (!citizenId.equals(e.getValue())) continue;
+            var ent = Bukkit.getEntity(e.getKey());
+            if (ent == null) return null;
+            var loc = ent.getLocation();
+            return loc.getWorld().getName() + ";" + loc.getBlockX() + ";" + loc.getBlockY() + ";" + loc.getBlockZ();
+        }
+        return null;
+    }
+
+    /**
+     * N-2: the pilgrimage destination as "world;x;y;z" — the dest
+     * temple's locRef from Faith's registry (the current leg's temple,
+     * circuit-aware via PilgrimState#currentDest). Falls back to the
+     * filed request's site LABEL when no Faith state exists yet (a
+     * label, not a position — named in SPEC 1.5.36); null when neither.
+     */
+    public String pilgrimDestination(UUID citizenId) {
+        if (citizenId == null) return null;
+        Object st = faithPilgrimState(citizenId);
+        if (st != null) {
+            try {
+                Object destId = st.getClass().getMethod("currentDest").invoke(st);
+                if (destId != null) {
+                    var fp = Bukkit.getPluginManager().getPlugin("ArgutusFaith");
+                    Object fmgr = fp.getClass().getMethod("manager").invoke(fp);
+                    Object data = fmgr.getClass().getMethod("data").invoke(fmgr);
+                    Object temples = data.getClass().getField("temples").get(data);
+                    if (temples instanceof java.util.Map<?, ?> tm) {
+                        Object temple = tm.get(destId);
+                        if (temple != null) {
+                            Object loc = temple.getClass().getMethod("locRef").invoke(temple);
+                            if (loc != null && !String.valueOf(loc).isBlank()) return String.valueOf(loc);
+                        }
+                    }
+                }
+            } catch (ReflectiveOperationException | RuntimeException ignored) {}
+        }
+        var filing = pilgrimageFiling(citizenId);
+        if (filing != null) {
+            String site = String.valueOf(filing.getOrDefault("site", ""));
+            return site.isBlank() ? null : site;
+        }
+        return null;
+    }
+
+    /**
+     * N-2: has the pilgrim ARRIVED at the destination? Truthful read
+     * of Faith's transit: the STAY phase IS arrival (outbound days
+     * elapsed, the citizen is at the dest temple), and citizenRiteDone
+     * marks the rite performed there. OUTBOUND/RETURN are not arrival.
+     */
+    public boolean pilgrimArrived(UUID citizenId) {
+        if (citizenId == null) return false;
+        Object st = faithPilgrimState(citizenId);
+        if (st == null) return false;
+        return "STAY".equals(pilgrimField(st, "citizenPhase")) || pilgrimFlag(st, "citizenRiteDone");
     }
 
 }
