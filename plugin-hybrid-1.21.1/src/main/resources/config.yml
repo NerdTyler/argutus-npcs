@@ -417,6 +417,39 @@ espionage:
   fascist-loyalty-bonus: 0.10      # Fascist National Unity: citizen-loyalty exposure bonus added to sweep catch chance
   support-attribution-agent-mult: 0.5 # a WORKER+ agent inside the target halves "support opposition" attribution risk (§25.9 seam)
 
+quests:                            # §M/IA-2 (1.5.36, N-1) — cities give quests: the Director posts needs-driven
+                                   # quest families onto the Companies board (ArgutusMmo judges objectives and
+                                   # pays class XP); the ruler may commission manually. Rewards are escrow from
+                                   # the TOWN treasury at posting. All numbers are design defaults (MMO S10).
+  enabled: true                    # master switch for quest posting (Director + ruler)
+  director-posting: true           # the Director's autonomous needs-driven pass (ruler posting unaffected)
+  expiry-hours: 72                 # board expiry for quest contracts (§50.1's 72h discipline)
+  reward-c1: 100                   # per-family Director/ruler-default rewards (the module's IA-5 caps bind: 1000/quest)
+  reward-c2: 150
+  reward-c3: 120
+  reward-c4: 200
+  reward-c5: 200
+  reward-f1: 200
+  c1-item: "PAPER"                 # C1 supply-the-house: flavour-scale stock item (bandages for the hospital)
+  c1-food-item: "BREAD"            # C1 when the need is food-days: the food item instead
+  c1-amount: 16                    # C1 quantity — a single stack family at flavour scale, never procurement
+  c1-stock-need-on-injury: true    # injuries raise a hospital stock need (C1) alongside the C2 threat read
+  c2-radius: 48                    # C2 clear-the-threat: hostile kills counted within this radius of the town centre
+  c2-count: 12                     # C2 kill count
+  c3-radius: 16                    # C3 guard-the-post: presence radius around the post point (the town centre)
+  c4-radius: 32                    # C4 escort-the-pilgrim: the escort must be within this radius at arrival
+  f1-count: 3                      # F1 war service: credited enemy kills (poster = the NPC faction at war)
+  c5-boss-id: ""                   # C5 boss bounty: the designated site boss id; blank = none designated.
+                                   # C5 posts ONLY when ArgutusMmo.encounterSourceExists(boss-id) answers true
+                                   # (honest dormant: no encounter sources exist yet, so C5 posts nothing).
+  families:                        # per-family toggles
+    c1: true
+    c2: true
+    c3: true
+    c4: true
+    c5: true
+    f1: true
+
 director:
   reserve-ratio: 0.25              # player-faction Director reserve floor = max(flat floor, treasury x this)
   reserve-floor: 100               # flat reserve floor component
