@@ -9837,7 +9837,8 @@ NOT faction stores unless the existing designation rails pick one.
 
 EVERY village registers as an independent VILLAGE-tier town on
 discovery — by the formation survey or by a player walking in
-(VillageManager.discoverNearPlayers, once per player per day).
+(VillageManager discovery, §64.10: event-driven on arrival,
+throttled to one scan per player per chunk per day).
 The town record carries factionId "" (no allegiance), a
 deterministic seeded name (§48 pool machinery), the bell as its
 center, and a village-stock record: beds, houses, bed refs, the
@@ -10116,6 +10117,70 @@ resources/config.yml (villages: section), pom.xml + plugin.yml
 baseline + 31 new), both trees. Staged to staged-villages/ with
 SHA256SUMS.txt. Nothing deployed, no server restarted, no
 GitHub push.
+
+### 64.10 The discovery trigger (NPCs 1.5.37 / 1.5.37-hybrid1, 2026-11-30 — Tyler: "Fix the trigger.")
+
+THE DEFECT (investigated 2026-11-30): as shipped in 1.5.22,
+discovery ran only inside dailyVillages() — day-watermarked,
+watermark stamped before the body — so it fired exactly once a
+day at ~04:00, snapshotting whoever was online and standing in
+a village at that second. §64.3 promised registration "by a
+player walking in"; no arrival surface existed. A real village
+(bell at -308, 67, 556, vanilla — 12 beds, ~11 villagers) went
+unregistered through the only sweep ever run because nobody
+was online at 04:00.
+
+THE SETTLEMENT (named call): discovery is EVENT-DRIVEN with a
+minute backstop — combination (d), with the backstop on the
+per-minute tick rather than the Director decisions pass. The
+decisions pass is contractually decisions-only
+(DecisionCadenceMath's beat table bounds what its body may
+reach); a world scan is not a Director decision and does not
+belong inside that contract. The minute tick already exists as
+the plugin's minute cadence and gives a finer backstop
+(≤ 60 s) than the hourly pass would.
+
+- TRIGGERS (NpcManager, all funnelling into the one throttled
+  VillageManager path): PlayerJoinEvent (a player in a village
+  at login registers it — the join is the arrival),
+  PlayerMoveEvent on a chunk-boundary crossing only, judged at
+  the DESTINATION (during the event the player still stands at
+  the from-position), PlayerTeleportEvent (portals/teleports
+  arrive without a move event), PlayerRespawnEvent judged at
+  the respawn point. Backstop: minuteTick calls
+  VillageManager.discoverAllPlayers() every minute — covers
+  players already online when the plugin enables and any
+  arrival shape not listed.
+- THROTTLE (NEW logic/VillageDiscoveryMath, pure): one scan
+  per player per chunk per day. shouldScan re-arms on a new
+  chunk (the walk-in) or a new day; a repeat of the same chunk
+  the same day does not even run the tile-entity sweep. A scan
+  that throws leaves the player unmarked — a failed look never
+  spends the day. Marks are in-memory; a restart re-arms.
+- THE SPLIT: dailyVillages() no longer calls discovery. The
+  watermark guards only the daily duties (stock rescan, census
+  refill, leaning recomputes, church + culture, force
+  tracking), byte-for-byte as shipped. Discovery never
+  consults lastVillageDay — VillageDiscoveryMath's signature
+  takes no watermark input, and that absence is the pin.
+- UNCHANGED: registerVillage and its dedupe law (no new
+  village within two footprints of an existing town center),
+  the gazette shape ("found by <name>"), the formation-survey
+  path, and every other §64 behaviour (leaning vectors,
+  annexation, culture, church).
+
+FILES: NEW logic/VillageDiscoveryMath.java; MODIFIED
+VillageManager.java (discoverForPlayer/discoverAt/
+discoverAllPlayers + throttle marks; discovery removed from
+the daily beat), NpcManager.java (four @EventHandler arrival
+handlers + the minuteTick backstop call), pom.xml + plugin.yml
+(1.5.37 / 1.5.37-hybrid1). NEW TESTS logic/
+VillageDiscoveryMathTest.java (7 cases) + VillageDiscovery
+SeamTest.java (2 cases: manager surfaces + one @EventHandler
+per arrival shape). Tests: 1085/1085 per variant (1076
+baseline + 9 new), both trees. Staged to staged-villagefix/
+with SHA256SUMS.txt. Nothing deployed, no server restarted,
+no GitHub push.
 
 ## 65. Sustainability (NPCs 1.5.23 / 1.5.23-hybrid1, 2026-11-29, STAGED not deployed)
 
@@ -13462,3 +13527,136 @@ Sources byte-identical across variants except plugin.yml
   oneTownCannotGainASecondSeatViaDesignation; the
   seatStandingScopes unstamped assertions corrected to the
   per-faction scope (they had encoded the bug).
+
+---
+
+## 73. Cities give quests — Director quest pass + ruler commissions + the pilgrim read (NPCs 1.5.36 / 1.5.36-hybrid1, 2026-11-30, BUILT + STAGED at staged-quests/, NOT deployed)
+
+Patch **N-1** of MMO-DESIGN §10 (Integration Amendment — cities &
+factions give quests), plus the **N-2** pilgrim read that rides it
+(§10.6, NPCs row). The poster side only: ArgutusMmo judges
+objectives and pays class XP; NPCs posts, escrows, and reads.
+
+**IA-2 settlements, as built (quoted):** "The Director,
+autonomously, needs-driven" posts the matching family "gated
+exactly as its material contracts are gated (§50.1): capital AI
+on, mandate above ADVISOR for player factions, and every coin
+judged through `directorCanSpend`"; "The purse is the TOWN
+treasury, escrowed at posting through the exact rail Director
+contracts already use"; "under the §65.5 runway rule … Director
+quest posting suspends"; "The town's ruler / faction leader,
+manually … is not Director-capped, but it obeys IA-5's per-quest
+cap and the treasury's balance." IA-5's module-side walls ride
+`MmoHook.questPostingAllowed(factionId, "TOWN", reward)` —
+checked BEFORE any escrow moves, in both flows. A
+`registerQuest` refusal unwinds as cancel + refund
+(`CompaniesHook.cancelOpenContract` + treasury deposit),
+mirroring the Director's existing refund discipline; the flow's
+decision logic is pure (`logic/QuestPostFlow`) and pinned.
+
+**The pass.** `NpcManager.directorQuestPass` runs inside the
+Director's existing cadence — at the end of `runPlayerDirector`
+(capital-AI + mandate-above-ADVISOR gates, as §50 trade) and
+`runNpcFactionDirector` (capital-AI gate; NPC factions' budget
+law is the reserve floor, as with their contracts; an NPC
+faction at war may post F1 war service through the same pass,
+poster = the NPC faction, spec `posterFactionId` + `count`).
+Selection is pure (`logic/QuestNeedsMath.select`, priority
+C4 → C2 → C1 → F1 → C5): §66 injuries or a guard-pressure state
+(injured guard / grievances held) → **C2** clear-the-threat
+(spec: town-centre point, `quests.c2-radius` 48, `quests.c2-count`
+12); food-days below the reserve or a hospital stock need →
+**C1** supply-the-house (DELIVERY via the existing
+`postDeliveryContract`, stamped to the town's designated store
+chest as Director contracts are; flavour scale only —
+`quests.c1-item` PAPER ×16, or BREAD when the need is food);
+a pilgrimage filed and in progress → **C4** escort-the-pilgrim
+(spec: `citizenId`, `quests.c4-radius` 32). One quest per
+faction per pass; a live board row with the same reserved
+description ("Quest: <FAMILY> — <town name>", EXACTLY) dedupes.
+**C5 boss bounty is wired and honestly dormant:** it posts only
+when `MmoHook.encounterSourceExists(quests.c5-boss-id)` answers
+true; the default boss id is blank and no encounter sources
+exist yet, so C5 posts nothing.
+
+**The hook.** `hook/MmoHook` (new) — house RetryableHook
+pattern, registered in the retry driver. Reflectively resolves
+the ArgutusMmo plugin class and, each in its own fail-soft
+try/catch (the CompaniesHook stamp pattern), the public seams
+`questPostingAllowed(UUID,String,double)`,
+`registerQuest(String,UUID,UUID,String,UUID,Map)`,
+`questFamilyKnown(String)`, `encounterSourceExists(String)`.
+Absent module → every call false, no quest posts, nothing else
+in NPCs changes. Resolution is lazy; no test requires the
+module present (MmoHookAbsentTest pins the no-server shape).
+`CompaniesHook.postServiceContract` (new) mirrors
+`postDeliveryContract` with Kind.SERVICE — same ctor / insert /
+save pattern, escrow withdrawn by the caller before posting.
+
+**Ruler manual posting.** The leader of the town's faction —
+and only the leader — commissions C1/C2/C3/C4 as applicable to
+the town's state (`QuestNeedsMath.manualApplicable`; C3's spec
+point is the **town centre** — the choice is named here: no
+designated guard-post point is read by this patch). Surfaces
+with full parity over the one provider pair
+(`NpcManager.questPanelLines` / `postManualQuest`): a Quest
+panel in the Towns hub flow (town detail → "Quests — issue
+commission", two-click arm at the config default reward) and
+`/town quest [post <family> <reward>]`. Presentation is
+Overlord-flavoured, presentation only: the panel frames the act
+as "Issue commission — by decree of <faction>"; confirmations
+are administrative in tone. Mechanics unchanged.
+
+**N-2 — the pilgrim read, and its honest gaps.** The pilgrimage
+state found: NPCs holds only the §F13.4 FILING
+(`town.citizenRequests`, kind PILGRIMAGE — removed at grant);
+the in-progress journey is **Faith's** `PilgrimState` (keyed
+`C:<citizenUuid>` in FaithData, citizen transit phases
+OUTBOUND / STAY / RETURN advanced by Faith's daily cycle),
+reached reflectively through Faith's public shape
+(`ArgutusFaith#manager → FaithManager#data → pilgrim(key)`).
+`NpcManager` exposes, public and reflection-friendly:
+`pilgrimActive(UUID)` (a Faith citizen phase stands, or the
+journey status is ACTIVE — **a mere filing is NOT progress**:
+the citizen has not departed until Faith sends them),
+`pilgrimDestination(UUID)` (the current leg's temple locRef
+from Faith's registry, circuit-aware; falls back to the filed
+request's site LABEL before any Faith state exists — a label,
+not a position), `pilgrimArrived(UUID)` (the STAY phase IS
+arrival, or `citizenRiteDone` — OUTBOUND/RETURN are not
+arrival; no flag is faked), and `pilgrimPosition(UUID)`
+(the citizen's live entity position "world;x;y;z" when an
+entity is embodied here, else **null** — GAP, named: citizen
+pilgrims travel as abstract §F13.4 transit, a phase + day
+counts, so there is no embodied walking position to report
+while on the road, and this read never fabricates one).
+
+**Config.** New `quests:` block (enabled, director-posting,
+expiry-hours 72, per-family rewards, C1 item/amount/food item,
+C2/C3/C4 radius + count defaults, F1 count, `c5-boss-id`,
+per-family toggles) — all design defaults, house style.
+
+**Tests.** 1053 → **1073 per variant** (+20: QuestNeedsMathTest
+— the selection matrix injuries→C2, guard-pressure→C2, food→C1,
+stock→C1, pilgrimage→C4 + priority, war→F1, C5 only when the
+source exists, toggles, the runway suspension predicate, the
+exact description shape, spec shapes, manual applicability;
+QuestPostFlowTest — the gate conjunction pinning directorCanSpend
++ module caps BEFORE withdrawal, the manual conjunction, and
+register-refusal → CANCEL_AND_REFUND; MmoHookAbsentTest;
+PilgrimReadShapeTest — the N-2 signature shapes). Sources
+byte-identical across variants except plugin.yml (version line
+only). Staged at staged-quests/ on the parent order. NOT
+deployed. No GitHub push.
+
+## 74. Cross-server seams for unitary factions — NPCs patch (Wave 2 Item 5, 2026-11-30, BUILT + STAGED at staged-cross5/, NOT deployed)
+
+Version note: this patch was built against the 1.5.36 stamp; the tree's version advanced to **1.5.37 / 1.5.37-hybrid1** during the build (external stamp change, 2026-11-30 22:06 UTC), so the staged cross5 jars are stamped 1.5.37 and contain these seams. The seam content is exactly the 1.5.36 patch described below.
+
+A patch bump carrying ONLY the two NPCs-side seams Factions SPEC §U1 names; no other NPCs behaviour moves.
+
+**(a) Town factionId re-point sweep (Factions §U1 §7.2 step 6).** `logic/TownRepoint` + `NpcManager.repointTownFaction(retiringId, survivorId)`: when a faction record retires in a cross-server merge, every town whose `factionId` names the retiring record re-points to the survivor; the sweep is idempotent, never touches free villages (factionId ""), citizens, or town treasuries, persists via the normal save, and logs the re-pointed town ids. This is the seam the Factions merge tooling calls.
+
+**(b) Director claim-first protocol (§U1 §10, NPCs half).** `logic/DirectorClaimGate` + `FactionsHook.directorJudge()` (reflective on the Factions 1.6.12 plugin seam `unitarySharedRecordFresh` / `unitaryClaimDirectorAct`; either method absent — pre-1.6.12 Factions, unitary disabled, record unreadable — makes the judge refuse). Both Director claim actions (`directorBuyClaim`, `directorViceroyBuyClaim`) now judge the faction's shared state FRESH and claim the act (keyed by target chunk + day) in the shared record BEFORE claiming; any refusal (seam down, or the act already claimed by either server's Director) stops the claim — refuse-don't-guess, with the VICEROY path logging the refusal as PAUSED with the gate's verdict. Per-world physical Director acts are not gated.
+
+**Tests.** 1073 → **1076 per variant** (+3: `Cross5SeamsTest` — re-point sweep incl. idempotence and free-village exclusion, claim-gate verdicts incl. seam-down/throwing/already-claimed, seam surface shapes). Factions pin T24 (sibling seams against Factions 1.6.12) passes from the Factions side; no sibling recompile was forced, so no other plugin takes a bump. Sources byte-identical across variants except plugin.yml (version line only). Staged at staged-cross5/. NOT deployed.
