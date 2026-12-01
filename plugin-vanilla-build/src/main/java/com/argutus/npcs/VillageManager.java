@@ -7,6 +7,7 @@ import com.argutus.npcs.hook.NpcEvents;
 import com.argutus.npcs.logic.AnnexMath;
 import com.argutus.npcs.logic.LocRef;
 import com.argutus.npcs.logic.TownMath;
+import com.argutus.npcs.logic.VillageDiscoveryMath;
 import com.argutus.npcs.logic.VillageMath;
 import com.argutus.npcs.model.NpcKind;
 import com.argutus.npcs.model.NpcRecord;
@@ -38,9 +39,17 @@ import java.util.*;
  * conscripted or paid — citizens are the plugin's own people and
  * arrive on the normal rails (the brief's named decision).
  *
- * The pass runs off a dayIndex watermark in TownStore, so it may
- * be invoked from the daily cycle AND every decisions pass yet
- * acts exactly once per day (the §63 tourism discipline).
+ * The DAILY beat runs off a dayIndex watermark in TownStore, so
+ * it may be invoked from the daily cycle AND every decisions pass
+ * yet acts exactly once per day (the §63 tourism discipline).
+ *
+ * DISCOVERY is not part of that beat (1.5.37, §64.10): it fires
+ * on player arrival events (join, chunk-crossing movement,
+ * teleport, respawn) with the per-minute sweep as backstop,
+ * throttled to one scan per player per chunk per day
+ * (logic/VillageDiscoveryMath) — a player walking into a village
+ * registers it when they arrive, as §64.3 promises, not at the
+ * next 04:00 snapshot of whoever happens to be standing there.
  */
 public final class VillageManager {
     private final NpcManager manager;
@@ -170,15 +179,49 @@ public final class VillageManager {
         return t;
     }
 
-    /** Player-proximity discovery: a village a player walks into registers the same way (loaded chunks only). */
-    private void discoverNearPlayers() {
-        for (Player p : Bukkit.getOnlinePlayers()) {
-            Location l = p.getLocation();
-            SiteSurvey.VillageScan scan;
-            try { scan = manager.siteSurvey().scanVillage(l.getWorld(), l.getBlockX(), l.getBlockZ(), minBeds()); }
-            catch (RuntimeException e) { continue; }
-            if (scan != null) registerVillage(l.getWorld(), l.getBlockX(), l.getBlockZ(), scan, "found by " + p.getName());
-        }
+    // ------------------------------------------------------------ discovery (§64.10, 1.5.37)
+
+    /** One player's last completed discovery scan (throttle mark; in-memory — a restart simply re-arms). */
+    private static final class ScanMark {
+        final String chunkKey;
+        final long day;
+        ScanMark(String chunkKey, long day) { this.chunkKey = chunkKey; this.day = day; }
+    }
+
+    private final Map<UUID, ScanMark> discoveryMarks = new HashMap<>();
+
+    /**
+     * Player-proximity discovery for one player at their current
+     * position: a village a player walks into registers the same
+     * way (loaded chunks only). Watermark-free by design — the
+     * daily village watermark is never consulted; the only gate
+     * is the per-player/per-chunk/per-day throttle
+     * (VillageDiscoveryMath). A scan that throws (unloaded or
+     * torn ground) leaves the player UNMARKED, so the next
+     * trigger retries — a failed look never spends the day.
+     */
+    public void discoverForPlayer(Player p) {
+        if (p == null) return;
+        discoverAt(p, p.getLocation());
+    }
+
+    /** Discovery judged at an explicit position (respawn: the respawn point, not the death point). */
+    public void discoverAt(Player p, Location at) {
+        if (!enabled() || p == null || at == null || at.getWorld() == null) return;
+        String key = VillageDiscoveryMath.chunkKey(at.getWorld().getName(), at.getBlockX() >> 4, at.getBlockZ() >> 4);
+        ScanMark mark = discoveryMarks.get(p.getUniqueId());
+        if (!VillageDiscoveryMath.shouldScan(mark == null ? null : mark.chunkKey, mark == null ? -1 : mark.day, key, day())) return;
+        SiteSurvey.VillageScan scan;
+        try { scan = manager.siteSurvey().scanVillage(at.getWorld(), at.getBlockX(), at.getBlockZ(), minBeds()); }
+        catch (RuntimeException e) { return; }
+        discoveryMarks.put(p.getUniqueId(), new ScanMark(key, day()));
+        if (scan != null) registerVillage(at.getWorld(), at.getBlockX(), at.getBlockZ(), scan, "found by " + p.getName());
+    }
+
+    /** The watermark-free discovery sweep over everyone online (the per-minute backstop; throttled per player). */
+    public void discoverAllPlayers() {
+        if (!enabled()) return;
+        for (Player p : Bukkit.getOnlinePlayers()) discoverForPlayer(p);
     }
 
     // ------------------------------------------------------------ the daily beat
@@ -189,7 +232,9 @@ public final class VillageManager {
         if (store.lastVillageDay == day()) return; // watermark: once per dayIndex, whichever surface calls first
         store.lastVillageDay = day();
         boolean changed = false;
-        discoverNearPlayers();
+        // §64.10 (1.5.37): discovery is NOT done here any more — it has its own
+        // event + minute-sweep triggers (discoverForPlayer/discoverAllPlayers),
+        // so a walk-in registers when it happens, not at this beat's snapshot.
         for (Town t : new ArrayList<>(store.towns)) {
             if (t.dissolved) continue;
             if (t.village) changed |= freeVillageBeat(t);
