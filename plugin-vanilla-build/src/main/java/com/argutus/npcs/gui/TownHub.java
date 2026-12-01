@@ -44,6 +44,7 @@ public final class TownHub implements Listener {
     private final Map<UUID, String> upgradeArm = new HashMap<>(); // §68 (1.5.34): two-click apartment-upgrade arm (town id)
     private final Map<UUID, String> renameArm = new HashMap<>(); // §67 (V-32): "<townId>:<newName>" awaiting the confirming click
     private final Map<UUID, String> annexArm = new HashMap<>(); // §67 (V-33): two-click annex arm (town id)
+    private final Map<UUID, String> questArm = new HashMap<>(); // §M (1.5.36, N-1): two-click quest commission arm (family code)
     private final Map<UUID, String> moveCitizen = new HashMap<>(); // §67 (V-37): record id being reassigned
     private final Map<UUID, String> selectedVillage = new HashMap<>(); // §67 (V-34)
 
@@ -276,6 +277,36 @@ public final class TownHub implements Listener {
         if (leader)
             i.setItem(35, item(Material.COMPASS, "§eMandate cap: " + t.mandateCap,
                     "§7Click to cycle ADVISOR → STEWARD → VICEROY (a mayor raises the mandate up to the cap)"));
+        // §M/IA-2 (1.5.36, N-1): the Quest panel door — town scope, in the hub flow.
+        if (mine) i.setItem(38, item(Material.WRITTEN_BOOK, "§eQuests — issue commission",
+                "§7Commission adventurers in " + (f != null ? f.name() : "the faction") + "'s name (§M/IA-2).",
+                "§7Leader only to post; anyone may look. Text leg: /town quest"));
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    // ------------------------------------------------------------ §M quest panel (1.5.36, N-1)
+
+    /** The Quest panel: families + town state (NpcManager.questPanelLines is the text leg's provider), leader two-click posting at the config default reward. */
+    public void openQuests(Player p, Town t) {
+        if (t == null) { openTowns(p); return; }
+        selectedTown.put(p.getUniqueId(), t.id);
+        var f = manager.factions().available() ? manager.factions().byId(java.util.UUID.fromString(t.factionId)) : null;
+        boolean leader = f != null && towns.isLeader(f, p.getUniqueId());
+        Inventory i = inv("Quests", 54);
+        i.setItem(4, item(Material.WRITTEN_BOOK, "§eIssue commission — by decree of " + (f != null ? f.name() : "?"),
+                "§7Quests for " + t.name + ", escrowed from the town treasury.",
+                "§7Rewards here are the config defaults; /town quest post <family> <reward> names any amount inside the module caps."));
+        int slot = 10;
+        for (String code : List.of("C1", "C2", "C3", "C4")) {
+            var fam = com.argutus.npcs.logic.QuestNeedsMath.Family.byCode(code);
+            boolean armed = code.equals(questArm.get(p.getUniqueId()));
+            i.setItem(slot++, item(Material.PAPER, armed ? "§cPost " + code + " — click again to CONFIRM" : "§e" + code + " " + fam.label(),
+                    "§7" + code + " — " + fam.label() + " (§M/IA-2)",
+                    leader ? (armed ? "§cThe second click posts it, escrow from the treasury." : "§eClick once to arm.")
+                            : "§7Leader only — commissions issue in the faction leader's name.",
+                    "§8quest:" + code));
+        }
         i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
     }
@@ -807,6 +838,25 @@ public final class TownHub implements Listener {
             }
             return;
         }
+        if (title.endsWith("Quests")) {
+            if (name.contains("Back")) { Town bt = towns.townById(selectedTown.getOrDefault(p.getUniqueId(), "")); if (bt != null) openTown(p, bt); else openTowns(p); return; }
+            String code = loreId(clicked, "§8quest:");
+            if (code != null) {
+                if (!code.equals(questArm.get(p.getUniqueId()))) {
+                    questArm.put(p.getUniqueId(), code);
+                    p.sendMessage("§eCommission " + code + " armed — click it again to issue it in your faction's name.");
+                } else {
+                    questArm.remove(p.getUniqueId());
+                    var fam = com.argutus.npcs.logic.QuestNeedsMath.Family.byCode(code);
+                    double reward = manager.plugin().getConfig().getDouble("quests.reward-" + code.toLowerCase(), 100);
+                    String err = manager.postManualQuest(p, code, reward);
+                    p.sendMessage(err == null ? "§aCommission issued — by decree of your faction: Quest " + code + " posted to the board." : "§c" + err);
+                }
+                Town qt = towns.townById(selectedTown.getOrDefault(p.getUniqueId(), ""));
+                if (qt != null) openQuests(p, qt);
+            }
+            return;
+        }
         if (title.endsWith("Town Needs")) {
             if (name.equals("§7Back")) { openTown(p, selected); return; }
             return; // the rollup is read-only — every other click is a no-op
@@ -815,6 +865,7 @@ public final class TownHub implements Listener {
             if (name.equals("§7Back")) { openTowns(p); return; }
             if (selected == null) return;
             if (name.contains("Town needs") && selected != null) { openNeeds(p, selected); return; }
+            if (name.contains("Quests — issue commission") && selected != null) { openQuests(p, selected); return; }
             // §72 (1.5.34): the Donate door — amount by chat prompt, execution through the
             // same NpcManager.donatePlayer call /town donate makes (refusals identical).
             if (name.contains("Donate…")) {

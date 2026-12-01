@@ -344,6 +344,35 @@ public final class CompaniesHook implements RetryableHook {
     }
 
     /**
+     * §M/IA-1 (1.5.36, N-1): post a SERVICE contract — the objective-quest
+     * kind. Mirrors postDeliveryContract exactly (same ctor / insert /
+     * save pattern); escrow must already have been withdrawn by the
+     * caller from the poster's treasury, as on the delivery rail.
+     * Item/amount are the ctor's neutral values ("" / 0): a SERVICE
+     * contract's objective lives in the judging module's records,
+     * keyed by the returned contract id.
+     */
+    public UUID postServiceContract(String posterType, UUID posterId, String posterName, String posterGov,
+                                    String description, double reward, long expiryHours) {
+        if (!resolve()) return null;
+        try {
+            Object pt = Enum.valueOf((Class<Enum>) posterTypeClass, posterType);
+            Object kind = Enum.valueOf((Class<Enum>) kindClass, "SERVICE");
+            long now = System.currentTimeMillis();
+            Object ct = contractCtor.newInstance(UUID.randomUUID(), pt, posterId, posterName, posterGov,
+                    kind, "", 0, description, reward, true, now, now + expiryHours * 3_600_000L);
+            @SuppressWarnings("unchecked")
+            Map<UUID, Object> map = (Map<UUID, Object>) contractsM.invoke(manager);
+            map.put((UUID) contractClass.getMethod("id").invoke(ct), ct);
+            saveM.invoke(manager);
+            return (UUID) contractClass.getMethod("id").invoke(ct);
+        } catch (ReflectiveOperationException e) {
+            logger.warning("postServiceContract failed: " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
      * §67 (1.5.25) — the Companies 1.3.4 delivery rail: resolve
      * Contract.stampDelivery(String, String) in its OWN try/catch,
      * NEVER as part of resolve()'s cached chain — a hard lookup

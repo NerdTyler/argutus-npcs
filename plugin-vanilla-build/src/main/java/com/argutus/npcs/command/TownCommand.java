@@ -114,6 +114,25 @@ public final class TownCommand implements CommandExecutor, TabCompleter {
                 if (t == null) t = townAnywhere(townName); // foreign generosity books too (§72.9)
                 sender.sendMessage(manager.donatePlayer(p, t, amount));
             }
+            case "quest" -> {
+                // §M/IA-2 (1.5.36, N-1): the ruler's commission leg — full parity with the
+                // hub Quest panel (NpcManager.questPanelLines / postManualQuest are the
+                // one provider pair both legs call).
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
+                if (args.length >= 2 && args[1].equalsIgnoreCase("post")) {
+                    if (args.length < 4) { sender.sendMessage("Usage: /town quest post <family C1|C2|C3|C4> <reward>"); return true; }
+                    double reward;
+                    try { reward = Double.parseDouble(args[3]); }
+                    catch (NumberFormatException e) { sender.sendMessage("Reward must be a number."); return true; }
+                    String err = manager.postManualQuest(p, args[2], reward);
+                    sender.sendMessage(err == null
+                            ? "§aCommission issued — by decree of your faction: Quest " + args[2].toUpperCase() + " posted to the board, escrow from the town treasury."
+                            : "§c" + err);
+                    return true;
+                }
+                for (String line : manager.questPanelLines(p)) sender.sendMessage(line);
+                sender.sendMessage("§7/town quest post <family> <reward> — issue the commission.");
+            }
             case "needs" -> {
                 // §45 (1.5.10): the Town Needs rollup as text — the GUI panel's parity surface.
                 Town t = null;
@@ -674,20 +693,21 @@ public final class TownCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage("§7/town store <town> material|food|plot §7(leader / that town's mayor — the town detail's store designation as text)");
         sender.sendMessage("§7/town startproject <town> §7(leader / that town's mayor — start the next fully-stocked project from the town's plan; the panel's Approve next project as text)");
         sender.sendMessage("§7/town upgradeapartment <town> §7(leader / that town's mayor — §68: upgrade a completed house plot to an apartment block in place; two-step, the first run prints the bed-dip warning)");
+        sender.sendMessage("§7/town quest [post <family C1|C2|C3|C4> <reward>] §7— the ruler's commissions (§M/IA-2): families + town state, or post one in the faction's name (leader; escrow from the town treasury)");
         sender.sendMessage("§7/town donate <town> <amount> §7— give YOUR OWN coin to a town (§72; books contributor standing — not /donate, which gives company coin, §71). Goods count too: stock the town's material/food chests.");
     }
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         if (args.length == 1) return List.of("help", "list", "info", "needs", "found", "rename", "annex", "village", "give", "givefood", "dissolve", "join", "assign", "mayor",
-                "appoint", "dismiss", "candidates", "vote", "mandate", "mandatecap", "store", "startproject", "upgradeapartment", "donate");
+                "appoint", "dismiss", "candidates", "vote", "mandate", "mandatecap", "store", "startproject", "upgradeapartment", "donate", "quest");
         // §67 (1.5.25, V-54): the argument-level completions.
         if (sender instanceof Player p) {
             var f = factionOf(p);
             if (args.length == 2) {
                 List<String> out = new java.util.ArrayList<>();
                 switch (args[0].toLowerCase()) {
-                    case "info", "needs", "dissolve", "join", "mayor", "candidates", "dismiss", "rename", "mandate", "mandatecap", "store", "startproject", "upgradeapartment", "appoint", "vote", "donate" -> {
+                    case "info", "needs", "quest", "dissolve", "join", "mayor", "candidates", "dismiss", "rename", "mandate", "mandatecap", "store", "startproject", "upgradeapartment", "appoint", "vote", "donate" -> {
                         if (f != null) for (Town t : towns.townsOf(f.id())) if (!t.dissolved) out.add(t.name);
                     }
                     case "annex" -> {
