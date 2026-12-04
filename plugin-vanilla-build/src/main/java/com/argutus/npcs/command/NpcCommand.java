@@ -929,6 +929,13 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                 manager.save();
                 sender.sendMessage("Director terraform " + (entry.terraform ? "ON" : "OFF") + " (applies at the next project start; turning it off stops future site prep, projects already started finish as planned).");
             }
+            case "farm" -> {
+                if (!leader) { sender.sendMessage("Only the faction leader sets the farm switch."); return; }
+                if (args.length < 3) { sender.sendMessage("Usage: /npc director farm on|off — faction farms (§76): the Director sites a farm plot INSIDE the faction's own claims for every town with farmers, zones the farmers to it, and keeps it planted from seed stock in the stores (never conjured). Farmers harvest live; crops deposit to the food chest; §37 simulation is the floor. Revocable — Tyler's order is 'until I say otherwise'. Default OFF. Now: " + (entry.farm ? "ON" : "OFF")); return; }
+                entry.farm = args[2].equalsIgnoreCase("on");
+                manager.save();
+                sender.sendMessage("Director farm " + (entry.farm ? "ON" : "OFF") + " (applies at the next Director pass; turning it off stops new farm plots, zoning and planting — standing farms remain as buildings).");
+            }
             case "awaywork" -> {
                 if (!leader) { sender.sendMessage("Only the faction leader sets the away-work switch."); return; }
                 if (args.length < 3) { sender.sendMessage("Usage: /npc director awaywork on|off — self-running NPCs (§37): at the daily cycle, NPCs nobody watched work today are SIMULATED (production roles yield into their output chest; builders advance faction projects under a daily block budget). Live work always wins — nobody works twice. Default ON. Now: " + (entry.awayWork ? "ON" : "OFF")); return; }
@@ -986,7 +993,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                     sender.sendMessage("Approved plan cleared.");
                 } else sender.sendMessage("Approved plan: " + entry.approvedPlan + " — /npc director plan add <TEMPLATE> | clear");
             }
-            default -> sender.sendMessage("Usage: /npc director [mandate|posture|target|budget|briefing|log|approveclaim|approveannex|denyannex|undo|statecompany|plan|autoplot|autoplan|autochest|terraform|awaywork|ai|status]");
+            default -> sender.sendMessage("Usage: /npc director [mandate|posture|target|budget|briefing|log|approveclaim|approveannex|denyannex|undo|statecompany|plan|autoplot|autoplan|autochest|terraform|awaywork|farm|ai|status]");
         }
     }
 
@@ -1132,7 +1139,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
         s.sendMessage("/npc foster <child> <faction> · /npc foster approve <child> — fosterage; /npc heraldry [shield] — your line's arms");
         s.sendMessage("/npc road a|b — mark a road between two points (faction)");
         s.sendMessage("/npc info — counts; /npc daily — admin: run the 04:00 processing now");
-        s.sendMessage("/npc director — the Faction Director panel as text: mandate|posture|target|budget|briefing|log|approveclaim|approveannex|denyannex|undo|statecompany|plan|autoplot|autoplan|autochest|terraform|awaywork|ai <town> on|off|status");
+        s.sendMessage("/npc director — the Faction Director panel as text: mandate|posture|target|budget|briefing|log|approveclaim|approveannex|denyannex|undo|statecompany|plan|autoplot|autoplan|autochest|terraform|awaywork|farm|ai <town> on|off|status");
         s.sendMessage("/npc director runpass [faction] — admin: run the decisions-only Director pass NOW (no economy beats; the scheduled passes still run)");
         s.sendMessage("/npc factions — NPC-faction overview (seeded factions, stage, population); /npc factions seed — admin seeding check");
         s.sendMessage("/npc standing — your standing: infamy, outlaw status, reparation debt, bounties, your faction's Dread/tier/pull (the Standing panel as text; contribution math lives in /npc politics)");
@@ -1158,7 +1165,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
         if (args.length == 4 && args[0].equalsIgnoreCase("politics") && args[1].equalsIgnoreCase("record")) return List.of("contracts", "materials", "caravans", "defense");
         if (args.length == 2 && args[0].equalsIgnoreCase("ideology")) return List.of("view", "campaign", "stop", "defense");
         if (args.length == 3 && args[0].equalsIgnoreCase("ideology") && args[1].equalsIgnoreCase("defense")) return List.of("counter", "borders", "censorship", "purge");
-        if (args.length == 2 && args[0].equalsIgnoreCase("director")) return List.of("mandate", "posture", "target", "budget", "briefing", "log", "approveclaim", "approveannex", "denyannex", "undo", "statecompany", "plan", "autoplot", "autoplan", "autochest", "terraform", "awaywork", "ai", "status", "runpass");
+        if (args.length == 2 && args[0].equalsIgnoreCase("director")) return List.of("mandate", "posture", "target", "budget", "briefing", "log", "approveclaim", "approveannex", "denyannex", "undo", "statecompany", "plan", "autoplot", "autoplan", "autochest", "terraform", "awaywork", "farm", "ai", "status", "runpass");
         if (args.length == 3 && args[0].equalsIgnoreCase("director") && args[1].equalsIgnoreCase("runpass")
                 && sender.hasPermission("argutusnpcs.admin") && manager.factions().available())
             return manager.factions().allFactions().stream().map(f -> f.name()).filter(java.util.Objects::nonNull).toList();

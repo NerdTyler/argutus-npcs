@@ -38,24 +38,28 @@ public final class BuildMaterials {
     /** Base bill per template, expressed in primary-material units + fixed extras. */
     private static Map<String, Integer> baseBill(String template) {
         return switch (template) {
-            case "CITIZEN_HOUSE" -> Map.of("PRIMARY", 40, "OAK_LOG", 20, "GLASS", 4, "WOOL", 6);
+            case "CITIZEN_HOUSE" -> Map.of("PRIMARY", 40, "OAK_LOG", 20, "GLASS", 4, "RED_BED", 1);
             case "BAKERY", "TACKLE_SHOP", "LUMBER_YARD" -> Map.of("PRIMARY", 55, "OAK_LOG", 25, "GLASS", 6);
             case "SMITHY" -> Map.of("PRIMARY", 60, "OAK_LOG", 20, "IRON_INGOT", 8, "GLASS", 4);
             case "GUARD_POST" -> Map.of("PRIMARY", 45, "OAK_LOG", 15);
             case "WAREHOUSE" -> Map.of("PRIMARY", 80, "OAK_LOG", 40, "CHEST", 12);
             // §66 (1.5.24): the healing station (a ward hall — glass for light, wool for bedding)
             // and the tavern (barrels + a brewing stand are the working stock of the house).
-            case "HOSPITAL" -> Map.of("PRIMARY", 90, "OAK_LOG", 35, "GLASS", 10, "WOOL", 8);
-            // §68 (1.5.34): the apartment block (dense housing — 189 items for 6 beds,
-            // ~10% cheaper per bed than the house's 35) and the ruler's seat
-            // (219 items — deliberately at signature scale, just above TOWN_HALL's 210).
-            case "APARTMENT_BLOCK" -> Map.of("PRIMARY", 120, "OAK_LOG", 45, "GLASS", 12, "WOOL", 12);
-            case "RULERS_SEAT" -> Map.of("PRIMARY", 150, "OAK_LOG", 45, "GLASS", 16, "WOOL", 8);
+            case "HOSPITAL" -> Map.of("PRIMARY", 90, "OAK_LOG", 35, "GLASS", 10, "RED_BED", 4);
+            // §68 (1.5.34): the apartment block (dense housing — 181 items for 6 beds
+            // since §75 swapped WOOL 12 for 4 real beds) and the ruler's seat
+            // (213 items — deliberately at signature scale, just above TOWN_HALL's 210).
+            case "APARTMENT_BLOCK" -> Map.of("PRIMARY", 120, "OAK_LOG", 45, "GLASS", 12, "RED_BED", 4);
+            case "RULERS_SEAT" -> Map.of("PRIMARY", 150, "OAK_LOG", 45, "GLASS", 16, "RED_BED", 2);
             case "TAVERN" -> Map.of("PRIMARY", 55, "OAK_LOG", 30, "GLASS", 6, "BARREL", 4, "BREWING_STAND", 1);
-            // §69 (1.5.34): the HOTEL — 251 items, the largest commercial build
+            // §69 (1.5.34): the HOTEL — 241 items since §75 (6 real beds for WOOL 16), the largest commercial build
             // short of a §30 Great Project (TOWN_HALL 210, seat 219, MARKET_HALL 166).
-            case "HOTEL" -> Map.of("PRIMARY", 160, "OAK_LOG", 55, "GLASS", 20, "WOOL", 16);
-            case "MARKET_STALL" -> Map.of("PRIMARY", 10, "OAK_LOG", 18, "WOOL", 4);
+            case "HOTEL" -> Map.of("PRIMARY", 160, "OAK_LOG", 55, "GLASS", 20, "RED_BED", 6);
+            case "MARKET_STALL" -> Map.of("PRIMARY", 10, "OAK_LOG", 18, "WHITE_WOOL", 2, "RED_WOOL", 2);
+            // §76 (1.5.39): the FARM plot — dirt for the base + soil (123),
+            // the fence ring (32), and one water bucket per channel cell (7;
+            // the engine's bucket seam turns stock buckets into placed water).
+            case "FARM" -> Map.of("DIRT", 123, "OAK_FENCE", 32, "WATER_BUCKET", 7);
             case "MARKET_HALL" -> Map.of("PRIMARY", 110, "OAK_LOG", 40, "GLASS", 16);
             case "TOWN_HALL" -> Map.of("PRIMARY", 140, "OAK_LOG", 50, "GLASS", 20);
             case "BARN" -> Map.of("PRIMARY", 30, "OAK_LOG", 50, "HAY_BLOCK", 10);
@@ -65,6 +69,10 @@ public final class BuildMaterials {
             // Signature buildings are landmarks: the biggest bills in the table.
             case "MONUMENT", "KEEP", "COURTHOUSE", "TEMPLE", "GRANARY", "ARENA", "BARRACKS", "MANOR", "INFRASTRUCTURE_HUB" ->
                     Map.of("PRIMARY", 160, "OAK_LOG", 40, "GLASS", 12);
+            // §75 (1.5.38): HUT shares the CITIZEN_HOUSE layout (one real
+            // bed) but keeps the default bill's scale — the bed is named
+            // explicitly so the hut's bill carries its RED_BED.
+            case "HUT" -> Map.of("PRIMARY", 50, "OAK_LOG", 20, "RED_BED", 1);
             default -> Map.of("PRIMARY", 50, "OAK_LOG", 20);
         };
     }

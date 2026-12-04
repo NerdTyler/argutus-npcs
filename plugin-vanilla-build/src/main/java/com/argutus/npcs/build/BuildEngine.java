@@ -4,6 +4,7 @@ import com.argutus.npcs.hook.CompaniesHook;
 import com.argutus.npcs.hook.CoreHook;
 import com.argutus.npcs.hook.FactionsHook;
 import com.argutus.npcs.hook.NpcEvents;
+import com.argutus.npcs.logic.BedMath;
 import com.argutus.npcs.logic.BuildMaterials;
 import com.argutus.npcs.logic.BuildMath;
 import com.argutus.npcs.logic.DeliveryMath;
@@ -22,8 +23,10 @@ import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.block.Block;
+import org.bukkit.block.BlockFace;
 import org.bukkit.block.Chest;
 import org.bukkit.block.TileState;
+import org.bukkit.block.data.type.Bed;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -775,9 +778,18 @@ public final class BuildEngine {
         Material mat = Material.matchMaterial(e.material());
         String key = e.key();
         if (mat == null) { BuildMath.billRemoveKey(bill, key); held.remove(key); return BuildMath.Outcome.RESOLVED; }
+        // §76 (1.5.39): the STOCK form of the entry's material — a WATER
+        // entry (the farm channel) is stocked and consumed as a
+        // WATER_BUCKET; every other material stocks as itself.
+        Material stockMat = Material.matchMaterial(stockMaterialName(e.material()));
         Location target = (road || tunnel)
                 ? new Location(ctx.origin.getWorld(), e.dx(), e.dy() + 1, e.dz())
                 : ctx.origin.clone().add(e.dx(), e.dy(), e.dz());
+        // §75 (1.5.38): a bed entry places the WHOLE bed (both cells,
+        // correct facing) — never a lone half via the generic path.
+        if (BedMath.isBed(e.material()) && "BUILDING".equals(p.get("kind"))) {
+            return attemptBedEntry(ctx, p, entry, bill, held, e, mat);
+        }
         Block block = target.getBlock();
         Material standing = block.getType();
         if (standing == mat) { // already standing (restored by anyone, or placed before a restart): off the bill, no double-pay
@@ -786,27 +798,7 @@ public final class BuildEngine {
             return BuildMath.Outcome.RESOLVED;
         }
         // Classify what stands in the cell (§70.3/§70.4 — the pure BuildMath judge).
-        boolean registryPlaced = core != null && core.available()
-                && core.isPlayerPlaced(target.getWorld().getName(), target.getBlockX(), target.getBlockY(), target.getBlockZ());
-        boolean foliageShape = BuildMath.isFoliage(standing.name()) && !registryPlaced;
-        FactionsHook.FactionInfo f = ctx.faction();
-        boolean terraformOn = foliageShape && f != null && sitePrep.terraformOn(f);
-        boolean protectionReady = foliageShape && f != null && sitePrep.protectionReady(f, target.getWorld());
-        String foliageRejection = (foliageShape && terraformOn && protectionReady && f != null)
-                ? sitePrep.foliageRejection(f, target.getWorld(), target.getBlockX(), target.getBlockY(), target.getBlockZ()) : null;
-        FactionsHook.FactionInfo claimOwner = factions.available() ? factions.claimOwnerAt(target) : null;
-        BuildMath.ClearDecision decision = BuildMath.classify(new BuildMath.CellFacts(
-                standing.name(),
-                block.getState() instanceof TileState,
-                registryPlaced,
-                ctx.otherPlanCells().contains(target.getWorld().getName() + "," + target.getBlockX() + "," + target.getBlockY() + "," + target.getBlockZ()),
-                // §70.4 (audit fix): the claim fact is "not the building town's own
-                // claim" — an UNCLAIMED cell (claimOwner null) is outside it exactly
-                // as a foreign-owned one is, so a solid there pends HELD, named.
-                BuildMath.outsideOwnClaim(claimOwner == null ? null : claimOwner.id().toString(),
-                        ctx.factionId == null ? null : ctx.factionId.toString()),
-                foliageRejection, protectionReady, terraformOn,
-                plugin.getConfig().getBoolean("building.clear-obstructions", true)));
+        BuildMath.ClearDecision decision = classifyStanding(ctx, target, block);
         switch (decision.kind()) {
             case HELD -> {
                 BuildMath.billAdd(bill, entry);
@@ -820,15 +812,40 @@ public final class BuildEngine {
             }
             case FOLIAGE, CLEAR -> {
                 // Stock is checked BEFORE anything is cleared: an unpayable entry pends with the cell untouched.
-                if (!chestHas(ctx.chest(), mat)) {
-                    maybePostShortfallContract(p, mat);
+                if (!chestHas(ctx.chest(), stockMat)) {
+                    maybePostShortfallContract(p, stockMat);
                     BuildMath.billAdd(bill, entry);
                     held.remove(key);
                     return BuildMath.Outcome.PENDED;
                 }
                 if (decision.kind() == BuildMath.CellClass.FOLIAGE) {
-                    block.setType(Material.AIR);
-                    if (TerraformMath.isLog(standing.name())) haulLog(ctx, standing, target); // logs ride prep's haul rail; leaves + plants vanish
+                    if (TerraformMath.isLog(standing.name()) || TerraformMath.isLeaves(standing.name())) {
+                        // §70.12 (1.5.38): fell the WHOLE tree at the step that
+                        // needs the first cell — trunk + connected canopy, the
+                        // harvest (logs + natural leaf drops) riding the haul
+                        // rail into the project chest via SitePrep. A protected
+                        // tree (recorded base/log) clears nothing: the entry
+                        // pends HELD with the tree named.
+                        var fell = sitePrep.fellTreeForStep(ctx.faction(), target.getWorld(),
+                                target.getBlockX(), target.getBlockY(), target.getBlockZ(), ctx.chest(), target);
+                        if (fell.outcome() == SitePrep.FellOutcome.PROTECTED) {
+                            BuildMath.billAdd(bill, entry);
+                            String prev = held.put(key, standing.name());
+                            if (!standing.name().equals(prev)) {
+                                NpcEvents.emit(plugin, "project", String.valueOf(p.get("faction-name")), "",
+                                        String.valueOf(p.get("faction-name")) + " — build held at " + target.getBlockX() + "," + target.getBlockY() + "," + target.getBlockZ()
+                                                + ": a protected tree (" + standing.name() + ") stands in the way of " + e.material() + " — the build continues around it.");
+                            }
+                            return BuildMath.Outcome.PENDED;
+                        }
+                        if (fell.outcome() == SitePrep.FellOutcome.NOT_A_TREE) {
+                            block.setType(Material.AIR);
+                            if (TerraformMath.isLog(standing.name())) haulLog(ctx, standing, target);
+                        }
+                        // FELLED: the cell is air now — fall through to placement.
+                    } else {
+                        block.setType(Material.AIR); // light vegetation: vanishes, as shipped
+                    }
                 } else {
                     if (decision.dropAtCell()) target.getWorld().dropItemNaturally(target, new ItemStack(standing, 1)); // the player's property, recoverable where it stood
                     block.setType(Material.AIR);
@@ -837,8 +854,8 @@ public final class BuildEngine {
             }
             case OPEN -> { /* place directly */ }
         }
-        if (!consume(ctx.chest(), mat, 1)) {
-            maybePostShortfallContract(p, mat);
+        if (!consume(ctx.chest(), stockMat, 1)) {
+            maybePostShortfallContract(p, stockMat);
             BuildMath.billAdd(bill, entry);
             held.remove(key);
             return BuildMath.Outcome.PENDED;
@@ -846,8 +863,150 @@ public final class BuildEngine {
         block.setType(mat);
         BuildMath.billRemoveKey(bill, key);
         held.remove(key);
+        unpostMaterial(p, stockMat.name());
+        return BuildMath.Outcome.PLACED;
+    }
+
+    /** The §70.3/§70.4 classifier facts for one live cell, gathered once (shared by the generic step and the §75 bed branch). */
+    private BuildMath.ClearDecision classifyStanding(StepCtx ctx, Location target, Block block) {
+        Material standing = block.getType();
+        boolean registryPlaced = core != null && core.available()
+                && core.isPlayerPlaced(target.getWorld().getName(), target.getBlockX(), target.getBlockY(), target.getBlockZ());
+        boolean foliageShape = BuildMath.isFoliage(standing.name()) && !registryPlaced;
+        FactionsHook.FactionInfo f = ctx.faction();
+        boolean terraformOn = foliageShape && f != null && sitePrep.terraformOn(f);
+        boolean protectionReady = foliageShape && f != null && sitePrep.protectionReady(f, target.getWorld());
+        String foliageRejection = (foliageShape && terraformOn && protectionReady && f != null)
+                ? sitePrep.foliageRejection(f, target.getWorld(), target.getBlockX(), target.getBlockY(), target.getBlockZ()) : null;
+        FactionsHook.FactionInfo claimOwner = factions.available() ? factions.claimOwnerAt(target) : null;
+        return BuildMath.classify(new BuildMath.CellFacts(
+                standing.name(),
+                block.getState() instanceof TileState,
+                registryPlaced,
+                ctx.otherPlanCells().contains(target.getWorld().getName() + "," + target.getBlockX() + "," + target.getBlockY() + "," + target.getBlockZ()),
+                // §70.4 (audit fix): the claim fact is "not the building town's own
+                // claim" — an UNCLAIMED cell (claimOwner null) is outside it exactly
+                // as a foreign-owned one is, so a solid there pends HELD, named.
+                BuildMath.outsideOwnClaim(claimOwner == null ? null : claimOwner.id().toString(),
+                        ctx.factionId == null ? null : ctx.factionId.toString()),
+                foliageRejection, protectionReady, terraformOn,
+                plugin.getConfig().getBoolean("building.clear-obstructions", true)));
+    }
+
+    /** Place one whole bed: FOOT at the pair's anchor, HEAD at the partner, one shared facing. Physics off so neither half pops. */
+    static void placeBed(Block foot, Block head, String facingName, Material mat) {
+        BlockFace face = BlockFace.valueOf(facingName);
+        Bed footData = (Bed) mat.createBlockData();
+        footData.setPart(Bed.Part.FOOT);
+        footData.setFacing(face);
+        foot.setBlockData(footData, false);
+        Bed headData = (Bed) mat.createBlockData();
+        headData.setPart(Bed.Part.HEAD);
+        headData.setFacing(face);
+        head.setBlockData(headData, false);
+    }
+
+    /**
+     * §75 (1.5.38): one bed entry places the WHOLE bed. Both cells
+     * are judged first (the pair stands or pends together): a cell
+     * already holding the bed material is done; a legacy wool cell
+     * at a bed position is conversion-clearable (an ACTIVE project
+     * mid-migration); any other standing block goes through the
+     * §70 classifier — HELD pends BOTH entries with the obstruction
+     * named, foliage fells whole (§70.12), CLEAR drops registry-
+     * provable property at the cell. Stock: exactly ONE bed item,
+     * checked before anything is cleared.
+     */
+    private BuildMath.Outcome attemptBedEntry(StepCtx ctx, Map<String, Object> p, String entry,
+                                              List<String> bill, Map<String, String> held,
+                                              MaintenanceMath.BlockEntry e, Material mat) {
+        List<String> all = List.of(String.valueOf(p.getOrDefault("blocks", "")).split(" "));
+        BedMath.BedPair pair = BedMath.pairContaining(all, e.key());
+        if (pair == null) { // a lone bed entry (no adjacent partner in the plan): nothing sane to place
+            BuildMath.billRemoveKey(bill, e.key());
+            held.remove(e.key());
+            return BuildMath.Outcome.RESOLVED;
+        }
+        record Cell(BedMath.Entry plan, Block block, Location loc) {}
+        List<Cell> cells = List.of(
+                new Cell(pair.foot(), ctx.origin.clone().add(pair.foot().dx(), pair.foot().dy(), pair.foot().dz()).getBlock(),
+                        ctx.origin.clone().add(pair.foot().dx(), pair.foot().dy(), pair.foot().dz())),
+                new Cell(pair.head(), ctx.origin.clone().add(pair.head().dx(), pair.head().dy(), pair.head().dz()).getBlock(),
+                        ctx.origin.clone().add(pair.head().dx(), pair.head().dy(), pair.head().dz())));
+        if (cells.get(0).block().getType() == mat && cells.get(1).block().getType() == mat) {
+            BuildMath.billRemoveKey(bill, pair.foot().key());
+            BuildMath.billRemoveKey(bill, pair.head().key());
+            held.remove(pair.foot().key());
+            held.remove(pair.head().key());
+            return BuildMath.Outcome.RESOLVED;
+        }
+        // Pend the pair together: both plan entries on the bill.
+        Runnable billPair = () -> {
+            BuildMath.billAdd(bill, pair.foot().raw());
+            BuildMath.billAdd(bill, pair.head().raw());
+        };
+        List<Block> toClear = new ArrayList<>();
+        for (Cell cell : cells) {
+            if (cell.block().getType() == mat) continue;
+            String s = cell.block().getType().name();
+            if (BedMath.isBedWool(s)) { toClear.add(cell.block()); continue; } // conversion completing itself
+            BuildMath.ClearDecision d = classifyStanding(ctx, cell.loc(), cell.block());
+            switch (d.kind()) {
+                case HELD -> {
+                    billPair.run();
+                    String prev = held.put(cell.plan().key(), s);
+                    if (!s.equals(prev)) {
+                        NpcEvents.emit(plugin, "project", String.valueOf(p.get("faction-name")), "",
+                                String.valueOf(p.get("faction-name")) + " — build held at " + cell.loc().getBlockX() + "," + cell.loc().getBlockY() + "," + cell.loc().getBlockZ()
+                                        + ": a " + s + " stands in the way of " + mat.name() + " — the build continues around it.");
+                    }
+                    return BuildMath.Outcome.PENDED;
+                }
+                case FOLIAGE -> {
+                    if (TerraformMath.isLog(s) || TerraformMath.isLeaves(s)) {
+                        var fell = sitePrep.fellTreeForStep(ctx.faction(), cell.loc().getWorld(),
+                                cell.loc().getBlockX(), cell.loc().getBlockY(), cell.loc().getBlockZ(), ctx.chest(), cell.loc());
+                        if (fell.outcome() == SitePrep.FellOutcome.PROTECTED) {
+                            billPair.run();
+                            held.put(cell.plan().key(), s);
+                            return BuildMath.Outcome.PENDED;
+                        }
+                        if (fell.outcome() == SitePrep.FellOutcome.NOT_A_TREE) toClear.add(cell.block());
+                        // FELLED: the cell is air now.
+                    } else {
+                        toClear.add(cell.block());
+                    }
+                }
+                case CLEAR -> {
+                    if (d.dropAtCell()) cell.loc().getWorld().dropItemNaturally(cell.loc(), new ItemStack(cell.block().getType(), 1));
+                    toClear.add(cell.block());
+                }
+                case OPEN -> { /* place directly */ }
+            }
+        }
+        if (!chestHas(ctx.chest(), mat)) {
+            maybePostShortfallContract(p, mat);
+            billPair.run();
+            return BuildMath.Outcome.PENDED;
+        }
+        for (Block b : toClear) b.setType(Material.AIR);
+        if (!consume(ctx.chest(), mat, 1)) { // raced stock: pend clean; cells were judged clearable
+            maybePostShortfallContract(p, mat);
+            billPair.run();
+            return BuildMath.Outcome.PENDED;
+        }
+        placeBed(cells.get(0).block(), cells.get(1).block(), pair.facing(), mat);
+        BuildMath.billRemoveKey(bill, pair.foot().key());
+        BuildMath.billRemoveKey(bill, pair.head().key());
+        held.remove(pair.foot().key());
+        held.remove(pair.head().key());
         unpostMaterial(p, mat.name());
         return BuildMath.Outcome.PLACED;
+    }
+
+    /** §76 (1.5.39): the stocked form of a layout material — WATER is stocked as WATER_BUCKET (a bucket is the only inventory form of water); everything else stocks as itself. */
+    static String stockMaterialName(String entryMaterial) {
+        return "WATER".equals(entryMaterial) ? "WATER_BUCKET" : entryMaterial;
     }
 
     /** §70.3 haul rail: a cleared log routes to the project's material chest (SitePrep.routeHaul's shape); what doesn't fit drops at the cell. */
@@ -1079,6 +1238,112 @@ public final class BuildEngine {
                                 String stalledMaterial, int stalledShortfall, boolean contractPosted,
                                 int droppedAltered) {}
 
+    /** §75 (1.5.38): the boot-time bed migration's totals. */
+    public record BedMigrationResult(int projectsTouched, int pairsConverted, int cellsTouched, int pairsDeferred, int projectsStamped) {}
+
+    /**
+     * §75 (1.5.38) — BOOT-TIME BED CONVERSION, idempotent, recorded.
+     * Scans persisted BUILDING projects whose stored block map still
+     * carries a pre-1.5.38 wool bed pair (one WHITE_WOOL + one
+     * RED_WOOL, adjacent) and converts each pair to a real RED_BED:
+     *
+     *  - COMPLETE projects: the record pair converts ONLY when the
+     *    world still matches the record exactly (both cells hold
+     *    their recorded wool) — then both world cells become the
+     *    bed's halves in the same pass, so §60 maintains the BED and
+     *    never "repairs" it back to wool. A mismatched pair (a cell
+     *    no longer holds its wool) is SKIPPED and logged: record and
+     *    world stay wool under §60's care, exactly as designed.
+     *  - ACTIVE projects: the record pair ALWAYS converts (the plan
+     *    is the plan). IN-FLIGHT-CELL DECISION (named): the world
+     *    swap happens IN THE SAME PASS — any already-placed wool
+     *    cell (vanilla's house 2 has its white half placed) is
+     *    replaced by the corresponding bed half immediately, when
+     *    every cell of the pair is settable (its wool, air, or
+     *    replaceable vegetation) and at least one cell holds wool.
+     *    An obstructed cell leaves the world alone: the engine's
+     *    bed branch treats the standing wool as conversion-
+     *    clearable and pends the obstruction HELD under §70.
+     *  - A pair in an unloaded chunk DEFERS (record untouched) and
+     *    retries next boot. Conversion never halts a build.
+     *
+     * Runs once per project: a project whose pairs are all resolved
+     * (converted or permanently skipped) is stamped `beds-migrated`
+     * with its converted count and never rescanned; a project with
+     * no wool pairs needs no stamp — the state check IS the record.
+     * Per-project log: pairs converted, cells touched, deferred.
+     */
+    public BedMigrationResult migrateBedPairs() {
+        int touched = 0, converted = 0, cellsTouched = 0, deferredTotal = 0, stamped = 0;
+        for (Map<String, Object> p : town.projects) {
+            if (!"BUILDING".equals(p.get("kind"))) continue;
+            if (p.containsKey("beds-migrated")) continue;
+            Object b = p.get("blocks");
+            if (b == null || String.valueOf(b).isBlank()) continue;
+            List<String> entries = new ArrayList<>(List.of(String.valueOf(b).split(" ")));
+            List<BedMath.WoolPair> woolPairs = BedMath.woolPairs(entries);
+            if (woolPairs.isEmpty()) continue;
+            boolean complete = "COMPLETE".equals(p.get("state"));
+            Location origin = parseLoc(String.valueOf(p.get("origin")));
+            int projConverted = 0, projCells = 0, projDeferred = 0, projSkipped = 0;
+            boolean changed = false;
+            for (BedMath.WoolPair wp : woolPairs) {
+                if (origin == null || origin.getWorld() == null) {
+                    if (!complete) { // ACTIVE, origin unreadable: the record still converts (plan is the plan)
+                        entries = BedMath.replacePair(entries, wp);
+                        changed = true;
+                        projConverted++;
+                    } else {
+                        projSkipped++;
+                    }
+                    continue;
+                }
+                World w = origin.getWorld();
+                int fx = origin.getBlockX() + wp.foot().dx(), fy = origin.getBlockY() + wp.foot().dy(), fz = origin.getBlockZ() + wp.foot().dz();
+                int hx = origin.getBlockX() + wp.head().dx(), hy = origin.getBlockY() + wp.head().dy(), hz = origin.getBlockZ() + wp.head().dz();
+                if (!w.isChunkLoaded(fx >> 4, fz >> 4) || !w.isChunkLoaded(hx >> 4, hz >> 4)) { projDeferred++; continue; }
+                Block foot = w.getBlockAt(fx, fy, fz);
+                Block head = w.getBlockAt(hx, hy, hz);
+                boolean footWool = foot.getType().name().equals(wp.foot().material());
+                boolean headWool = head.getType().name().equals(wp.head().material());
+                if (complete) {
+                    if (footWool && headWool) {
+                        placeBed(foot, head, BedMath.facingOf(wp.foot(), wp.head()), Material.RED_BED);
+                        entries = BedMath.replacePair(entries, wp);
+                        changed = true;
+                        projConverted++;
+                        projCells += 2;
+                    } else {
+                        projSkipped++; // world no longer matches the record: §60 keeps caring for the wool pair
+                    }
+                } else {
+                    boolean footSet = footWool || REPLACEABLE_NAMES.contains(foot.getType().name());
+                    boolean headSet = headWool || REPLACEABLE_NAMES.contains(head.getType().name());
+                    if ((footWool || headWool) && footSet && headSet) {
+                        placeBed(foot, head, BedMath.facingOf(wp.foot(), wp.head()), Material.RED_BED);
+                        projCells += (footSet ? 1 : 0) + (headSet ? 1 : 0);
+                    }
+                    entries = BedMath.replacePair(entries, wp);
+                    changed = true;
+                    projConverted++;
+                }
+            }
+            if (changed) {
+                p.put("blocks", String.join(" ", entries));
+                touched++;
+            }
+            converted += projConverted;
+            cellsTouched += projCells;
+            deferredTotal += projDeferred;
+            if (projDeferred == 0) { p.put("beds-migrated", projConverted); stamped++; }
+            plugin.getLogger().info("§75 bed migration — " + String.valueOf(p.getOrDefault("template", "building"))
+                    + " project " + String.valueOf(p.get("id")) + " (" + String.valueOf(p.get("state")) + "): pairs converted "
+                    + projConverted + ", cells touched " + projCells + ", deferred " + projDeferred
+                    + (projSkipped > 0 ? ", skipped (world/record mismatch) " + projSkipped : "") + ".");
+        }
+        return new BedMigrationResult(touched, converted, cellsTouched, deferredTotal, stamped);
+    }
+
     /**
      * §60 REPAIR: restore up to maxBlocks entries of the building's
      * repair bill, one block at a time like a build step — a block
@@ -1105,6 +1370,7 @@ public final class BuildEngine {
         Inventory chest = null;
         boolean chestResolved = false;
         int restored = 0, droppedAltered = 0;
+        List<String> recordedStrs = recordedEntriesOf(p).stream().map(MaintenanceMath.BlockEntry::encode).toList();
         int i = 0;
         for (; i < billEntries.size(); i++) {
             String entryStr = billEntries.get(i);
@@ -1120,8 +1386,43 @@ public final class BuildEngine {
             if (!REPLACEABLE.contains(cur)) { droppedAltered++; continue; } // a different solid stands there: hands off, off the bill
             Material mat = Material.matchMaterial(e.material());
             if (mat == null) continue;
+            if (BedMath.isBed(e.material())) {
+                // §75 (1.5.38): a repair places the WHOLE bed. The partner
+                // cell must be placeable too (replaceable, or already the
+                // bed — a lone surviving half); a different solid there is
+                // altered: hands off, off the bill. One bed item restores
+                // both cells; the partner's own bill entry then reads
+                // standing and leaves the bill on its own pass.
+                BedMath.BedPair pair = BedMath.pairContaining(recordedStrs, e.key());
+                if (pair == null) continue; // a lone bed entry: drop it, never place half a bed
+                BedMath.Entry partnerEntry = pair.foot().key().equals(e.key()) ? pair.head() : pair.foot();
+                int px = origin.getBlockX() + partnerEntry.dx(), py = origin.getBlockY() + partnerEntry.dy(),
+                        pz = origin.getBlockZ() + partnerEntry.dz();
+                if (!w.isChunkLoaded(px >> 4, pz >> 4)) { remaining.add(entryStr); continue; }
+                Block partner = w.getBlockAt(px, py, pz);
+                if (partner.getType() != mat && !REPLACEABLE.contains(partner.getType())) { droppedAltered++; continue; }
+                if (!chestResolved) { chest = chestInventoryAt(storeForProject(p, factionId).getOrDefault("material", "")); chestResolved = true; }
+                if (!consume(chest, mat, 1)) {
+                    int shortfall = 0;
+                    for (int j = i; j < billEntries.size(); j++) {
+                        var tail = MaintenanceMath.parseEntry(billEntries.get(j));
+                        if (tail.isPresent() && tail.get().material().equals(mat.name())) shortfall++;
+                    }
+                    boolean posted = maybePostShortfallContract(p, mat, "repairContractPostedFor");
+                    remaining.add(entryStr);
+                    for (int j = i + 1; j < billEntries.size(); j++) remaining.add(billEntries.get(j));
+                    return new RepairOutcome(restored, materials, remaining, mat.name(), shortfall, posted, droppedAltered);
+                }
+                Block footBlock = pair.foot().key().equals(e.key()) ? block : partner;
+                Block headBlock = pair.foot().key().equals(e.key()) ? partner : block;
+                placeBed(footBlock, headBlock, pair.facing(), mat);
+                restored++;
+                materials.merge(mat.name(), 1, Integer::sum);
+                continue;
+            }
             if (!chestResolved) { chest = chestInventoryAt(storeForProject(p, factionId).getOrDefault("material", "")); chestResolved = true; }
-            if (!consume(chest, mat, 1)) {
+            Material stockMat = Material.matchMaterial(stockMaterialName(e.material())); // §76: WATER repairs draw buckets
+            if (!consume(chest, stockMat, 1)) {
                 int shortfall = 0;
                 for (int j = i; j < billEntries.size(); j++) {
                     var tail = MaintenanceMath.parseEntry(billEntries.get(j));

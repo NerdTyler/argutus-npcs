@@ -7840,6 +7840,18 @@ quantities preserved, plus every layout material is concrete;
 one SEVERE line naming template + key, asserted through the
 poster's PostPlan result.
 
+**§50.8 ADDENDUM (1.5.38, §75):** the six FAMILY rows above are
+HISTORICAL. From 1.5.38 no bill carries the WOOL family key: the
+bed pairs' wool became RED_BED on the bills (concrete — posts
+as-is), MARKET_STALL's awning wool (never a bed) carries its
+concrete split on the bill itself (WHITE_WOOL 2 + RED_WOOL 2,
+its historical delivered split), and HUT gained an explicit bill
+entry carrying its RED_BED. With no layout anywhere containing
+wool, the WOOL family key resolves to NOTHING (SEVERE + no post)
+— the documented new truth. RED_BED joined the resolver's
+concrete table; the BED family key now resolves to its layout
+variant RED_BED.
+
 ## 51. Backup market — player access (NPCs 1.5.15 / 1.5.15-hybrid1, 2026-11-29, STAGED not deployed)
 
 Tyler's order, 2026-11-29 11:49 EST: "Let players tap into to
@@ -13044,6 +13056,64 @@ NOT deployed — §70 is stage three of the 1.5.34 wave; the
 cumulative set stages at the wave's end on Tyler's order.
 No GitHub push.
 
+### 70.12 The step learns to fell trees (NPCs 1.5.38, 2026-12-01 — Tyler: "make sure the buildings can cut down trees and harvest them")
+
+**THE DEFECT (live case).** Vanilla house 2 (Argutus capital,
+origin -53,76,-59) sat ACTIVE with 17 entries HELD against a
+birch — BIRCH_LEAVES + BIRCH_LOG cells in the roofline. The
+§70 build step judged each foliage cell individually through
+`TerraformMath.removalRejection`, whose seed-diff layer demands
+the live block EXACTLY match a regenerated chunk. DIAGNOSIS: a
+tree that GREW after generation (sapling growth) reads
+SEED_DIFFERS (regeneration puts AIR there); a tree leaning in
+from outside the regenerated snapshot, or any oracle gap, reads
+SEED_UNKNOWN; "any doubt protects" pends both HELD — forever,
+since the verdict never changes. The layer that actually judges
+TREES (§35's tree rule: trunk base + natural ground) ran only
+at project START in SitePrep, and only for trees whose trunk
+base stands inside the footprint columns — a tree leaning in
+from outside the footprint, or grown after the start, never
+received a tree-rule judgement at the step at all.
+
+**THE FIX — the step's predicate is RECORD-based.** Natural-vs-
+placed evidence at the step is the placed-block RECORD
+(ArgutusCore's tracker via CoreHook, position-only): absence of
+a record is what "natural" means; the seed layer is RETIRED from
+the step (`TerraformMath.stepFoliageRejection`: claim / block-
+entity / never-remove / whitelist / registry checks, registry
+layer mandatory — no record layer, no clearing). §35 PREP keeps
+all three layers unchanged: prep judges ground and standing
+trees before anything is built, where regeneration CAN speak.
+
+**WHOLE-TREE FELLING.** When a step's FOLIAGE cell is a log or
+leaves, the tree is felled WHOLE at that step (pure
+`logic/TreeFellMath` over a live survey; SitePrep executes):
+connected logs felled (26-neighbourhood, §35's traversal shape),
+canopy leaves within radius cleared, logs + the leaves' NATURAL
+drops (saplings/sticks/apples via getDrops) ride the EXISTING
+haul rail into the project material chest, overflow at the cell.
+
+**RAILS (pinned).** A recorded log is never cleared and never
+traversed — and at the classifier a recorded LOG/LEAVES now
+pends HELD `REGISTRY_PLACED` (REVISED P3: 1.5.34 classified it
+an ordinary solid; Tyler's 1.5.38 rail — player-placed blocks
+pend HELD, obstruction named — governs tree materials; ordinary
+recorded solids and stripped logs keep the §70.4 CLEAR path,
+P6 unchanged). A recorded TRUNK BASE protects the whole tree
+(a planted sapling's growth keeps its base cell's record — §35's
+planted-tree protection, carried by the record instead of the
+seed). Out-of-claim cells are never cleared and never traversed
+for clearing: a straddling tree loses only its in-claim part.
+Held classes (block entities, bedrock, liquids, other projects'
+plan cells) are untouched, as before.
+
+**MANDATORY PIN (house-2 shape, TreeFellTest):** a birch
+straddling a roofline inside one claim ⇒ the plan fells it
+whole, the haul is the trunk's logs, and a player-placed log in
+the same footprint still classifies HELD. Expected live effect:
+house 2's held entries release on their own once 1.5.38 ships;
+the roof — and its new bed — finish with no hand-cutting.
+
 ## 71. Company donations — giving by government law (NPCs 1.5.34 / 1.5.34-hybrid1, 2026-11-30, BUILT not staged — stage four of the 1.5.34 wave under the §68 wave header)
 
 Tyler's order (main chat, 2026-11-29 18:31 EST): "let companies
@@ -13660,3 +13730,253 @@ A patch bump carrying ONLY the two NPCs-side seams Factions SPEC §U1 names; no 
 **(b) Director claim-first protocol (§U1 §10, NPCs half).** `logic/DirectorClaimGate` + `FactionsHook.directorJudge()` (reflective on the Factions 1.6.12 plugin seam `unitarySharedRecordFresh` / `unitaryClaimDirectorAct`; either method absent — pre-1.6.12 Factions, unitary disabled, record unreadable — makes the judge refuse). Both Director claim actions (`directorBuyClaim`, `directorViceroyBuyClaim`) now judge the faction's shared state FRESH and claim the act (keyed by target chunk + day) in the shared record BEFORE claiming; any refusal (seam down, or the act already claimed by either server's Director) stops the claim — refuse-don't-guess, with the VICEROY path logging the refusal as PAUSED with the gate's verdict. Per-world physical Director acts are not gated.
 
 **Tests.** 1073 → **1076 per variant** (+3: `Cross5SeamsTest` — re-point sweep incl. idempotence and free-village exclusion, claim-gate verdicts incl. seam-down/throwing/already-claimed, seam surface shapes). Factions pin T24 (sibling seams against Factions 1.6.12) passes from the Factions side; no sibling recompile was forced, so no other plugin takes a bump. Sources byte-identical across variants except plugin.yml (version line only). Staged at staged-cross5/. NOT deployed.
+
+## 75. Real beds (NPCs 1.5.38 / 1.5.38-hybrid1, 2026-12-01, BUILT + STAGED at staged-beds/, NOT deployed)
+
+Tyler's order (2026-12-01 13:13 EST): "change it to actual beds
+so players can use them in an emergency." One bump with §70.12
+(trees) — same lane, same engine, judged clean.
+
+**THE REPRESENTATION CHANGE.** Every template's registered bed
+was a WHITE_WOOL + RED_WOOL pair. From 1.5.38 the layout carries
+TWO RED_BED entries per pair — one per cell of ONE real bed — so
+a player can sleep in it / set spawn on it. **The colour call:
+RED_BED reads the white/red pair.** The bed's ANCHOR is the
+pair's FOOT cell (smaller x, then smaller z; every shipped pair
+runs along +x at y=1, so facing is EAST, foot = the lower-x
+cell). Pure geometry lives in `logic/BedMath`.
+
+**TEMPLATE CENSUS (code truth, Templates.layout):** CITIZEN_HOUSE
+1 pair · HUT 1 (shares the house branch) · HOSPITAL 4 (§66 ward)
+· APARTMENT_BLOCK 4 (the §68 comment said "three pairs" — the
+code lays four) · RULERS_SEAT 2 · HOTEL 6 (not eight). Wool that
+is NOT a registered bed position stays wool: the MARKET_STALL's
+awning wool is bill-only provisioning; its layout never had wool.
+
+**BILLS (BuildMaterials) — the exact deltas:** CITIZEN_HOUSE
+WOOL 6 → RED_BED 1 · HOSPITAL WOOL 8 → RED_BED 4 ·
+APARTMENT_BLOCK WOOL 12 → RED_BED 4 (total 189 → 181) ·
+RULERS_SEAT WOOL 8 → RED_BED 2 (total 219 → 213) · HOTEL
+WOOL 16 → RED_BED 6 (total 251 → 241) · HUT: previously the
+default bill (PRIMARY 50 / OAK_LOG 20, no bedding line) → an
+explicit HUT entry with the same numbers + RED_BED 1 ·
+MARKET_STALL WOOL 4 → WHITE_WOOL 2 + RED_WOOL 2 as CONCRETE
+bill keys (judgment call, named: its pooled family resolution
+dies once no layout contains wool — without the concrete split
+the stall's procurement becomes UNRESOLVABLE + SEVERE, a
+regression; the split preserves its historical delivered 2+2
+exactly). RED_BED is a concrete Material in both target APIs
+and joined MaterialVariants' concrete table: a bed contract
+posts and delivers as-is (pinned). See the §50.8 addendum.
+
+**PLACEMENT (BuildEngine).** A bed entry is intercepted before
+the generic path and places the WHOLE bed: both cells judged
+first (the pair stands or pends together), BlockData Bed parts
+FOOT/HEAD with the pair's facing, physics off so neither half
+pops off. Obstruction in either cell pends BOTH entries HELD
+with the obstruction named (§70); stock is exactly ONE bed item,
+checked before anything is cleared; foliage in a bed cell fells
+whole (§70.12); a legacy wool cell at a bed position is
+conversion-clearable (an ACTIVE project mid-migration finishing
+its own conversion).
+
+**HOUSING MATH DID NOT MOVE.** bedCapacityOf is formula-only
+(bedded citizens + per-template constants), citizens' bedRef
+assignments point at project origins, §52 units are
+PropertyMath constants — none of it ever read layout materials.
+Pinned: unit constants unchanged + pair counts preserved exactly
+per template (BedMathTest).
+
+**§60 MAINTENANCE.** The recorded-map scan compares material
+NAMES only (`now.equals(want)`) — a slept-in bed (RED_BED, any
+block state) is INTACT by construction; pinned. The repair bill
+is pair-aware (MaintenanceMath via BedMath.billOf): a missing
+pair bills ONE bed. The repair step places the whole bed
+(partner cell must be replaceable or already the bed; a
+different solid there is altered — hands off, as shipped).
+Player use: no code path treats sleeping/spawn-setting as
+damage or removal — the scan sees the same material name, and
+beds aren't consumed by use; nothing needed exempting beyond
+the name-only comparison, which is pinned.
+
+**CONVERSION OF EXISTING BUILDINGS (boot-time, idempotent,
+recorded).** `BuildEngine.migrateBedPairs`, called from
+NpcManager.enable() after the town store loads; the town store
+is saved when anything was touched or stamped. Per BUILDING
+project whose stored map still carries a wool pair:
+- COMPLETE: the record pair converts ONLY when the world still
+  matches the record exactly (both cells hold their recorded
+  wool) — then both world cells become the bed's halves in the
+  same pass, so §60 maintains the BED from then on. A mismatched
+  pair is skipped + logged (record and world stay wool under
+  §60's care).
+- ACTIVE: the record pair ALWAYS converts. IN-FLIGHT-CELL
+  DECISION (named): the world swap happens IN THE SAME PASS —
+  any already-placed wool cell (vanilla's house 2 has its white
+  half placed) is replaced by the corresponding bed half
+  immediately, when every cell of the pair is settable (its
+  wool, air, or replaceable vegetation) and at least one cell
+  holds wool. An obstructed cell leaves the world alone; the
+  engine's bed branch finishes the conversion at the step.
+- A pair in an unloaded chunk defers (record untouched) and
+  retries next boot. Conversion never halts a build. Each
+  processed project is stamped `beds-migrated` (converted count)
+  once no deferred pairs remain, and logged per project: pairs
+  converted, cells touched, deferred, skipped. A second boot
+  converts nothing (state-driven + stamp; pinned at the pure
+  level in BedMathTest).
+
+**Tests.** 1082 → **1099 per variant** (+17: BedMathTest 9 —
+census, facing/anchor, bill deltas, housing invariance,
+migration complete/active/idempotent shapes, slept-in-bed
+intact, pair-aware bill; TreeFellTest 6 — §70.12; Section70Test
+P26 + revised P3; MaterialVariantsTest re-based on RED_BED).
+Updated pins, each documented in place: BuildMaterialsTest,
+TownPlannerTest (×2), Section66Test, Section68Test (totals
+189→181, 219→213), Section69Test (251→241), Section70Test P3/P5.
+Sources byte-identical across variants except plugin.yml
+(version line only). Staged at staged-beds/. NOT deployed.
+No GitHub push.
+
+## 76. Faction farms (NPCs 1.5.39 / 1.5.39-hybrid1, 2026-12-01, BUILT + STAGED at staged-farm/, NOT deployed)
+
+Tyler's order (2026-12-01 13:21 EST): "let the npcs in my
+faction farm on my land until i say otherwise." Built on the
+1.5.38 line in the same tree; staged separately.
+
+**THE SWITCH.** Farming on faction land is a NAMED, REVOCABLE
+switch on the faction's Director record — `DirectorEntry.farm`,
+persisted as `farm`, **default OFF for every faction** (absent
+in old saves = OFF). Leader-only, with GUI + text parity on the
+existing Director surfaces: the /npc hub Director panel (WHEAT
+button, slot 35) and **`/npc director farm on|off`** — that is
+the exact command Tyler runs to flip it for Argutus. While the
+switch is off, the farm step returns immediately: no farm
+wants, no zoning, no planting — behaviour identical to shipped
+1.5.38. Turning it off later stops new plots, zoning and
+planting; a standing farm remains as a building.
+
+**THE FARM PLOT (Templates FARM, bill DIRT 123 · OAK_FENCE 32 ·
+WATER_BUCKET 7).** A 9×9 worked plot sited by the Director at
+the town's plot grid (the §19/§36 rail every Director start
+uses) after verifying the origin stands in the faction's OWN
+claim — FarmMath.siteCellAllowed; a farm is NEVER sited
+outside the faction's claims, and §70.4's held class guards
+every cell of the build after that (pinned). The recorded
+layout is dirt base + dirt soil + fence ring + one WATER
+channel row (dz=4): **no farmland and no crops in the recorded
+map, ever** — §60 maintains the recorded map, and a harvested
+crop must never read as damage (upkeep's tilled FARMLAND reads
+"altered" against the recorded DIRT: hands off, never billed).
+The channel's WATER entries are placed through the engine's
+new bucket seam: a WATER entry stocks/consumes as WATER_BUCKET
+(BuildEngine.stockMaterialName; the build step and the §60
+repair step alike). The Director wants a farm (FarmMath.
+wantFarm) when the switch is on, the town has ≥1 working
+farmer, and no farm stands or is building for that town (one
+farm per town in v1); it starts through BuildEngine's normal
+rails, so builders, stock, contracts and §70 all apply as for
+any building.
+
+**ZONING + UPKEEP.** When a farm stands COMPLETE, the town's
+farmers are zoned to its origin (zoneRef — their live harvest
+scan centres there). A daily upkeep pass (riding the Director
+pass) keeps it planted: per soil cell (FarmMath geometry: 42
+cells; rows WHEAT/CARROTS/POTATOES per the plot plan) in loaded
+chunks only — tillable soil is tilled to FARMLAND, an empty
+crop cell is planted with the row's crop for ONE seed item
+drawn from the town's stores (material chest, then food
+chest), **never conjured**: no seed stock ⇒ the cell waits,
+and the wait is named in the Director briefing ("N cell(s)
+wait for seed stock in the stores"). Harvest stays the
+farmers' shipped live work (mature Ageable, one per step, age
+reset to 0).
+
+**OUTPUT ROUTING, END TO END.** Deposits now follow one food
+rule, live and simulated alike: an edible item — and WHEAT,
+the §40 baker's input (his search reads the food store too) —
+deposits into the owner's FOOD chest when one is designated,
+falling back to the shipped output chain. So crops → food
+chest (drawFood / foodUnitsOf read it: the harvest feeds the
+town), wheat → the food chest where Bolg's §40 baker chain
+finds it, and produce no longer pools in the material chest.
+**The reserve is protected FIRST on the remaining rail:** the
+§50 surplus exporter (which reads the material chest, where
+requisition treats edibles as food stock) now clips every
+edible sale to the headroom above the town's food reserve
+target — position = food-chest edibles + material-chest
+edibles vs GrowthLoopMath.foodReserveUnits(citizens, food-
+units-per-day, director.food-reserve-days), the §50 food
+contract's own target (pure pin: FoodMath.surplusFoodQty —
+at/below reserve, nothing sells). Live incident behind the
+rule: the exporter sold the fishers' catch while the town was
+below reserve; the deposit rule also keeps fresh catch out of
+that chest in the first place.
+
+**AWAY-WORK: THE ROOT CAUSE OF THE ZERO.** Verified against
+the live server (2026-12-01): every gate in AwayWorkMath's
+matrix stood OPEN for the capital's crew — modules.citizens
+and modules.workers enabled, the Director book's away-work:
+true, records ACTIVE, adults, ownerType FACTION. The zero was
+the LIVE-WORKED FLAG: `doWork` set it unconditionally on
+ENTRY, before any work happened. The crew (kind WORKER) is
+embodied whenever a player is within 48 blocks — the capital
+itself — so on every day Tyler played at the capital, each
+farmer's doWork fired, found no crops near the shared zone
+(nothing was planted, ever), harvested nothing… and still
+spent the whole day flagged live-worked, excluding him from
+the simulation. The daily pass then clears EVERY flag
+(awayWorkDaily's tail), so the persisted records read
+live-worked: false — the after-the-fact check that reported
+"false across the board" was reading the cleared state, which
+masked the cause. (The fishers masked it further: their live
+branch produces by dice roll, so they DID produce — the catch
+the exporter then sold.) **THE FIX:** the flag is set only on
+ACTUAL production — a harvest (farmer/woodcutter/miner/
+digger), a catch (fisher); the builder's placement flag
+already had that shape. No rates changed: on a day the farm's
+chunks never load — or a watched farmer simply finds nothing
+ripe — the §37 farmer row now lands at the shipped table
+(WHEAT 8 · CARROT 4 · POTATO 4 × efficiency 0.5 × level/trait),
+depositing under the same food rule. Pinned against the
+capital's real fact set in FarmMathTest.
+
+**Tests.** 1099 → **1106 per variant** (+7: FarmMathTest —
+plot geometry + layout purity (no crops/farmland recorded),
+bill concreteness, want/switch identity, siting rule, the
+exporter reserve refusal, the away-work capital-facts
+contract). Sources byte-identical across variants except
+plugin.yml (version line only). Staged at staged-farm/.
+NOT deployed. No GitHub push.
+## 77. Citizen homeland bonuses — the citizen-side homeland track (NPCs 1.5.38 / 1.5.38-hybrid1, 2026-12-01, Tyler's order)
+
+Tyler's orders, 2026-12-01: "Give citizens race bonuses for their citizenship" / "But dont mess with player stuff" / "Make it separate." This section is that build: a SEPARATE citizen-side track that lives entirely inside ArgutusNPCs. ArgutusRaces and ArgutusFactions are not touched — not one line; player race bonuses, player homeland synergy, and every player-facing path keep byte-identical behaviour. NPCs only READS: the faction composition tier comes through the existing FactionsHook (`FactionInfo.compositionStatus` / `compositionRace`, the same reflective reads the migration filter already uses), and land ownership through the existing `claimOwnerAt`. If the hook is down, or the composition cannot be read, citizens get NOTHING — fail-closed, no guessing, no cached second copy of any composition figure.
+
+**Who is a citizen (named call).** Citizenship = a faction-owned NPC record (`ownerType == FACTION`), of either kind — a faction's hired workers and its released citizens are both its citizens for this track; the WORKER/CITIZEN kind split is an employment distinction, not a citizenship one. Player-household records and company records hold no faction citizenship and get nothing. The citizen's race is the record's EFFECTIVE tag (`MigrationMath.effectiveRaceTag` — the subrace wins), exactly as composition itself reads a person: a vampire citizen's homeland race is VAMPIRE.
+
+**Tier mapping (mirror of Factions `HomelandSynergy.strengthFor`).** ETHNOSTATE → the state race at strength 1.0, every other citizen 0.0 (the honorary/second-class exclusion is the same law for citizens as for players: a non-state citizen in an ethnostate gets nothing). DOMINANT → state race 0.5, others 0.0. MELTING_POT → every citizen 0.5 at their own race's bonus. FOUNDING / MIXED / unreadable → 0.0. One bridge, named: Factions stores race ids lowercase and NPCs stores citizen tags uppercase, so the mirror compares case-insensitively; the tier semantics are otherwise identical.
+
+**Half-strength math (mirror, pinned by tests).** Additive magnitudes scale linearly — `scaled(base, strength) = base × strength` (Factions' own formula): Elf speed +5% × 0.5 = +2.5%, Dwarf ore chance 0.10 × 0.5 = 0.05. Damage factors interpolate toward 1.0 — `damageFactor(base, strength) = 1 − (1 − base) × strength`: a halving (0.5) at full strength is 0.5, at half strength 0.75 (a quarter reduction), at zero strength 1.0.
+
+**Land gate.** Every bonus applies only while the citizen's entity stands inside its OWN faction's claimed land (`claimOwnerAt(entity location) == the citizen's faction`). Outside it, nothing — the homeland is the homeland.
+
+**The translations (citizen systems only).** LIVE in v1, on systems citizens actually have:
+- **Dwarf** — ore double-drop: a citizen MINER breaking an ore block (the Factions ore test verbatim: name ends `_ORE`, or ANCIENT_DEBRIS) rolls `scaled(0.10, strength)` once per block; on a pass the block's real drops double. Live work only.
+- **Halfling** — crop double-drop: a citizen FARMER's harvest rolls `scaled(0.15, strength)` once per harvest; on a pass the real drops double. Live work only.
+- **Orc** — guard melee: citizen GUARD damage (monster and player targets alike) is multiplied by `1 + scaled(0.05, strength)`, the Factions PvE formula.
+- **Human** — citizen XP (NAMED CALL: citizens have no job payouts, so the Human homeland bonus — +5% job payouts for players — translates to the citizen analogue, XP): each LIVE XP grant (the live `deposit()` path, live baker conversions, live hauler moves) rolls `scaled(0.05, strength)` for +1 bonus XP. The simulated paths never roll (see scope).
+- **Elf** — movement speed: an `argutusnpcs:citizen_homeland_speed` ADD_SCALAR modifier on the citizen entity's MOVEMENT_SPEED at `scaled(0.05, strength)`, synced on the existing 1-second tick in the Factions pattern (add when due, remove when not); only ever applied to citizen Villager entities.
+- **Tiefling** — Hellish Rebuke: when an embodied citizen is damaged by a living attacker, roll `scaled(0.10, strength)` to set the attacker alight for 60 ticks (the Races rebuke duration, max-merged with existing fire). NAMED CALL: citizens carry no base rebuke (their subrace shows in record math only), so for citizens the homeland points ARE the trigger chance — there is no player-style +10 on top of a citizen base 20% that does not exist.
+
+DORMANT in v1 — the math is implemented and pinned by tests, but the citizen substrate does not exist, so there is nothing live to act on (the Aarakocra discipline: name it, do not invent it):
+- **Vampire** — sunlight factor (`damageFactor(0.5, strength)`): citizens take no sunlight damage in the current embodiment — no sun-burn system touches citizen entities in either plugin (the Races citizen package is record math: traits/standing/faith). Nothing to halve.
+- **Demon** — water/rain factor (`damageFactor(0.5, strength)`): citizens take no water or rain damage (the demon water-acid is a player-only effects-engine mechanic). Drowning is an air mechanic, not water damage, and is explicitly NOT mapped.
+- **Merfolk** — dry-out pause: citizens have no dry-out clock. Nothing to pause.
+- **Treant** — Verdant Presence radius (`strength > 0 → 12, else 8`, the Factions FULL/BASE pair): citizens project no verdant aura. No radius to widen.
+- **Aarakocra** — no citizen analogue: citizens do not fly (Tyler's brief names this no-op itself).
+
+**Scope lines.** The §37 away-work simulation is OUT of scope and untouched — `simulateDeposit` and the simulated baker path never consult this track, and drop doubling acts only on real drops from real blocks in live work. No economy number moves: no wage, payout, cap, price, or treasury figure changes anywhere; the only yields that change are real live-work drops rolled above. Kill switch: `citizen-homeland.enabled` (default true).
+
+**Base note (build discipline).** Built on the SEAM-FREE 1.5.37 base — the deployed villagefix jars (vanilla `7fcb906e…`, hybrid `43e8cf92…`) — NOT on the main tree, which carries the undeployed §74 seams: wiring those in would gate both Director claim paths behind a Factions seam the live Factions build does not expose, silently stopping Director claim purchases. The §74 sources are undisturbed in the main tree; this build's jars were class-list-diffed against the live jars and the delta is §77 only (plus the version stamp). The build tree lives at `build-1538/` and is the held push's source root for the same reason.
+
+**Tests.** Baseline (seam-free reconstruction) verified first: full suite green on both variants and jar class lists identical to live. §77 adds `CitizenHomelandMathTest` (+14 per variant): tier mapping incl. ethnostate state-race-only and the honorary exclusion, melting-pot all-races, founding/mixed/null fail-closed, the case bridge, linear scaling, the damage-factor mirror (0.5 / 0.75 / 1.0), the treant radius pair, the ore test, per-race chance helpers at full and half strength, and the named no-op set (AARAKOCRA / MERFOLK / TREANT carry no live bonus; VAMPIRE / DEMON carry factors only). Final counts in the build report. Sources byte-identical across variants except plugin.yml (version line only). Staged at staged-homeland/. GitHub push prepared, NOT fired.

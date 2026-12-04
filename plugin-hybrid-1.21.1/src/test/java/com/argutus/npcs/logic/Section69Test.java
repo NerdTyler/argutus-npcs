@@ -37,14 +37,14 @@ class Section69Test {
 
     @Test void hotelBillIsTheBriefsNumbers() {
         var bill = BuildMaterials.bill("HOTEL", "fascist");
-        assertEquals(Map.of("STONE_BRICKS", 160, "OAK_LOG", 55, "GLASS", 20, "WOOL", 16), bill);
-        assertEquals(251, BuildMaterials.totalBlocks(bill));
+        assertEquals(Map.of("STONE_BRICKS", 160, "OAK_LOG", 55, "GLASS", 20, "RED_BED", 6), bill);
+        assertEquals(241, BuildMaterials.totalBlocks(bill)); // §75: 6 real beds replace WOOL 16 (was 251)
         // The largest commercial build short of a §30 Great Project.
-        assertTrue(251 > BuildMaterials.totalBlocks(BuildMaterials.bill("TOWN_HALL", "fascist")));
-        assertTrue(251 > BuildMaterials.totalBlocks(BuildMaterials.bill("MARKET_HALL", "fascist")));
+        assertTrue(241 > BuildMaterials.totalBlocks(BuildMaterials.bill("TOWN_HALL", "fascist")));
+        assertTrue(241 > BuildMaterials.totalBlocks(BuildMaterials.bill("MARKET_HALL", "fascist")));
         // PRIMARY resolves per §19 government style like every template.
         assertEquals(160, BuildMaterials.bill("HOTEL", "theocracy").get("SANDSTONE"));
-        assertEquals(251, BuildMaterials.totalBlocks(BuildMaterials.bill("HOTEL", "collective")));
+        assertEquals(241, BuildMaterials.totalBlocks(BuildMaterials.bill("HOTEL", "collective")));
     }
 
     @Test void hotelFootprintAndLayout() {

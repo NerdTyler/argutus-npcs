@@ -55,7 +55,7 @@ public final class MaterialVariants {
             "MARKET_STALL", "MARKET_HALL", "TOWN_HALL", "BARN", "WORKSHOP", "WATCHTOWER",
             "LIBRARY", "MONUMENT", "KEEP", "COURTHOUSE", "TEMPLE", "GRANARY", "ARENA",
             "BARRACKS", "MANOR", "INFRASTRUCTURE_HUB",
-            "HUT", "PORT", "SCHOOL", "SHRINE", "CATHEDRAL", "PRISON", "EMBASSY", "JAIL",
+            "HUT", "PORT", "SCHOOL", "SHRINE", "CATHEDRAL", "PRISON", "EMBASSY", "JAIL", "FARM",
             "STATION", "LIGHTHOUSE");
 
     /** Every government style BuildMaterials knows (bill PRIMARY resolution varies by it). */
@@ -76,8 +76,12 @@ public final class MaterialVariants {
             "SMOOTH_STONE", "POLISHED_DEEPSLATE", "POLISHED_DIORITE", "DIRT_PATH",
             // bill extras
             "GLASS", "IRON_INGOT", "CHEST", "HAY_BLOCK", "BARREL", "BREWING_STAND", "BOOKSHELF",
-            // layout materials
-            "OAK_PLANKS", "WHITE_WOOL", "RED_WOOL", "TORCH",
+            // layout materials (§75, 1.5.38: RED_BED is concrete in both
+            // target APIs — a bed contract posts and delivers as-is)
+            "OAK_PLANKS", "WHITE_WOOL", "RED_WOOL", "TORCH", "RED_BED",
+            // §76 (1.5.39): farm materials — DIRT/OAK_FENCE stock, WATER the
+            // placed layout material, WATER_BUCKET the stocked form of it
+            "DIRT", "WATER", "WATER_BUCKET",
             // great-project stage bills (ProjectMath)
             "GRAVEL", "OAK_FENCE", "IRON_BARS", "GOLD_INGOT", "CANDLE", "LANTERN",
             "WHEAT", "QUARTZ_BLOCK", "NETHERITE_INGOT", "BREAD");

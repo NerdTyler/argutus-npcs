@@ -195,13 +195,14 @@ class Section66Test {
     @Test void newBuildingsHaveBillsAndBodies() {
         var hospital = BuildMaterials.bill("HOSPITAL", "fascist");
         assertEquals(90, hospital.get("STONE_BRICKS"), "the §19 style resolves the hospital's primary");
-        assertTrue(hospital.containsKey("WOOL"), "bedding is on the bill");
+        assertTrue(hospital.containsKey("RED_BED"), "bedding is on the bill (§75: real beds)");
         var tavern = BuildMaterials.bill("TAVERN", "republic");
         assertTrue(tavern.containsKey("BREWING_STAND") && tavern.containsKey("BARREL"));
         assertArrayEquals(new int[]{9, 7, 4}, Templates.footprint("HOSPITAL"));
         assertArrayEquals(new int[]{7, 5, 3}, Templates.footprint("TAVERN"));
         var ward = Templates.layout("HOSPITAL", "fascist");
-        assertTrue(ward.stream().filter(s -> s.endsWith("WHITE_WOOL")).count() >= 4, "the ward has its bed pairs");
+        assertTrue(ward.stream().filter(s -> s.endsWith("RED_BED")).count() >= 8, "the ward has its beds (§75: two RED_BED entries per bed)");
+        assertEquals(0, ward.stream().filter(s -> s.endsWith("WHITE_WOOL") || s.endsWith("RED_WOOL")).count(), "no wool bedding remains (§75)");
         var house = Templates.layout("TAVERN", "republic");
         assertTrue(house.stream().anyMatch(s -> s.endsWith("BREWING_STAND")));
         assertTrue(house.stream().filter(s -> s.endsWith("BARREL")).count() >= 2);

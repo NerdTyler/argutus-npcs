@@ -136,6 +136,16 @@ public final class BuildMath {
         if (UNBREAKABLE.contains(s)) return ClearDecision.held("UNBREAKABLE");
         if (f.inOtherPlan()) return ClearDecision.held("OTHER_PLAN");
         if (f.outsideOwnClaim()) return ClearDecision.held("OUTSIDE_OWN_CLAIM");
+        // §70.12 (1.5.38): a registry-recorded LOG or LEAVES block is
+        // player work in tree form — it pends HELD, obstruction named
+        // (Tyler's rail: player-placed blocks pend; the natural-foliage
+        // widening never touches a recorded cell). §35's tree rule
+        // carried into the step. Ordinary recorded solids (stone,
+        // planks, stripped logs) keep the §70.4 CLEAR path below.
+        if (f.registryPlaced() && (TerraformMath.isLog(s) || TerraformMath.isLeaves(s))
+                && TerraformMath.DEFAULT_WHITELIST.contains(s)) {
+            return ClearDecision.held("REGISTRY_PLACED");
+        }
         if (isFoliage(s) && !f.registryPlaced()) {
             if (!f.terraformOn()) return ClearDecision.held("TERRAFORM_OFF");
             if (!f.protectionReady()) return ClearDecision.held("NO_PROTECTION_LAYER");

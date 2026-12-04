@@ -232,6 +232,23 @@ public final class NpcManager implements Listener {
     public Random rng() { return random; }
     public TownStore town() { return town; }
 
+    /**
+     * 1.5.36 seam (a) — town factionId re-point sweep for cross-server faction
+     * merges (Factions SPEC §U1 §7.2 step 6): when a faction record retires in
+     * a merge, every town pointing at the retiring id re-points to the
+     * survivor. Exposed for the Factions merge tooling / operator path; towns,
+     * citizens and town treasuries are otherwise untouched. Returns the number
+     * of towns re-pointed.
+     */
+    public int repointTownFaction(String retiringFactionId, String survivorFactionId) {
+        var res = com.argutus.npcs.logic.TownRepoint.repoint(town.towns, retiringFactionId, survivorFactionId);
+        if (res.repointed() > 0) {
+            save();
+            plugin().getLogger().info("[merge] re-pointed " + res.repointed() + " town(s) from faction "
+                    + retiringFactionId + " to survivor " + survivorFactionId + ": " + res.townIds());
+        }
+        return res.repointed();
+    }
     public NpcFactionStore phase9() { return phase9; }
     public Collection<NpcRecord> records() { return records.values(); }
 
@@ -253,6 +270,17 @@ public final class NpcManager implements Listener {
         pdcKey = new NamespacedKey(plugin, "npc-id");
         for (NpcRecord r : store.load()) records.put(r.id(), r);
         town.load();
+        // §75 (1.5.38): boot-time bed conversion — persisted wool bed
+        // pairs become real RED_BEDs (record + world, idempotent,
+        // stamped per project; see BuildEngine.migrateBedPairs).
+        BuildEngine.BedMigrationResult bedMig = build.migrateBedPairs();
+        if (bedMig.projectsTouched() > 0 || bedMig.projectsStamped() > 0) {
+            try { town.save(); } catch (java.io.IOException ex) {
+                plugin.getLogger().warning("§75 bed migration: failed to persist converted projects: " + ex.getMessage());
+            }
+            plugin.getLogger().info("§75 bed migration complete: " + bedMig.pairsConverted() + " pair(s) converted, "
+                    + bedMig.cellsTouched() + " world cell(s) touched, " + bedMig.pairsDeferred() + " deferred (unloaded chunks).");
+        }
         phase9.load();
         priceBackup.load();
         propertyBackfill(); // §52 (1.5.15): pre-existing completed houses mint units + tenant matches on first load
@@ -2075,7 +2103,18 @@ public final class NpcManager implements Listener {
     }
 
     private void deposit(NpcRecord r, ItemStack item) {
-        Inventory inv = outputChest(r);
+        // §76 (1.5.39): FOOD GOES TO THE FOOD CHEST — an edible item, and
+        // WHEAT (the §40 baker's input; his search reads the food store
+        // too), deposits into the owner's food chest when one is
+        // designated, falling back to the output-chest chain. Crops then
+        // feed the town (drawFood / foodUnitsOf read that chest) instead
+        // of sitting in the material chest, where the §50 surplus
+        // exporter could sell them out from under the food reserve.
+        Inventory inv = null;
+        if (item != null && (item.getType().isEdible() || item.getType() == Material.WHEAT)) {
+            inv = BuildEngine.chestInventoryAt(town.storeFor(ownerKeyOf(r)).getOrDefault("food", ""));
+        }
+        if (inv == null) inv = outputChest(r);
         if (inv == null || item == null || item.getAmount() <= 0) return;
         var leftover = inv.addItem(item);
         // Company-owned workers also feed the abstract company storage the director trades from.
@@ -2234,7 +2273,16 @@ public final class NpcManager implements Listener {
     }
 
     private void doWork(NpcRecord r, Entity ent, Location anchor) {
-        r.setLiveWorked(true); // §37: any live work action takes this NPC out of today's away-work pool
+        // §76 (1.5.39) ROOT-CAUSE FIX: the live-worked flag is set by the
+        // branches below ONLY on actual production (a harvest, a catch) —
+        // never on entry. As shipped through 1.5.38 this method flagged
+        // the record unconditionally, so an embodied farmer who found
+        // NOTHING to harvest (no crops near the zone) still counted as
+        // live-worked all day and the §37 simulation excluded him — while
+        // the daily pass cleared every flag afterwards, so the persisted
+        // records read live-worked:false and masked the cause. The flag
+        // means "produced live today"; simulation is the floor for a day
+        // with no live production (§37's own statement of the rule).
         int radius = plugin.getConfig().getInt("workers.work-radius-blocks", 24);
         Location zone = BuildEngine.parseLoc(r.zoneRef());
         Location center = zone != null ? zone : anchor;
@@ -2249,6 +2297,7 @@ public final class NpcManager implements Listener {
                         age.setAge(0);
                         b.setBlockData(age);
                         drops.forEach(d -> deposit(r, d));
+                        r.setLiveWorked(true); // §37/§76: an actual harvest is live work
                         break outer;
                     }
                 }
@@ -2261,6 +2310,7 @@ public final class NpcManager implements Listener {
                         var drops = b.getDrops(toolFor(NpcRole.WOODCUTTER));
                         b.setType(Material.AIR);
                         drops.forEach(d -> deposit(r, d));
+                        r.setLiveWorked(true); // §37/§76: an actual harvest is live work
                         break outer;
                     }
                 }
@@ -2269,6 +2319,7 @@ public final class NpcManager implements Listener {
                 double frac = modifiersFor(r).rateFraction();
                 if (random.nextDouble() < WorkMath.fisherCatchChance(frac)) {
                     deposit(r, new ItemStack(random.nextBoolean() ? Material.COD : Material.SALMON, 1));
+                    r.setLiveWorked(true); // §37/§76: an actual catch is live work (a failed roll produced nothing — the simulation floor applies)
                 }
             }
             case MINER, DIGGER -> {
@@ -2285,6 +2336,7 @@ public final class NpcManager implements Listener {
                                 var drops = b.getDrops(toolFor(NpcRole.MINER));
                                 b.setType(Material.AIR);
                                 drops.forEach(d -> deposit(r, d));
+                                r.setLiveWorked(true); // §37/§76: an actual harvest is live work
                                 break outer;
                             }
                         }
@@ -2845,8 +2897,14 @@ public final class NpcManager implements Listener {
      */
     private String simulateDeposit(NpcRecord r, ItemStack item) {
         if (item == null || item.getAmount() <= 0) return null;
-        Inventory inv = BuildEngine.chestInventoryAt(r.chestRef());
-        String slot = "personal";
+        // §76 (1.5.39): the simulated deposit follows the live one's food
+        // rule — edible items and WHEAT land in the food chest first.
+        Inventory inv = null;
+        String slot = "food";
+        if (item.getType().isEdible() || item.getType() == Material.WHEAT) {
+            inv = BuildEngine.chestInventoryAt(town.storeFor(ownerKeyOf(r)).getOrDefault("food", ""));
+        }
+        if (inv == null) { inv = BuildEngine.chestInventoryAt(r.chestRef()); slot = "personal"; }
         if (inv == null) {
             Map<String, String> store = town.storeFor(ownerKeyOf(r));
             inv = BuildEngine.chestInventoryAt(store.getOrDefault("material", ""));
@@ -5496,6 +5554,126 @@ public final class NpcManager implements Listener {
         var dash = dashboardFor(f, npcEntry != null);
         directorDeadlineImports(f, entry, npcEntry, dash);
         directorSurplusSales(f, entry, npcEntry);
+        directorFarm(f); // §76 (1.5.39): the farm want + upkeep, under the same pass gates
+    }
+
+    /**
+     * §76 (1.5.39) — FACTION FARMS (Tyler, 2026-12-01: "let the npcs in
+     * my faction farm on my land until i say otherwise"). Runs only
+     * while the faction's Director farm switch is ON (DirectorEntry.
+     * farm, default OFF for every faction — while off, this method
+     * returns immediately and behaviour is exactly 1.5.38's).
+     *
+     * Per AI-enabled town of the faction: with a standing farm, the
+     * town's farmers are ZONED to it and the plot is kept planted
+     * (farmUpkeep). Without one, the Director WANTS a farm when the
+     * town has farmers (FarmMath.wantFarm) and starts it through the
+     * normal build rails at the town plot grid — after verifying the
+     * origin stands in the faction's OWN claim (FarmMath's siting
+     * rule: a farm is never sited outside the claims; §70.4 then
+     * guards every cell of the build itself).
+     */
+    private void directorFarm(FactionsHook.FactionInfo f) {
+        var entry = phase9.directorIfPresent(f.id().toString());
+        if (entry == null || !entry.farm) return;
+        for (Town t : towns.townsOf(f.id())) {
+            if (!towns.townAiEnabled(t)) continue;
+            List<NpcRecord> farmers = new ArrayList<>();
+            for (NpcRecord r : records.values()) {
+                if (r.role() == NpcRole.FARMER && r.ownerType() == OwnerType.FACTION
+                        && f.id().toString().equals(r.ownerId())
+                        && t.id.equals(TownManager.effectiveTownId(r))
+                        && StrikeMath.willWork(r.state())) farmers.add(r);
+            }
+            Map<String, Object> farm = null;
+            boolean farmBuilding = false;
+            for (Map<String, Object> pr : town.projects) {
+                if (!"FARM".equals(pr.get("template")) || !t.id.equals(String.valueOf(pr.get("town-id")))) continue;
+                if ("COMPLETE".equals(pr.get("state"))) farm = pr;
+                if ("ACTIVE".equals(pr.get("state"))) farmBuilding = true;
+            }
+            if (farm != null) {
+                // ZONING: the town's farmers work the farm (their live
+                // harvest scan centres on the zone; §37's floor covers
+                // the days nobody watches).
+                Location origin = BuildEngine.parseLoc(String.valueOf(farm.get("origin")));
+                if (origin != null) {
+                    String zone = BuildEngine.locRef(origin);
+                    for (NpcRecord r : farmers) if (!zone.equals(r.zoneRef())) r.setZoneRef(zone);
+                    farmUpkeep(f, t, farm, origin);
+                }
+                continue;
+            }
+            if (!FarmMath.wantFarm(true, farmers.size(), farmBuilding)) continue;
+            if (build.activeProjectForTown(t.id) != null) continue; // one build at a time, as every Director start
+            Map<String, String> store = towns.storeFor(t);
+            String plotRef = store.getOrDefault("plot", "");
+            if (!LocRef.valid(plotRef)) continue; // leadership marks the town plot first (the §19 rail)
+            Location plot = BuildEngine.parseLoc(plotRef);
+            if (plot == null || plot.getWorld() == null) continue;
+            int idx = 0;
+            for (Map<String, Object> pr : town.projects) if (t.id.equals(String.valueOf(pr.get("town-id")))) idx++;
+            int ox = plot.getBlockX() + (idx % 4) * 11;
+            int oz = plot.getBlockZ() + (idx / 4) * 11;
+            Location origin = new Location(plot.getWorld(), ox, plot.getWorld().getHighestBlockYAt(ox, oz), oz);
+            var claimOwner = factions.available() ? factions.claimOwnerAt(origin) : null;
+            if (!FarmMath.siteCellAllowed(claimOwner != null && claimOwner.id().equals(f.id()))) {
+                entry.briefing.add("Farm: " + t.name + " — the plot grid cell at " + ox + "," + oz
+                        + " is not in " + f.name() + "'s claims; a farm is never sited outside the faction's land.");
+                continue;
+            }
+            Map<String, Object> started = build.startProject(f, "FARM", origin,
+                    store.getOrDefault("cancelMode", "stay"), TownManager.storeKey(t), t.id);
+            if (started != null) {
+                NpcFactionStore.logActivity(entry, town.dayIndex, "FARM_START", 0,
+                        "Began a farm plot for " + t.name + " (" + farmers.size() + " farmer(s) will work it)", "-", "-");
+                entry.briefing.add("Farm: began a farm plot at " + t.name + " — the farmers will be zoned to it when it stands.");
+            }
+        }
+    }
+
+    /**
+     * §76 (1.5.39): keep a standing farm PLANTED. For every soil cell
+     * (FarmMath's geometry) in a loaded chunk: tillable soil is tilled
+     * to FARMLAND, and an empty crop cell is planted with the row's
+     * crop — one seed item per planting, drawn from the town's stores
+     * (material chest first, then food chest), NEVER conjured: with
+     * no seed stock the cell waits, and the wait is named in the
+     * Director briefing. Harvesting itself stays the farmers' live
+     * work (§37's simulation is the floor) — upkeep only plants.
+     */
+    private void farmUpkeep(FactionsHook.FactionInfo f, Town t, Map<String, Object> farm, Location origin) {
+        World w = origin.getWorld();
+        if (w == null) return;
+        Map<String, String> store = towns.storeFor(t);
+        Inventory matChest = BuildEngine.chestInventoryAt(store.getOrDefault("material", ""));
+        Inventory foodChest = BuildEngine.chestInventoryAt(store.getOrDefault("food", ""));
+        int planted = 0, waiting = 0;
+        for (int dx = 0; dx < FarmMath.SIZE; dx++) {
+            for (int dz = 0; dz < FarmMath.SIZE; dz++) {
+                if (!FarmMath.soilCell(dx, dz)) continue;
+                int bx = origin.getBlockX() + dx, bz = origin.getBlockZ() + dz;
+                if (!w.isChunkLoaded(bx >> 4, bz >> 4)) continue; // upkeep never loads a chunk
+                Block soil = w.getBlockAt(bx, origin.getBlockY() + 1, bz);
+                Block cropCell = w.getBlockAt(bx, origin.getBlockY() + 2, bz);
+                if (!FarmMath.plantable(cropCell.getType().name())) continue; // a crop (or anything) stands there
+                if (FarmMath.tillable(soil.getType().name())) soil.setType(Material.FARMLAND);
+                if (soil.getType() != Material.FARMLAND) continue; // not soil (a path, a stone): not ours to plant
+                String crop = FarmMath.cropForCell(dx, dz);
+                Material seed = Material.matchMaterial(FarmMath.seedForCrop(crop));
+                Material cropMat = Material.matchMaterial(crop);
+                if (seed == null || cropMat == null) continue;
+                boolean seeded = BuildEngine.consume(matChest, seed, 1) || BuildEngine.consume(foodChest, seed, 1);
+                if (!seeded) { waiting++; continue; } // no seed stock: the cell waits, named below
+                cropCell.setType(cropMat);
+                planted++;
+            }
+        }
+        if (planted > 0 || waiting > 0) {
+            var entry = phase9.directorIfPresent(f.id().toString());
+            if (entry != null) entry.briefing.add("Farm: " + t.name + " — planted " + planted + " cell(s)"
+                    + (waiting > 0 ? "; " + waiting + " cell(s) wait for seed stock in the stores" : "") + ".");
+        }
     }
 
     /**
@@ -5738,6 +5916,21 @@ public final class NpcManager implements Listener {
                     reserveQueue,
                     template -> build.completedCountForTown(t.id, template))
                     .forEach((item, qty) -> reserved.merge(item, qty, Integer::sum));
+            // §76 (1.5.39): THE FOOD RESERVE IS PROTECTED FIRST. An edible
+            // item in this chest is town food stock (the §73 requisition
+            // rails read material-chest edibles as food), so the export
+            // may not take the town below its reserve target — position
+            // (food chest + material chest edibles) vs the same reserve
+            // the §50 food contract targets. (Live incident: the exporter
+            // sold the fishers' catch while the town was below reserve.)
+            int foodReserve = GrowthLoopMath.foodReserveUnits(Math.max(1, towns.citizensOfTown(t).size()),
+                    plugin.getConfig().getDouble("citizens.food-units-per-day", 2),
+                    plugin.getConfig().getInt("director.food-reserve-days", 5));
+            int foodPosition = foodUnitsOfStore(store);
+            for (var te : totals.entrySet()) {
+                Material tm = Material.matchMaterial(te.getKey());
+                if (tm != null && tm.isEdible()) foodPosition += te.getValue();
+            }
             List<String> items = new ArrayList<>(totals.keySet());
             Collections.sort(items);
             double townSold = 0;
@@ -5752,7 +5945,12 @@ public final class NpcManager implements Listener {
                 if (unit <= 0) continue;
                 int qty = TradeMath.sellSlice(surplus, unit, capLeft);
                 if (qty <= 0) continue;
+                if (mat.isEdible()) { // §76: clip the sale to the headroom above the food reserve
+                    qty = FoodMath.surplusFoodQty(foodPosition, foodReserve, qty);
+                    if (qty <= 0) continue;
+                }
                 if (!BuildEngine.consume(inv, mat, qty)) continue;
+                if (mat.isEdible()) foodPosition -= qty;
                 double value = TradeMath.saleValue(qty, unit);
                 factions.treasuryDeposit(f.id(), value);
                 if (pricedByBackup(item)) priceBackup.shadowExport(com.argutus.npcs.hook.MarketPriceHook.canonical(item), qty);
@@ -7980,6 +8178,18 @@ public final class NpcManager implements Listener {
         if (world == null) return;
         Location loc = factions.nextExpansionLocation(f.id(), world);
         if (loc == null) return;
+        // 1.5.36 seam (b) — Director claim-first (§U1 §10): judge the faction's shared
+        // state fresh and claim this act in the shared record BEFORE any claim action.
+        // Seam absent/down = the Director does not claim (refuse-don't-guess).
+        var claimGate = com.argutus.npcs.logic.DirectorClaimGate.judge(factions.directorJudge(), f.id(),
+                "claim:" + loc.getWorld().getName() + ":" + (loc.getBlockX() >> 4) + ":" + (loc.getBlockZ() >> 4),
+                String.valueOf(town.dayIndex));
+        if (claimGate != com.argutus.npcs.logic.DirectorClaimGate.Verdict.PROCEED) {
+            NpcFactionStore.logActivity(entry, town.dayIndex, "PAUSED", 0,
+                    "VICEROY claim purchase skipped — the Director claim-first gate refused (" + claimGate
+                            + "): the faction's shared state could not be judged fresh, so the Director does not claim on a guess", "-", "-");
+            return;
+        }
         double cost = factions.claimCostFor(f.id());
         if (cost < 0) {
             NpcFactionStore.logActivity(entry, town.dayIndex, "PAUSED", 0,
@@ -8029,6 +8239,12 @@ public final class NpcManager implements Listener {
         if (world == null) return false;
         Location loc = factions.nextExpansionLocation(f.id(), world);
         if (loc == null) return false;
+        // 1.5.36 seam (b) — Director claim-first (§U1 §10): judge fresh + claim the act
+        // in the shared record first; seam absent/down = no claim (refuse-don't-guess).
+        var claimGate = com.argutus.npcs.logic.DirectorClaimGate.judge(factions.directorJudge(), f.id(),
+                "claim:" + loc.getWorld().getName() + ":" + (loc.getBlockX() >> 4) + ":" + (loc.getBlockZ() >> 4),
+                String.valueOf(town.dayIndex));
+        if (claimGate != com.argutus.npcs.logic.DirectorClaimGate.Verdict.PROCEED) return false;
         if (claimCost > 0 && !factions.treasuryWithdraw(f.id(), claimCost)) return false;
         var res = factions.claimForFaction(f.id(), loc, dash.claimCap());
         if (res != FactionsHook.ClaimResult.CLAIMED) {

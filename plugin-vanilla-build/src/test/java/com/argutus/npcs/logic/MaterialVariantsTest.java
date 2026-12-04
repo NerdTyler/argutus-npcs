@@ -16,32 +16,40 @@ class MaterialVariantsTest {
         return out;
     }
 
-    // (a) CITIZEN_HOUSE wool posts WHITE_WOOL + RED_WOOL with plan counts and NO WOOL contract.
-    @Test void citizenHouseWoolPostsConcreteVariantsWithPlanCounts() {
-        // The build plan itself: the house layout places one WHITE_WOOL and one RED_WOOL.
-        assertEquals(Map.of("WHITE_WOOL", 1, "RED_WOOL", 1),
-                MaterialVariants.layoutVariantCounts("CITIZEN_HOUSE", "republic", "WOOL"));
-        // The bill asks WOOL x6; the poster splits it across the plan's variants in plan proportion (1:1).
-        var plan = MaterialVariants.planFirstPost("CITIZEN_HOUSE", "republic", Map.of("WOOL", 6));
+    // (a) §75 (1.5.38): the house's bed is a REAL bed — the bill's RED_BED
+    // is a concrete Material in both target APIs and posts as-is; a bed
+    // contract is postable and deliverable. No layout anywhere carries
+    // wool bedding any more, so the WOOL family key has no variants left.
+    @Test void citizenHouseBedPostsConcreteAsItself() {
+        assertTrue(MaterialVariants.isConcrete("RED_BED"));
+        assertEquals(List.of(new MaterialVariants.Line("RED_BED", 1)),
+                MaterialVariants.planEntry("CITIZEN_HOUSE", "republic", "RED_BED", 1).posts());
+        assertEquals(Map.of(), MaterialVariants.layoutVariantCounts("CITIZEN_HOUSE", "republic", "WOOL"));
+        var plan = MaterialVariants.planFirstPost("CITIZEN_HOUSE", "republic",
+                BuildMaterials.bill("CITIZEN_HOUSE", "republic"));
         assertTrue(plan.resolved());
         assertTrue(plan.severes().isEmpty());
-        assertEquals(Map.of("WHITE_WOOL", 3, "RED_WOOL", 3), byItem(plan.posts()));
-        assertFalse(byItem(plan.posts()).containsKey("WOOL"));
-        assertEquals(6, plan.posts().stream().mapToInt(MaterialVariants.Line::qty).sum());
     }
 
-    @Test void hospitalWoolSplitMatchesItsLayoutExactly() {
-        // The ward layout places 4 WHITE_WOOL + 4 RED_WOOL and the bill is WOOL x8 — the split IS the layout.
-        var plan = MaterialVariants.planEntry("HOSPITAL", "republic", "WOOL", 8);
-        assertEquals(Map.of("WHITE_WOOL", 4, "RED_WOOL", 4), byItem(plan.posts()));
+    @Test void hospitalBedPostsConcreteAsItself() {
+        // The ward's bill is RED_BED x4 (four real beds) — posts as-is.
+        var plan = MaterialVariants.planEntry("HOSPITAL", "republic", "RED_BED", 4);
+        assertEquals(Map.of("RED_BED", 4), byItem(plan.posts()));
     }
 
-    @Test void stallWoolFallsBackToPooledLayoutVariants() {
-        // MARKET_STALL's own layout places no wool (canopy is bill-only); the pooled
-        // layout family is still WHITE/RED in equal measure — no per-template case.
-        var plan = MaterialVariants.planEntry("MARKET_STALL", "republic", "WOOL", 4);
-        assertTrue(plan.resolved());
-        assertEquals(Map.of("WHITE_WOOL", 2, "RED_WOOL", 2), byItem(plan.posts()));
+    @Test void stallWoolIsConcreteOnTheBillItself() {
+        // §75: the stall's awning wool is NOT a bed and stays wool — but the
+        // bill now carries the concrete split itself (WHITE_WOOL 2 + RED_WOOL 2,
+        // its historical delivered split), because the pooled family fallback
+        // died with the last wool layout. The raw WOOL key resolves nowhere.
+        assertEquals(List.of(new MaterialVariants.Line("WHITE_WOOL", 2)),
+                MaterialVariants.planEntry("MARKET_STALL", "republic", "WHITE_WOOL", 2).posts());
+        assertEquals(List.of(new MaterialVariants.Line("RED_WOOL", 2)),
+                MaterialVariants.planEntry("MARKET_STALL", "republic", "RED_WOOL", 2).posts());
+        var dead = MaterialVariants.planEntry("MARKET_STALL", "republic", "WOOL", 4);
+        assertFalse(dead.resolved());
+        assertTrue(dead.posts().isEmpty());
+        assertEquals(1, dead.severes().size());
     }
 
     @Test void concreteKeysAndPrimaryPostAsThemselves() {
@@ -95,14 +103,24 @@ class MaterialVariantsTest {
 
     // (c) An unresolvable key posts NOTHING and yields the SEVERE line naming template + key.
     @Test void unresolvableKeyPostsNothingAndSeveres() {
-        var plan = MaterialVariants.planEntry("CITIZEN_HOUSE", "republic", "BED", 4);
+        // §75: the BED family now RESOLVES — RED_BED is its layout variant
+        // (a hypothetical BED bill key posts the real bed). CARPET stays dead.
+        assertEquals(List.of(new MaterialVariants.Line("RED_BED", 4)),
+                MaterialVariants.planEntry("CITIZEN_HOUSE", "republic", "BED", 4).posts());
+        var plan = MaterialVariants.planEntry("CITIZEN_HOUSE", "republic", "CARPET", 4);
         assertFalse(plan.resolved());
         assertTrue(plan.posts().isEmpty());
         assertEquals(1, plan.severes().size());
         assertTrue(plan.severes().get(0).contains("CITIZEN_HOUSE"), plan.severes().get(0));
-        assertTrue(plan.severes().get(0).contains("BED"), plan.severes().get(0));
+        assertTrue(plan.severes().get(0).contains("CARPET"), plan.severes().get(0));
+        // §75: WOOL is now unresolvable too — no bill uses it and no layout
+        // carries its variants, so the family has nothing to resolve to.
+        var wool = MaterialVariants.planEntry("CITIZEN_HOUSE", "republic", "WOOL", 6);
+        assertFalse(wool.resolved());
+        assertTrue(wool.posts().isEmpty());
+        assertEquals(1, wool.severes().size());
         // Same verdict through the poster's first-post entry point, and for a nonsense key.
-        var viaPoster = MaterialVariants.planFirstPost("CITIZEN_HOUSE", "republic", Map.of("BED", 4));
+        var viaPoster = MaterialVariants.planFirstPost("CITIZEN_HOUSE", "republic", Map.of("CARPET", 4));
         assertTrue(viaPoster.posts().isEmpty());
         assertEquals(1, viaPoster.severes().size());
         var nonsense = MaterialVariants.planEntry("BAKERY", "republic", "NOT_A_MATERIAL", 3);
@@ -112,12 +130,13 @@ class MaterialVariantsTest {
     }
 
     @Test void rewardSplitSumsToTheTotal() {
-        var lines = MaterialVariants.planEntry("CITIZEN_HOUSE", "republic", "WOOL", 6).posts();
+        var lines = List.of(new MaterialVariants.Line("RED_BED", 1),
+                new MaterialVariants.Line("WHITE_WOOL", 2), new MaterialVariants.Line("RED_WOOL", 2));
         var shares = MaterialVariants.splitReward(12.0, lines);
         assertEquals(lines.size(), shares.size());
         assertEquals(12.0, shares.stream().mapToDouble(Double::doubleValue).sum(), 0.0001);
         var capped = MaterialVariants.splitReward(200.0,
-                MaterialVariants.planEntry("HOTEL", "republic", "WOOL", 16).posts());
+                MaterialVariants.planEntry("HOTEL", "republic", "RED_BED", 6).posts());
         assertEquals(200.0, capped.stream().mapToDouble(Double::doubleValue).sum(), 0.0001);
     }
 

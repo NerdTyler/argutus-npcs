@@ -349,25 +349,127 @@ public final class SitePrep {
         return terraformToggle == null || terraformToggle.apply(f.id());
     }
 
-    /** §70.3: at least one protection layer can judge cells in this world (prep's posture: protection is not optional). */
+    /**
+     * §70.3 → §70.12 (1.5.38): the STEP's protection layer is the
+     * placed-block REGISTRY alone. The seed-diff oracle cannot judge
+     * grown or leaning trees (it answers DIFFERS/UNKNOWN for them),
+     * which pended plain natural trees forever — the registry record
+     * is the step's natural-vs-placed evidence, and without it the
+     * step clears nothing (protection is not optional). Prep itself
+     * keeps all three layers (see gate()).
+     */
     public boolean protectionReady(FactionsHook.FactionInfo f, World world) {
         if (f == null || world == null) return false;
-        boolean registryActive = registryWanted() && core != null && core.available();
-        boolean seedActive = seedWanted() && oracle.available(world);
-        return registryActive || seedActive;
+        return registryWanted() && core != null && core.available();
     }
 
     /**
-     * §70.3: TerraformMath's removal verdict for ONE cell, judged
-     * with the project's faction facts — the same predicate prep
-     * uses, per step. Null = the cell may be cleared; any non-null
-     * reason (including NO_PROTECTION_LAYER when the gate stands
-     * down) means the entry pends as held, never a halt.
+     * §70.3 → §70.12 (1.5.38): the step's per-cell foliage verdict —
+     * TerraformMath.stepFoliageRejection: RECORD-based, no seed
+     * layer. Null = the cell may be cleared; any non-null reason
+     * (including NO_PROTECTION_LAYER when the gate stands down or
+     * the registry is inactive) means the entry pends as held,
+     * never a halt.
      */
     public String foliageRejection(FactionsHook.FactionInfo f, World world, int x, int y, int z) {
         Ctx ctx = gate(f, world);
         if (ctx == null) return "NO_PROTECTION_LAYER";
-        return TerraformMath.removalRejection(ctx.facts(x, y, z), ctx.whitelist, ctx.registryActive, ctx.seedActive);
+        return TerraformMath.stepFoliageRejection(ctx.facts(x, y, z), ctx.whitelist, ctx.registryActive);
+    }
+
+    /** §70.12: the outcome of a whole-tree fell attempt at a build step. */
+    public enum FellOutcome { FELLED, NOT_A_TREE, PROTECTED }
+
+    /** §70.12: what a fell did — outcome, the protection reason when PROTECTED, felled log count. */
+    public record FellResult(FellOutcome outcome, String reason, int logsFelled) {}
+
+    /**
+     * §70.12 (1.5.38): fell the tree intersecting a build-step cell,
+     * WHOLE — trunk plus connected canopy — under TreeFellMath's
+     * plan over a live survey. The harvest (logs + the leaves'
+     * natural drops: saplings/sticks/apples) rides the haul rail
+     * into the project material chest; overflow drops at the cell.
+     * PROTECTED (a recorded trunk base, a recorded log, the gate
+     * down) clears NOTHING — the caller pends the entry HELD.
+     */
+    public FellResult fellTreeForStep(FactionsHook.FactionInfo f, World world, int x, int y, int z,
+                                      Inventory chest, Location dropAt) {
+        Block start = world.getBlockAt(x, y, z);
+        String startMat = start.getType().name();
+        if (!TerraformMath.isLog(startMat) && !TerraformMath.isLeaves(startMat)) {
+            return new FellResult(FellOutcome.NOT_A_TREE, null, 0);
+        }
+        Ctx ctx = gate(f, world);
+        if (ctx == null || !ctx.registryActive) return new FellResult(FellOutcome.PROTECTED, "NO_PROTECTION_LAYER", 0);
+        // Survey: BFS over connected log/leaves cells (loaded chunks only),
+        // plus the below-cell of every log so the planner can judge bases.
+        Map<String, com.argutus.npcs.logic.TreeFellMath.Cell> survey = new HashMap<>();
+        ArrayDeque<int[]> queue = new ArrayDeque<>();
+        Set<String> seen = new HashSet<>();
+        queue.add(new int[]{x, y, z});
+        seen.add(x + "," + y + "," + z);
+        while (!queue.isEmpty() && survey.size() < 1500) {
+            int[] c = queue.poll();
+            if (!world.isChunkLoaded(c[0] >> 4, c[2] >> 4)) continue;
+            TerraformMath.BlockFacts bf = ctx.facts(c[0], c[1], c[2]);
+            survey.put(c[0] + "," + c[1] + "," + c[2],
+                    new com.argutus.npcs.logic.TreeFellMath.Cell(bf.material(), bf.registryPlaced(), bf.inOwnClaim()));
+            if (TerraformMath.isLog(bf.material())) {
+                String belowKey = c[0] + "," + (c[1] - 1) + "," + c[2];
+                if (!survey.containsKey(belowKey) && world.isChunkLoaded(c[0] >> 4, c[2] >> 4)) {
+                    TerraformMath.BlockFacts bb = ctx.facts(c[0], c[1] - 1, c[2]);
+                    survey.put(belowKey, new com.argutus.npcs.logic.TreeFellMath.Cell(
+                            bb.material(), bb.registryPlaced(), bb.inOwnClaim()));
+                }
+            }
+            for (int dx = -1; dx <= 1; dx++) for (int dy = -1; dy <= 1; dy++) for (int dz = -1; dz <= 1; dz++) {
+                if (dx == 0 && dy == 0 && dz == 0) continue;
+                int nx = c[0] + dx, ny = c[1] + dy, nz = c[2] + dz;
+                String nk = nx + "," + ny + "," + nz;
+                if (seen.contains(nk)) continue;
+                if (!world.isChunkLoaded(nx >> 4, nz >> 4)) continue;
+                Block nb = world.getBlockAt(nx, ny, nz);
+                String nm = nb.getType().name();
+                if (TerraformMath.isLog(nm) || TerraformMath.isLeaves(nm)) {
+                    seen.add(nk);
+                    queue.add(new int[]{nx, ny, nz});
+                }
+            }
+        }
+        var plan = com.argutus.npcs.logic.TreeFellMath.plan(survey, x + "," + y + "," + z);
+        if (plan.protectedTree()) return new FellResult(FellOutcome.PROTECTED, plan.note(), 0);
+        if (plan.clearLogs().isEmpty() && plan.clearLeaves().isEmpty()) {
+            return new FellResult(FellOutcome.NOT_A_TREE, plan.note(), 0);
+        }
+        // Execute: leaves first (collect natural drops), then logs (one item each).
+        List<ItemStack> haul = new ArrayList<>();
+        for (String k : plan.clearLeaves()) {
+            String[] p = k.split(",");
+            Block b = world.getBlockAt(Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2]));
+            if (TerraformMath.isLeaves(b.getType().name())) {
+                haul.addAll(b.getDrops());
+                b.setType(Material.AIR);
+            }
+        }
+        int logs = 0;
+        for (String k : plan.clearLogs()) {
+            String[] p = k.split(",");
+            Block b = world.getBlockAt(Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2]));
+            if (TerraformMath.isLog(b.getType().name())) {
+                haul.add(new ItemStack(b.getType(), 1));
+                b.setType(Material.AIR);
+                logs++;
+            }
+        }
+        for (ItemStack stack : haul) {
+            if (stack == null || stack.getType() == Material.AIR || stack.getAmount() <= 0) continue;
+            boolean stored = false;
+            if (chest != null) stored = chest.addItem(stack).isEmpty();
+            if (!stored && dropAt != null && dropAt.getWorld() != null) {
+                dropAt.getWorld().dropItemNaturally(dropAt, stack);
+            }
+        }
+        return new FellResult(FellOutcome.FELLED, plan.note(), logs);
     }
 
     // ------------------------------------------------------------ entry points

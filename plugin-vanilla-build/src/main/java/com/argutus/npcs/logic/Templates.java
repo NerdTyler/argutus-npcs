@@ -37,6 +37,9 @@ public final class Templates {
             // v1.1 catalog (Tyler 2026-11-27): SCHOOL (education), SHRINE/CATHEDRAL
             // (churches — TEMPLE already above; Faith registers holy-site tiers),
             // PRISON (Justice facility blueprint; JAIL above serves small holding).
+            // §76 (1.5.39): FARM — a 9×9 worked plot (fence ring, water
+            // channel, 42 soil cells); height is nominal (no walls/roof).
+            case "FARM" -> new int[]{9, 9, 1};
             case "SCHOOL" -> new int[]{11, 7, 5};
             case "SHRINE" -> new int[]{5, 5, 4};
             case "CATHEDRAL" -> new int[]{17, 13, 10};
@@ -56,6 +59,25 @@ public final class Templates {
         int[] fp = footprint(template);
         int w = fp[0], d = fp[1], h = fp[2];
         List<String> out = new ArrayList<>();
+        // §76 (1.5.39): the FARM plot — dirt base, fence ring, water
+        // channel, dirt soil. NO farmland and NO crops in the recorded
+        // layout, ever: §60 maintains the recorded map, and a harvested
+        // crop must never read as damage. FarmMath holds the geometry;
+        // upkeep tills + plants from seed stock after completion.
+        // The channel's WATER entries are placed by the engine's
+        // bucket seam (one WATER_BUCKET of stock per cell, BuildEngine).
+        if (template.equals("FARM")) {
+            for (int x = 0; x < 9; x++) {
+                for (int z = 0; z < 9; z++) {
+                    out.add(x + ",0," + z + ",DIRT");
+                    boolean edge = x == 0 || z == 0 || x == 8 || z == 8;
+                    if (edge) out.add(x + ",1," + z + ",OAK_FENCE");
+                    else if (z == FarmMath.WATER_ROW) out.add(x + ",1," + z + ",WATER");
+                    else out.add(x + ",1," + z + ",DIRT");
+                }
+            }
+            return out;
+        }
         boolean stall = template.equals("MARKET_STALL");
         for (int x = 0; x < w; x++) {
             for (int z = 0; z < d; z++) {
@@ -81,46 +103,45 @@ public final class Templates {
         }
         // Interior flavour by family: carpet in houses, counter in shops, torch pillar in halls.
         if (template.equals("CITIZEN_HOUSE") || template.equals("HUT")) {
-            out.add("1,1,1,RED_WOOL");
-            out.add("2,1,1,WHITE_WOOL");
+            out.add("1,1,1,RED_BED");
+            out.add("2,1,1,RED_BED");
         } else if (!stall && !template.equals("WATCHTOWER")) {
             for (int x = 1; x < w - 1; x++) out.add(x + ",1,1,OAK_PLANKS"); // counter / bench row
         }
         if (template.equals("WATCHTOWER")) {
             out.add("1," + (h + 2) + ",1,TORCH");
         }
-        // §66 (1.5.24): the ward's bed pairs (the white/red wool reads as bedding,
-        // the same convention as the citizen houses) and the tavern's working
+        // §66 (1.5.24): the ward's beds and the tavern's working
         // heart — barrels and a brewing stand behind the counter row.
         if (template.equals("HOSPITAL")) {
-            out.add("1,1,3,WHITE_WOOL"); out.add("2,1,3,RED_WOOL");
-            out.add("1,1,5,WHITE_WOOL"); out.add("2,1,5,RED_WOOL");
-            out.add((w - 3) + ",1,3,WHITE_WOOL"); out.add((w - 2) + ",1,3,RED_WOOL");
-            out.add((w - 3) + ",1,5,WHITE_WOOL"); out.add((w - 2) + ",1,5,RED_WOOL");
+            out.add("1,1,3,RED_BED"); out.add("2,1,3,RED_BED");
+            out.add("1,1,5,RED_BED"); out.add("2,1,5,RED_BED");
+            out.add((w - 3) + ",1,3,RED_BED"); out.add((w - 2) + ",1,3,RED_BED");
+            out.add((w - 3) + ",1,5,RED_BED"); out.add((w - 2) + ",1,5,RED_BED");
         }
-        // §68 (1.5.34): the apartment's bed pairs (the house/ward wool
-        // convention, three pairs for six units) and the seat's residence
-        // wing — a bed pair beside the counter row that reads as the
-        // office's desk front (S3: the office is part of the floor plan).
+        // §68 (1.5.34): the apartment's beds (four pairs for six units)
+        // and the seat's residence wing — a bed beside the counter row
+        // (S3: the office is part of the floor plan).
         if (template.equals("APARTMENT_BLOCK")) {
-            out.add("1,1,3,WHITE_WOOL"); out.add("2,1,3,RED_WOOL");
-            out.add("1,1,5,WHITE_WOOL"); out.add("2,1,5,RED_WOOL");
-            out.add((w - 3) + ",1,3,WHITE_WOOL"); out.add((w - 2) + ",1,3,RED_WOOL");
-            out.add((w - 3) + ",1,5,WHITE_WOOL"); out.add((w - 2) + ",1,5,RED_WOOL");
+            out.add("1,1,3,RED_BED"); out.add("2,1,3,RED_BED");
+            out.add("1,1,5,RED_BED"); out.add("2,1,5,RED_BED");
+            out.add((w - 3) + ",1,3,RED_BED"); out.add((w - 2) + ",1,3,RED_BED");
+            out.add((w - 3) + ",1,5,RED_BED"); out.add((w - 2) + ",1,5,RED_BED");
         }
         if (template.equals("RULERS_SEAT")) {
-            out.add("1,1,3,WHITE_WOOL"); out.add("2,1,3,RED_WOOL");
-            out.add("1,1,5,WHITE_WOOL"); out.add("2,1,5,RED_WOOL");
+            out.add("1,1,3,RED_BED"); out.add("2,1,3,RED_BED");
+            out.add("1,1,5,RED_BED"); out.add("2,1,5,RED_BED");
         }
-        // §69 (1.5.34): the hotel's guest-room bed pairs — four pairs for
-        // eight guest rooms, the house/ward wool convention at hotel scale.
+        // §69 (1.5.34): the hotel's guest-room beds — six pairs.
+        // §75 (1.5.38): every registered bed above is TWO RED_BED entries
+        // (one per cell of one real bed; BedMath holds the geometry).
         if (template.equals("HOTEL")) {
-            out.add("1,1,3,WHITE_WOOL"); out.add("2,1,3,RED_WOOL");
-            out.add("1,1,5,WHITE_WOOL"); out.add("2,1,5,RED_WOOL");
-            out.add("1,1,7,WHITE_WOOL"); out.add("2,1,7,RED_WOOL");
-            out.add((w - 3) + ",1,3,WHITE_WOOL"); out.add((w - 2) + ",1,3,RED_WOOL");
-            out.add((w - 3) + ",1,5,WHITE_WOOL"); out.add((w - 2) + ",1,5,RED_WOOL");
-            out.add((w - 3) + ",1,7,WHITE_WOOL"); out.add((w - 2) + ",1,7,RED_WOOL");
+            out.add("1,1,3,RED_BED"); out.add("2,1,3,RED_BED");
+            out.add("1,1,5,RED_BED"); out.add("2,1,5,RED_BED");
+            out.add("1,1,7,RED_BED"); out.add("2,1,7,RED_BED");
+            out.add((w - 3) + ",1,3,RED_BED"); out.add((w - 2) + ",1,3,RED_BED");
+            out.add((w - 3) + ",1,5,RED_BED"); out.add((w - 2) + ",1,5,RED_BED");
+            out.add((w - 3) + ",1,7,RED_BED"); out.add((w - 2) + ",1,7,RED_BED");
         }
         if (template.equals("TAVERN")) {
             out.add("1,1," + (d - 2) + ",BARREL");

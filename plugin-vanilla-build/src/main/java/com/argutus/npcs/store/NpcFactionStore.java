@@ -252,6 +252,7 @@ public final class NpcFactionStore {
         public boolean autoChest = false;  // §25.7 amendment extension (2026-11-28): leader opt-in, VICEROY only, default OFF
         public boolean terraform = true;   // §35 (2026-11-28): site prep — Tyler's ruling is "allow", so default ON (unlike the opt-ins above); leader may switch it off
         public boolean awayWork = true;    // §37 (2026-11-28): self-running NPCs — Tyler's order is "make him do it", so default ON like terraform; leader may switch it off
+        public boolean farm = false;       // §76 (1.5.39): faction farms — Tyler's order is "let them farm on my land UNTIL I SAY OTHERWISE": an opt-in, default OFF for every faction; the leader flips it with /npc director farm on|off
         // §41 (1.5.6): the DONOR LEDGER — donor player uuid -> {name, count, first} for citizens
         // GIFTED to this faction via §38 release (see DonorMath). Per-faction by construction:
         // this book belongs to one faction. Absent in pre-1.5.6 saves = an empty ledger (no backfill).
@@ -288,6 +289,7 @@ public final class NpcFactionStore {
             m.put("auto-plot", autoPlot); m.put("auto-plan", autoPlan); m.put("auto-chest", autoChest);
             m.put("terraform", terraform);
             m.put("away-work", awayWork);
+            m.put("farm", farm);
             Map<String, Object> dn = new LinkedHashMap<>();
             donors.forEach((k, v) -> dn.put(k, v instanceof Map<?, ?> e ? new LinkedHashMap<>(cast(e)) : v));
             m.put("donors", dn);
@@ -324,6 +326,7 @@ public final class NpcFactionStore {
             e.autoChest = Boolean.TRUE.equals(m.get("auto-chest"));
             e.terraform = !Boolean.FALSE.equals(m.get("terraform")); // §35: absent (pre-1.4.3 saves) = ON, the ruling's default
             e.awayWork = !Boolean.FALSE.equals(m.get("away-work")); // §37: absent (pre-1.5.2 saves) = ON, the order's default
+            e.farm = Boolean.TRUE.equals(m.get("farm")); // §76: absent (pre-1.5.39 saves) = OFF, the order's default
             // §41: absent (pre-1.5.6 saves) = an empty ledger — the honour starts clean, never an error.
             if (m.get("donors") instanceof Map<?, ?> dm) dm.forEach((k, v) -> {
                 if (v instanceof Map<?, ?> ve) e.donors.put(String.valueOf(k), new LinkedHashMap<>(cast(ve)));

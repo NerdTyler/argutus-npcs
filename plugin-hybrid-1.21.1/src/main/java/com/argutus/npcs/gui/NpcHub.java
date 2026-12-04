@@ -1033,6 +1033,11 @@ public final class NpcHub implements Listener {
                 de.awayWork = !de.awayWork;
                 manager.save();
                 p.sendMessage("§aDirector away-work: " + (de.awayWork ? "ON" : "OFF") + " (§37 self-running NPCs; off stops future daily simulation, live work is unaffected)");
+            } else if (name.contains("Farm:")) {
+                if (!leader) { p.sendMessage("§cOnly the faction leader sets the farm switch."); return; }
+                de.farm = !de.farm;
+                manager.save();
+                p.sendMessage("§aDirector farm: " + (de.farm ? "ON" : "OFF") + " (§76 faction farms on the faction's own land; off stops new farm plots, zoning and planting — standing farms remain as buildings)");
             } else if (name.contains("Pop target:")) {
                 if (!leader) { p.sendMessage("§cOnly the faction leader sets the population target."); return; }
                 int step = e.isShiftClick() ? 10 : 1;
@@ -1574,6 +1579,7 @@ public final class NpcHub implements Listener {
             i.setItem(42, item(Material.SHIELD, "§eDeny annexation", "§7Leader only — drops the head Director annex proposal (§49)"));
             i.setItem(44, item(Material.IRON_SHOVEL, "§eTerraform: " + (e.terraform ? "ON" : "OFF"), "§7Leader switch (§35) — default ON: at project starts, builders fell trees and level terrain SLIGHTLY (config cap) inside ALREADY-OWNED claims only. Player builds are protected three ways (placed-block registry + seed-diff + tree rule) and are NEVER touched. Click to toggle"));
             i.setItem(43, item(Material.CLOCK, "§eAway-work: " + (e.awayWork ? "ON" : "OFF"), "§7Leader switch (§37) — default ON: at the daily cycle, NPCs nobody watched work today are SIMULATED — production roles yield into their output chest, builders advance faction projects under a daily block budget. Live work always wins: nobody works twice. Click to toggle"));
+            i.setItem(35, item(Material.WHEAT, "§eFarm: " + (e.farm ? "ON" : "OFF"), "§7Leader switch (§76) — default OFF, revocable ('until I say otherwise'): the Director sites a farm plot INSIDE the faction's own claims for every town with farmers, zones the farmers to it, and keeps it planted from seed stock in the stores. Crops deposit to the food chest. Click to toggle"));
             // §67 (1.5.25, V-24): target / budget caps / approved plan — the text
             // director's remaining knobs, as step buttons (ladders on the buttons).
             i.setItem(36, item(Material.PLAYER_HEAD, "§ePop target: " + e.populationTarget, "§7Leader only — left-click +1, right-click −1, shift ×10"));

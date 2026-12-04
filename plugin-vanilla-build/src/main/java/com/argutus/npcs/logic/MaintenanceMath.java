@@ -109,23 +109,28 @@ public final class MaintenanceMath {
                         altered.add(key); // an unparseable key can be reported but never billed
                         continue;
                     }
-                    bill.merge(want, 1, Integer::sum);
                 } else {
                     altered.add(key); // a different solid stands there: damage, hands off
                 }
             }
         }
+        // §75 (1.5.38): the bill aggregates bed-aware — a missing bed
+        // PAIR is one bed (placing it restores both cells), so the
+        // repair bill never double-counts a real bed. The scan itself
+        // compares material NAMES only, so a slept-in bed (same
+        // material, changed block state) reads INTACT by construction.
+        bill.putAll(BedMath.billOf(missing.stream().map(BlockEntry::encode).toList()));
         return new Diff(missing, altered, intact, bill);
     }
 
-    /** Aggregate a repair bill over entries: recorded material → count, in encounter order. Air entries never bill. */
+    /** Aggregate a repair bill over entries: recorded material → count, in encounter order. Air entries never bill. Bed pairs bill once (§75). */
     public static Map<String, Integer> billOf(Iterable<BlockEntry> entries) {
-        Map<String, Integer> bill = new LinkedHashMap<>();
+        List<String> enc = new ArrayList<>();
         if (entries != null) for (BlockEntry e : entries) {
-            if (e == null || e.material() == null || AIRS.contains(e.material())) continue;
-            bill.merge(e.material(), 1, Integer::sum);
+            if (e == null || e.material() == null) continue;
+            enc.add(e.encode());
         }
-        return bill;
+        return BedMath.billOf(enc);
     }
 
     // ------------------------------------------------------------ round-robin scan window

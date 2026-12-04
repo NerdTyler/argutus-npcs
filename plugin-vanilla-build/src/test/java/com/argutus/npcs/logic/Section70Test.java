@@ -10,6 +10,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -64,12 +65,26 @@ class Section70Test {
         }
     }
 
-    /** P3: a registry-recorded (player-placed) log is NOT foliage-cleared — it classifies under §70.4 as an ordinary solid; a stripped log never enters the foliage set. */
+    /**
+     * P3 (REVISED §70.12, 1.5.38 — Tyler's rail: player-placed blocks pend
+     * HELD): a registry-recorded LOG or LEAVES block is player work in tree
+     * form and pends HELD with REGISTRY_PLACED named — it is never felled
+     * and never CLEAR-dropped. (1.5.34's P3 classified it an ordinary
+     * solid; the 1.5.38 order overrides for tree materials.) A stripped
+     * log never enters the foliage set and keeps the §70.4 ordinary-solid
+     * path; recorded ordinary solids keep it too (P6).
+     */
     @Test
-    void p3_registryLogAndStrippedLogAreNotFoliage() {
+    void p3_registryLogPendsHeldStrippedLogStaysOrdinary() {
         var d = BuildMath.classify(facts("OAK_LOG", false, true, false, false, null, true, true, true));
-        assertEquals(BuildMath.CellClass.CLEAR, d.kind());
-        assertTrue(d.dropAtCell()); // registry-provable: the player's property drops at the cell
+        assertEquals(BuildMath.CellClass.HELD, d.kind());
+        assertEquals("REGISTRY_PLACED", d.heldReason());
+        var leaves = BuildMath.classify(facts("BIRCH_LEAVES", false, true, false, false, null, true, true, true));
+        assertEquals(BuildMath.CellClass.HELD, leaves.kind());
+        assertEquals("REGISTRY_PLACED", leaves.heldReason());
+        var stripped = BuildMath.classify(facts("STRIPPED_OAK_LOG", false, true, false, false, null, true, true, true));
+        assertEquals(BuildMath.CellClass.CLEAR, stripped.kind());
+        assertTrue(stripped.dropAtCell()); // registry-provable: the player's property drops at the cell
         assertFalse(BuildMath.isFoliage("STRIPPED_OAK_LOG"));
         assertFalse(BuildMath.isFoliage("STRIPPED_DARK_OAK_LOG"));
     }
@@ -98,7 +113,34 @@ class Section70Test {
         assertEquals("TERRAFORM_OFF", off.heldReason());
         var rejected = BuildMath.classify(facts("OAK_LOG", false, false, false, false, "SEED_DIFFERS", true, true, true));
         assertEquals(BuildMath.CellClass.HELD, rejected.kind());
-        assertEquals("SEED_DIFFERS", rejected.heldReason()); // a player-planted sapling grown into the footprint: doubt protects it
+        assertEquals("SEED_DIFFERS", rejected.heldReason()); // the classifier honours any rejection the shell hands it;
+        // §70.12: the step's shell no longer issues seed verdicts for foliage
+        // (record-based predicate) — a grown planted sapling is protected by
+        // its base's placement RECORD via TreeFellMath instead (TreeFellTest).
+    }
+
+    /**
+     * P26 (§70.12, 1.5.38): the STEP's foliage predicate is RECORD-based —
+     * the seed verdict is not consulted at all. A natural birch log whose
+     * regeneration verdict would be DIFFERS (grown after generation) or
+     * UNKNOWN (outside the snapshot) clears on the record's say-so; a
+     * recorded cell and a dead registry still protect. This is the
+     * house-2 fix at the predicate level.
+     */
+    @Test
+    void p26_stepPredicateJudgesByTheRecordNotTheSeed() {
+        var wl = TerraformMath.DEFAULT_WHITELIST;
+        var grown = new TerraformMath.BlockFacts("BIRCH_LOG", false, true, false, TerraformMath.Seed.DIFFERS);
+        assertNull(TerraformMath.stepFoliageRejection(grown, wl, true));
+        var leaning = new TerraformMath.BlockFacts("BIRCH_LEAVES", false, true, false, TerraformMath.Seed.UNKNOWN);
+        assertNull(TerraformMath.stepFoliageRejection(leaning, wl, true));
+        var recorded = new TerraformMath.BlockFacts("BIRCH_LOG", false, true, true, TerraformMath.Seed.NATURAL);
+        assertEquals("REGISTRY_PLACED", TerraformMath.stepFoliageRejection(recorded, wl, true));
+        assertEquals("NO_PROTECTION_LAYER", TerraformMath.stepFoliageRejection(grown, wl, false));
+        var outside = new TerraformMath.BlockFacts("BIRCH_LOG", false, false, false, TerraformMath.Seed.NATURAL);
+        assertEquals("OUTSIDE_OWN_CLAIMS", TerraformMath.stepFoliageRejection(outside, wl, true));
+        // Prep's three-layer predicate is UNCHANGED: the seed still judges there.
+        assertEquals("SEED_DIFFERS", TerraformMath.removalRejection(grown, wl, true, true));
     }
 
     // ------------------------------------------------------------ Case 2 — obstructions (§70.4)

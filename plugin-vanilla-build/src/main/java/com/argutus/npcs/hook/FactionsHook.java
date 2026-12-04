@@ -48,6 +48,10 @@ public final class FactionsHook implements RetryableHook {
     private Method factionOfMethod, byIdMethod, claimOwnerAtMethod, warsMethod, allFactionsMethod;
     private Method createSystemMethod, claimLimitMethod, mgrSaveMethod, fSetHome, fClaimTimes;
     private Method activeClaimVetoMethod, pluginGetConfigMethod;
+    // 1.5.36 seam (b): Factions §U1 §10 Director claim-first — OPTIONAL methods on the
+    // Factions PLUGIN (not the manager). Absent (pre-1.6.12 Factions) => the judge
+    // refuses every gated act: refuse-don't-guess.
+    private Method unitaryFreshMethod, unitaryClaimMethod;
     private Plugin factionsPlugin;
     private java.lang.reflect.Field claimOwnerField;
     private Method fId, fName, fGov, fDoctrine, fLeader, fClaims, fTreasury, fHasHome, fHomeWorld, fHomeX, fHomeY, fHomeZ;
@@ -55,6 +59,34 @@ public final class FactionsHook implements RetryableHook {
     private Method tBalance, tDeposit, tWithdraw;
 
     public FactionsHook(Logger logger) { this.logger = logger; }
+
+    /**
+     * 1.5.36 seam (b): the Director claim-first judge (Factions SPEC §U1 §10).
+     * judgeFresh loads the faction's shared record fresh on the Factions side;
+     * claimGlobalAct claims the act in that record first. Either seam method
+     * missing (Factions older than 1.6.12, unitary disabled, record unreadable)
+     * makes the judge refuse — the Director does not claim on a guess.
+     */
+    public com.argutus.npcs.logic.DirectorClaimGate.SharedFactionJudge directorJudge() {
+        return new com.argutus.npcs.logic.DirectorClaimGate.SharedFactionJudge() {
+            @Override public boolean judgeFresh(UUID factionId) {
+                if (!resolve() || factionsPlugin == null || unitaryFreshMethod == null) return false;
+                try {
+                    return unitaryFreshMethod.invoke(factionsPlugin, factionId) != null;
+                } catch (ReflectiveOperationException e) {
+                    return false;
+                }
+            }
+            @Override public boolean claimGlobalAct(UUID factionId, String actKey, String dayStamp) {
+                if (!resolve() || factionsPlugin == null || unitaryClaimMethod == null) return false;
+                try {
+                    return Boolean.TRUE.equals(unitaryClaimMethod.invoke(factionsPlugin, factionId, actKey, dayStamp));
+                } catch (ReflectiveOperationException e) {
+                    return false;
+                }
+            }
+        };
+    }
 
     private boolean absentWarned;
     private boolean notReadyWarned;
@@ -101,6 +133,8 @@ public final class FactionsHook implements RetryableHook {
             try { activeClaimVetoMethod = mgr.getMethod("activeClaimVeto", String.class, UUID.class, UUID.class); } catch (NoSuchMethodException ignored) { activeClaimVetoMethod = null; }
             try { pluginGetConfigMethod = plugin.getClass().getMethod("getConfig"); } catch (NoSuchMethodException ignored) { pluginGetConfigMethod = null; }
             try { mgrSaveMethod = mgr.getMethod("save"); } catch (NoSuchMethodException ignored) { mgrSaveMethod = null; }
+            try { unitaryFreshMethod = plugin.getClass().getMethod("unitarySharedRecordFresh", UUID.class); } catch (NoSuchMethodException ignored) { unitaryFreshMethod = null; }
+            try { unitaryClaimMethod = plugin.getClass().getMethod("unitaryClaimDirectorAct", UUID.class, String.class, String.class); } catch (NoSuchMethodException ignored) { unitaryClaimMethod = null; }
             try { claimOwnerField = mgr.getDeclaredField("claimOwner"); claimOwnerField.setAccessible(true); } catch (ReflectiveOperationException ignored) { claimOwnerField = null; }
             Class<?> factionClass = Class.forName("com.argutus.factions.model.Faction");
             fId = factionClass.getMethod("id");

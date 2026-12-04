@@ -31,21 +31,21 @@ class Section68Test {
 
     @Test void apartmentBillIsTheBriefsNumbers() {
         var bill = BuildMaterials.bill("APARTMENT_BLOCK", "fascist");
-        assertEquals(Map.of("STONE_BRICKS", 120, "OAK_LOG", 45, "GLASS", 12, "WOOL", 12), bill);
-        assertEquals(189, BuildMaterials.totalBlocks(bill));
+        assertEquals(Map.of("STONE_BRICKS", 120, "OAK_LOG", 45, "GLASS", 12, "RED_BED", 4), bill);
+        assertEquals(181, BuildMaterials.totalBlocks(bill)); // §75: 4 real beds replace WOOL 12 (was 189)
         // PRIMARY resolves through the government style like every template (S8):
         // theocracy bills sandstone; collective's primary IS oak log, so the
         // PRIMARY line merges into the log line (120 + 45) and the total holds.
         assertEquals(120, BuildMaterials.bill("APARTMENT_BLOCK", "theocracy").get("SANDSTONE"));
         var collective = BuildMaterials.bill("APARTMENT_BLOCK", "collective");
         assertEquals(165, collective.get("OAK_LOG"));
-        assertEquals(189, BuildMaterials.totalBlocks(collective));
+        assertEquals(181, BuildMaterials.totalBlocks(collective));
     }
 
     @Test void seatBillIsTheBriefsNumbers() {
         var bill = BuildMaterials.bill("RULERS_SEAT", "republic");
-        assertEquals(Map.of("BRICKS", 150, "OAK_LOG", 45, "GLASS", 16, "WOOL", 8), bill);
-        assertEquals(219, BuildMaterials.totalBlocks(bill));
+        assertEquals(Map.of("BRICKS", 150, "OAK_LOG", 45, "GLASS", 16, "RED_BED", 2), bill);
+        assertEquals(213, BuildMaterials.totalBlocks(bill)); // §75: 2 real beds replace WOOL 8 (was 219)
         // Deliberately at signature scale: above TOWN_HALL (210), beside the signatures (212).
         assertTrue(BuildMaterials.totalBlocks(bill) > BuildMaterials.totalBlocks(BuildMaterials.bill("TOWN_HALL", "republic")));
     }

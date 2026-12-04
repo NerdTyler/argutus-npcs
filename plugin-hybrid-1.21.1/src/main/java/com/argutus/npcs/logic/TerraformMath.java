@@ -126,6 +126,39 @@ public final class TerraformMath {
     }
 
     /**
+     * §70.12 (1.5.38) — the BUILD STEP's foliage predicate. Unlike
+     * prep's {@link #removalRejection} (which keeps all three layers:
+     * claim, registry, seed-diff), the step judges foliage by the
+     * placed-block RECORD alone: in-claim, not a block entity, never
+     * a never-remove material, whitelisted, no registry record, and
+     * the registry layer ACTIVE (protection is not optional — a step
+     * that cannot consult the record clears nothing).
+     *
+     * WHY NO SEED LAYER AT THE STEP (the house-2 diagnosis): the
+     * seed-diff oracle answers what REGENERATION would put in the
+     * cell. A tree that GREW after generation (a sapling's growth)
+     * reads SEED_DIFFERS; a tree leaning in from outside the
+     * regenerated snapshot reads SEED_UNKNOWN. Both pend HELD under
+     * "any doubt protects" — so a plain natural birch across a
+     * roofline held 17 entries forever (vanilla house 2, live
+     * 2026-12-01). Regeneration cannot judge grown or leaning
+     * trees; the RECORD can: natural-vs-placed at the step is the
+     * absence/presence of a placement record, never a guess. Prep
+     * (project start, §35) keeps the seed layer unchanged — it
+     * judges ground and standing trees before anything is built.
+     */
+    public static String stepFoliageRejection(BlockFacts b, Set<String> whitelist, boolean registryActive) {
+        if (b == null || b.material() == null) return "NO_FACTS";
+        if (!b.inOwnClaim()) return "OUTSIDE_OWN_CLAIMS";
+        if (b.blockEntity()) return "BLOCK_ENTITY";
+        if (NEVER_REMOVE.contains(b.material())) return "NEVER_REMOVE";
+        if (whitelist == null || !whitelist.contains(b.material())) return "NOT_WHITELISTED";
+        if (!registryActive) return "NO_PROTECTION_LAYER";
+        if (b.registryPlaced()) return "REGISTRY_PLACED";
+        return null;
+    }
+
+    /**
      * Is this block acceptable as untouched natural GROUND — the
      * surface a column stands on? Ground that fails (crafted surface,
      * player-placed, seed-differs, block entity) makes the whole
