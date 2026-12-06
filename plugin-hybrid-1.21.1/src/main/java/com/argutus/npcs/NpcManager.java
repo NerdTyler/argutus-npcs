@@ -1847,6 +1847,23 @@ public final class NpcManager implements Listener {
         }
     }
 
+    /**
+     * §77 addendum (Tyler, 2026-12-06): a turned body must not burn in
+     * sunlight while it awaits its cure. Only the PLAIN combust event is
+     * judged — that is the sunlight ignition; the ByBlock / ByEntity
+     * subclasses (lava, fire, flaming attacks) are separate event classes
+     * and burn exactly as vanilla intends.
+     */
+    @EventHandler
+    public void onSunCombustion(org.bukkit.event.entity.EntityCombustEvent e) {
+        if (e.getClass() != org.bukkit.event.entity.EntityCombustEvent.class) return;
+        if (!(e.getEntity() instanceof org.bukkit.entity.ZombieVillager)) return;
+        boolean linked = entityToRecord.containsKey(e.getEntity().getUniqueId()) || recordIdOfEntity(e.getEntity()) != null;
+        if (com.argutus.npcs.logic.ZombieGuardMath.blocksSunCombustion(linked, true, true)) {
+            e.setCancelled(true);
+        }
+    }
+
     /** §77: the record id an entity carries in its persistent data, or null — the PDC linkage, read the way adopt() reads it. */
     private UUID recordIdOfEntity(Entity e) {
         if (pdcKey == null) return null;
