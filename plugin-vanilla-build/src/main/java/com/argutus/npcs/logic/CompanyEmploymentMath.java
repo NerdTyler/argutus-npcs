@@ -17,10 +17,20 @@ package com.argutus.npcs.logic;
  * rails, by hand, through the hub and /npc company. Two pools are
  * eligible, mirroring the pools the existing system already knows:
  * (a) the CEO's own household workers (ownerType PLAYER, kind
- * WORKER), and (b) RESIDENT citizens of the CEO's faction
- * (ownerType FACTION, kind CITIZEN, role RESIDENT — the exact
- * predicate the NPC-company founding and Director HIRE judge).
- * The hired NPC keeps its role and kind: a farmer stays a farmer.
+ * WORKER), and (b) the CEO's faction's own people (ownerType
+ * FACTION — kind CITIZEN or WORKER, any role: the faction's
+ * working crew holds trade roles under both kinds, and the CEO
+ * is hiring his own people, not staffing an industry slot from
+ * the unemployed pool — verification fix 2026-12-06, Gord: the
+ * as-built CITIZEN+RESIDENT predicate matched the NPC-company
+ * HIRE pool, but a player CEO's actual crew is trade-holding
+ * faction workers and citizens, so the door as first built
+ * could hire almost nobody it was built for). The hired NPC
+ * keeps its role and kind: a farmer stays a farmer. Living state
+ * for the door is ACTIVE or UNPAID_WARNING (StrikeMath.willWork
+ * treats both as working; a CEO may hire his own unpaid people
+ * and put them on the company payroll — that is often the
+ * point).
  * (NPC-company hiring re-roles to the company's industry; the
  * player door deliberately does not — the CEO is hiring a person,
  * not staffing an industry slot.)
@@ -55,8 +65,8 @@ public final class CompanyEmploymentMath {
      * @param ownerIsCeo         the record's owner id is the CEO's own UUID (household pool)
      * @param ownerIsCeoFaction  the record's owner id is the CEO's faction id (citizen pool)
      * @param kind               the record's kind name (WORKER/CITIZEN)
-     * @param role               the record's role name (RESIDENT for the citizen pool)
-     * @param state              the record's state name (ACTIVE required)
+     * @param role               the record's role name (any role for the faction pool; the trade is kept)
+     * @param state              the record's state name (ACTIVE or UNPAID_WARNING — the working states)
      * @param companyWorkers     current COMPANY-owned record count of the company
      * @param cap                caps.workers-per-company
      * @return a refusal code, or null when the hire may proceed
@@ -73,19 +83,24 @@ public final class CompanyEmploymentMath {
             if (!"WORKER".equals(kind)) return "not-eligible";
         } else if ("FACTION".equals(ownerType)) {
             if (!ownerIsCeoFaction) return "not-your-faction";
-            if (!"CITIZEN".equals(kind) || !"RESIDENT".equals(role)) return "not-eligible";
+            if (!"CITIZEN".equals(kind) && !"WORKER".equals(kind)) return "not-eligible";
         } else {
             return "not-eligible";
         }
-        if (!"ACTIVE".equals(state)) return "not-active";
+        if (!"ACTIVE".equals(state) && !"UNPAID_WARNING".equals(state)) return "not-active";
         if (companyWorkers >= cap) return "company-cap";
         return null;
     }
 
     /**
      * Judge a release (fire) through the player-company door. The
-     * mirror of the NPC-company FIRE / wind-down: the record returns
-     * to the CEO's faction (role RESIDENT when it was a worker).
+     * record returns to the CEO's faction WITH ITS KIND AND ROLE
+     * INTACT (the mirror of this door's hire, which also flips
+     * ownership only — a fired farmer goes home a farmer;
+     * verification fix 2026-12-06, Gord: the NPC-company FIRE
+     * re-roles to RESIDENT because its hires were residents; this
+     * door hires trade-holders, so it must not demolish the trade
+     * on the way out).
      * A CEO with no faction has nowhere for the released employee to
      * land as a citizen, so the release refuses rather than guess —
      * the employee simply stays employed (no record is stranded).

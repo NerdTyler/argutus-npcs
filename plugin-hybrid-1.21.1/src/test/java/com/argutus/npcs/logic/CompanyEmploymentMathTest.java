@@ -11,11 +11,13 @@ class CompanyEmploymentMathTest {
     @Test void othersHouseholdWorkerRefused(){ assertEquals("not-owner", CompanyEmploymentMath.hireCheck(true,true,false,false,"PLAYER",false,false,"WORKER","FARMER","ACTIVE",0,10)); }
     @Test void householdCitizenShapeRefused(){ assertEquals("not-eligible", CompanyEmploymentMath.hireCheck(true,true,false,false,"PLAYER",true,false,"CITIZEN","RESIDENT","ACTIVE",0,10)); }
     @Test void foreignCitizenRefused(){ assertEquals("not-your-faction", CompanyEmploymentMath.hireCheck(true,true,false,false,"FACTION",false,false,"CITIZEN","RESIDENT","ACTIVE",0,10)); }
-    @Test void roledCitizenRefused(){ assertEquals("not-eligible", CompanyEmploymentMath.hireCheck(true,true,false,false,"FACTION",false,true,"CITIZEN","FARMER","ACTIVE",0,10)); }
-    @Test void factionWorkerKindRefused(){ assertEquals("not-eligible", CompanyEmploymentMath.hireCheck(true,true,false,false,"FACTION",false,true,"WORKER","FARMER","ACTIVE",0,10)); }
+    @Test void roledCitizenHires(){ assertNull(CompanyEmploymentMath.hireCheck(true,true,false,false,"FACTION",false,true,"CITIZEN","FARMER","ACTIVE",0,10)); }
+    @Test void factionWorkerKindHires(){ assertNull(CompanyEmploymentMath.hireCheck(true,true,false,false,"FACTION",false,true,"WORKER","FARMER","ACTIVE",0,10)); }
+    @Test void factionCrewUnpaidHires(){ assertNull(CompanyEmploymentMath.hireCheck(true,true,false,false,"FACTION",false,true,"WORKER","FISHER","UNPAID_WARNING",0,10)); assertNull(CompanyEmploymentMath.hireCheck(true,true,false,false,"FACTION",false,true,"CITIZEN","BAKER","UNPAID_WARNING",0,10)); }
     @Test void alreadyCompanyOwnedRefused(){ assertEquals("not-eligible", CompanyEmploymentMath.hireCheck(true,true,false,false,"COMPANY",false,false,"WORKER","FARMER","ACTIVE",0,10)); }
     @Test void bandOwnedRefused(){ assertEquals("not-eligible", CompanyEmploymentMath.hireCheck(true,true,false,false,"BAND",false,false,"WORKER","FARMER","ACTIVE",0,10)); }
-    @Test void inactiveRefused(){ assertEquals("not-active", CompanyEmploymentMath.hireCheck(true,true,false,false,"PLAYER",true,false,"WORKER","FARMER","UNPAID_WARNING",0,10)); }
+    @Test void unpaidWarningHires(){ assertNull(CompanyEmploymentMath.hireCheck(true,true,false,false,"PLAYER",true,false,"WORKER","FARMER","UNPAID_WARNING",0,10)); }
+    @Test void strikingRefusedAsNotActive(){ assertEquals("not-active", CompanyEmploymentMath.hireCheck(true,true,false,false,"PLAYER",true,false,"WORKER","FARMER","ON_STRIKE",0,10)); }
     @Test void deadRefusedAsNotActive(){ assertEquals("not-active", CompanyEmploymentMath.hireCheck(true,true,false,false,"FACTION",false,true,"CITIZEN","RESIDENT","DEAD",0,10)); }
     @Test void capRefusedAtLimit(){ assertEquals("company-cap", CompanyEmploymentMath.hireCheck(true,true,false,false,"PLAYER",true,false,"WORKER","FARMER","ACTIVE",10,10)); }
     @Test void capAllowsOneBelow(){ assertNull(CompanyEmploymentMath.hireCheck(true,true,false,false,"PLAYER",true,false,"WORKER","FARMER","ACTIVE",9,10)); }
