@@ -1554,6 +1554,184 @@ public final class NpcManager implements Listener {
         return any;
     }
 
+    // ------------------------------------------------------------ §76 player companies employ NPCs
+
+    /**
+     * §76 (1.5.38) THE PLAYER-COMPANY DOOR — the gate check, shared by
+     * the command's confirm step, the hub button's arm step and the
+     * hire itself (which re-checks: state may have changed between
+     * the two clicks). Returns a player-facing refusal, or null when
+     * the hire may proceed. Facts are judged by CompanyEmploymentMath;
+     * the door company is the player's OWN company, judged through
+     * the Companies hook exactly as the rest of the plugin judges
+     * companies (companyOf + ceo), with the NPC-company and
+     * state-company books excluded by name — those companies hire
+     * through their own directors, never through this door.
+     */
+    public String companyHireCheck(Player player, NpcRecord r) {
+        var co = companies.available() ? companies.companyOf(player.getUniqueId()) : null;
+        boolean isCeo = co != null && player.getUniqueId().equals(co.ceo());
+        var f = factions.available() ? factions.factionOf(player.getUniqueId()) : null;
+        String code = com.argutus.npcs.logic.CompanyEmploymentMath.hireCheck(
+                companies.available(), isCeo,
+                co != null && town.npcCompanies.containsKey(co.id().toString()),
+                co != null && phase9.stateCompanies.stream().anyMatch(c -> co.id().toString().equals(String.valueOf(c.get("company-id")))),
+                r.ownerType().name(),
+                r.ownerType() == OwnerType.PLAYER && r.ownerId().equals(player.getUniqueId().toString()),
+                f != null && r.ownerType() == OwnerType.FACTION && r.ownerId().equals(f.id().toString()),
+                r.kind().name(), r.role().name(), r.state().name(),
+                co == null ? 0 : companyWorkerCount(co.id()),
+                plugin.getConfig().getInt("caps.workers-per-company", 10));
+        if (code == null) return null;
+        return switch (code) {
+            case "companies-off" -> "ArgutusCompanies is not available — company employment is off.";
+            case "not-ceo" -> "You are not the CEO of a company — only a company CEO hires through this door.";
+            case "npc-company" -> co.name() + " is an NPC company — its own director does its hiring.";
+            case "state-company" -> co.name() + " is a state company — its own director does its hiring.";
+            case "not-owner" -> r.name() + " is not your worker.";
+            case "not-your-faction" -> r.name() + " is not a citizen of your faction.";
+            case "not-eligible" -> r.name() + " cannot be hired this way — the door takes your own household WORKERS and your faction's RESIDENT citizens.";
+            case "not-active" -> r.name() + " is not active (" + r.state().name().toLowerCase().replace('_', ' ') + ") — only active NPCs can be hired.";
+            case "company-cap" -> co.name() + " is at its worker cap (" + plugin.getConfig().getInt("caps.workers-per-company", 10) + ") — release someone first.";
+            default -> "Hire refused (" + code + ").";
+        };
+    }
+
+    /**
+     * §76 (1.5.38): hire an NPC into the player's own company. The
+     * flip is the NPC-company HIRE's flip — ownerType COMPANY, owner
+     * id the company, the Companies-side roster entry added — with
+     * ONE named difference: the record KEEPS its role and kind. An
+     * NPC company's director hires a resident and re-roles them to
+     * the company's industry; a player CEO hires a person — a farmer
+     * stays a farmer, a household miner stays a miner. Wages and
+     * work need no parallel rule: the daily pass derives the wage
+     * from kind and draws it through ownerWithdraw by OWNER, and
+     * produce feeds company storage by owner — flipping the owner
+     * lands the record on the company's rails exactly as a director
+     * hire does. Returns an error string, or null on success.
+     */
+    public String companyHire(Player player, NpcRecord r) {
+        String err = companyHireCheck(player, r);
+        if (err != null) return err;
+        var co = companies.companyOf(player.getUniqueId());
+        hireIntoCompany(r, co.id());
+        save();
+        return null;
+    }
+
+    /** §76/§78: the hire flip itself — owner COMPANY, roster entry added, role and kind untouched. Shared by the manual door and the §78 Director. */
+    private void hireIntoCompany(NpcRecord r, UUID companyId) {
+        r.setOwnerType(OwnerType.COMPANY);
+        r.setOwnerId(companyId.toString());
+        companies.addEmployee(companyId, r.id());
+        refreshOwnerName(r);
+    }
+
+    /** §76: the fire-side gate check — the mirror of {@link #companyHireCheck} for a release. */
+    public String companyFireCheck(Player player, NpcRecord r) {
+        var co = companies.available() && r.ownerType() == OwnerType.COMPANY
+                ? companies.byId(UUID.fromString(r.ownerId())) : null;
+        var actorCo = companies.available() ? companies.companyOf(player.getUniqueId()) : null;
+        boolean isCeo = co != null && player.getUniqueId().equals(co.ceo());
+        var f = factions.available() ? factions.factionOf(player.getUniqueId()) : null;
+        String code = com.argutus.npcs.logic.CompanyEmploymentMath.fireCheck(
+                companies.available(), isCeo,
+                co != null && town.npcCompanies.containsKey(co.id().toString()),
+                co != null && phase9.stateCompanies.stream().anyMatch(c -> co.id().toString().equals(String.valueOf(c.get("company-id")))),
+                r.ownerType().name(),
+                actorCo != null && r.ownerType() == OwnerType.COMPANY && actorCo.id().toString().equals(r.ownerId()),
+                f != null, r.state().name());
+        if (code == null) return null;
+        return switch (code) {
+            case "companies-off" -> "ArgutusCompanies is not available — company employment is off.";
+            case "not-employed" -> r.name() + " is not a company employee.";
+            case "not-your-company" -> r.name() + " does not work for your company.";
+            case "not-ceo" -> "Only the company's CEO releases its employees.";
+            case "npc-company" -> (co == null ? "That company" : co.name()) + " is an NPC company — its own director does its releasing.";
+            case "state-company" -> (co == null ? "That company" : co.name()) + " is a state company — its own director does its releasing.";
+            case "gone" -> r.name() + " is gone (dead or quit) — the gone keep no allegiance to change.";
+            case "no-faction" -> "You are not in a faction — a released employee becomes a citizen of your faction. Join one first.";
+            default -> "Release refused (" + code + ").";
+        };
+    }
+
+    /**
+     * §76 (1.5.38): release an employee of the player's own company
+     * back to the player's faction — the NPC-company FIRE / wind-down
+     * flip, verbatim in shape: ownerType FACTION, owner id the
+     * faction, role RESIDENT when the record was a worker (a citizen
+     * hired out of the resident pool is already RESIDENT and keeps
+     * everything). The Companies-side roster entry is removed
+     * through the mirror seam (CompaniesHook.removeEmployee) — the
+     * one place this door is tidier than the director's FIRE, which
+     * predates the seam. Returns an error string, or null on success.
+     */
+    public String companyFire(Player player, NpcRecord r) {
+        String err = companyFireCheck(player, r);
+        if (err != null) return err;
+        var f = factions.factionOf(player.getUniqueId());
+        if (f == null) return "You are not in a faction — a released employee becomes a citizen of your faction. Join one first.";
+        UUID companyId = UUID.fromString(r.ownerId());
+        releaseFromCompany(r, companyId, f.id());
+        save();
+        return null;
+    }
+
+    /** §76/§78: the release flip itself — owner FACTION, RESIDENT when a worker, roster entry removed. Shared by the manual door and the §78 Director's shed. */
+    private void releaseFromCompany(NpcRecord r, UUID companyId, UUID factionId) {
+        r.setOwnerType(OwnerType.FACTION);
+        r.setOwnerId(factionId.toString());
+        if (r.kind() == NpcKind.WORKER) setRoleInternal(r, NpcRole.RESIDENT);
+        companies.removeEmployee(companyId, r.id());
+        refreshOwnerName(r);
+    }
+
+    /** §76: COMPANY-owned record count of one company — the cap's counting, hire-side. */
+    public int companyWorkerCount(UUID companyId) {
+        int n = 0;
+        for (NpcRecord o : records.values())
+            if (o.ownerType() == OwnerType.COMPANY && o.ownerId().equals(companyId.toString())) n++;
+        return n;
+    }
+
+    /**
+     * §76: the company the hub's employment buttons speak for — the
+     * viewer's own player-founded company when they are its CEO, or
+     * null (no company, not CEO, an NPC/state book, or the hook is
+     * down). Button visibility only; the hire/fire gates above judge
+     * every act for real.
+     */
+    public CompaniesHook.CompanyInfo playerCompanyCeoOf(Player player) {
+        if (!companies.available()) return null;
+        var co = companies.companyOf(player.getUniqueId());
+        if (co == null || !player.getUniqueId().equals(co.ceo())) return null;
+        if (town.npcCompanies.containsKey(co.id().toString())) return null;
+        if (phase9.stateCompanies.stream().anyMatch(c -> co.id().toString().equals(String.valueOf(c.get("company-id"))))) return null;
+        return co;
+    }
+
+    /** §76: re-apply the entity's display name after an ownership flip that keeps the role (the name carries the owner suffix). */
+    private void refreshOwnerName(NpcRecord r) {
+        Entity e = entityOf(r);
+        if (e instanceof Villager v) v.setCustomName("§e" + r.name() + " §7— " + prettyRole(r) + ownerSuffix(r));
+    }
+
+    /** §76: resolve a name for /npc company — the CEO's own pools first (household, faction citizens, his company's employees), then any record (the gates explain the rest). */
+    public NpcRecord findForCompany(Player player, String name) {
+        var f = factions.available() ? factions.factionOf(player.getUniqueId()) : null;
+        var co = companies.available() ? companies.companyOf(player.getUniqueId()) : null;
+        NpcRecord any = null;
+        for (NpcRecord r : records.values()) {
+            if (!r.name().equalsIgnoreCase(name)) continue;
+            if (r.ownerType() == OwnerType.PLAYER && r.ownerId().equals(player.getUniqueId().toString())) return r;
+            if (f != null && r.ownerType() == OwnerType.FACTION && r.ownerId().equals(f.id().toString())) return r;
+            if (co != null && r.ownerType() == OwnerType.COMPANY && r.ownerId().equals(co.id().toString())) return r;
+            if (any == null) any = r;
+        }
+        return any;
+    }
+
     public Set<String> industriesOfFaction(UUID factionId) {
         Set<String> out = new HashSet<>();
         for (NpcRecord r : records.values()) {

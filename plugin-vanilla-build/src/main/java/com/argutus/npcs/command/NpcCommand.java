@@ -19,6 +19,8 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
     private final NpcManager manager;
     private final Map<UUID, Location> roadA = new HashMap<>();
     private final Map<UUID, String> pendingRelease = new HashMap<>(); // §38: player -> record id awaiting the confirming run
+    private final Map<UUID, String> pendingCompanyHire = new HashMap<>(); // §76 (1.5.38): player -> record id awaiting the confirming company-hire run
+    private final Map<UUID, String> pendingCompanyFire = new HashMap<>(); // §76 (1.5.38): player -> record id awaiting the confirming company-fire run
     private final Map<UUID, Location> transportA = new HashMap<>(); // §67: text-transport marks (the GUI keeps its own)
     private final Map<UUID, Location> transportB = new HashMap<>();
     private final Map<UUID, String> pendingExecute = new HashMap<>(); // §67: prisoner execute two-step arm
@@ -105,6 +107,42 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                 pendingRelease.remove(p.getUniqueId());
                 String err = manager.releaseToTown(p, r);
                 sender.sendMessage(err == null ? "§a" + r.name() + " is now a citizen of the town." : "§c" + err);
+            }
+            case "company" -> {
+                // §76 (1.5.38): the player-company door — hire YOUR household worker or YOUR faction's
+                // RESIDENT citizen into YOUR company; fire returns an employee to your faction as a
+                // citizen. CEO only, two-step confirm like §38. Text twin of the hub's Employ button.
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
+                if (args.length < 3 || !(args[1].equalsIgnoreCase("hire") || args[1].equalsIgnoreCase("fire"))) {
+                    sender.sendMessage("Usage: /npc company hire <name> | /npc company fire <name> — employ an NPC by YOUR company, or release one back to your faction (§76).");
+                    return true;
+                }
+                boolean hiring = args[1].equalsIgnoreCase("hire");
+                String name = String.join(" ", Arrays.copyOfRange(args, 2, args.length));
+                NpcRecord r = manager.findForCompany(p, name);
+                if (r == null) { sender.sendMessage("No NPC named " + name + "."); return true; }
+                Map<UUID, String> pending = hiring ? pendingCompanyHire : pendingCompanyFire;
+                if (!r.id().toString().equals(pending.get(p.getUniqueId()))) {
+                    String err = hiring ? manager.companyHireCheck(p, r) : manager.companyFireCheck(p, r);
+                    if (err != null) { sender.sendMessage("§c" + err); return true; }
+                    pending.put(p.getUniqueId(), r.id().toString());
+                    if (hiring) {
+                        var co = manager.playerCompanyCeoOf(p);
+                        sender.sendMessage("§eEmploy " + r.name() + " by " + (co == null ? "your company" : co.name()) + "?");
+                        sender.sendMessage("§e" + r.name() + " keeps their role — a farmer stays a farmer — and is paid from the company treasury; produce feeds the company's storage.");
+                        sender.sendMessage("§cRun /npc company hire " + name + " again to confirm.");
+                    } else {
+                        sender.sendMessage("§eRelease " + r.name() + " from your company?");
+                        sender.sendMessage("§e" + r.name() + " becomes a citizen of your faction — workers land as RESIDENT — keeping name, role, level, XP and purse.");
+                        sender.sendMessage("§cRun /npc company fire " + name + " again to confirm.");
+                    }
+                    return true;
+                }
+                pending.remove(p.getUniqueId());
+                String err = hiring ? manager.companyHire(p, r) : manager.companyFire(p, r);
+                sender.sendMessage(err == null
+                        ? (hiring ? "§a" + r.name() + " now works for your company." : "§a" + r.name() + " released — now a citizen of your faction.")
+                        : "§c" + err);
             }
             case "baker" -> {
                 // §40: a baker's auto-find wheat toggle — query with no third arg, set with on|off.
@@ -1111,6 +1149,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
         s.sendMessage("/npc hire <role> — hire directly (farmer, baker, woodcutter, fisher, miner, digger, guard, hauler, builder, resident, banker, broker, shopkeeper)");
         s.sendMessage("/npc baker <name> [on|off] — a baker's auto-find wheat toggle (§40; ON searches the town's storage, OFF = his assigned chest only)");
         s.sendMessage("/npc release <name> — release YOUR worker to YOUR faction as a citizen (§38; two-step confirm; PERMANENT, one-way)");
+        s.sendMessage("/npc company hire|fire <name> — employ YOUR worker or YOUR faction's resident citizen by YOUR company, or release an employee back to your faction (§76; CEO only; two-step confirm)");
         s.sendMessage("/npc list — your NPCs at a glance (the GUI roster: yours, alive)");
         s.sendMessage("/npc payroll — daily wages, purses, totals (the Payroll panel as text)");
         s.sendMessage("/npc bed|zone|chest|recall|fire <name> — the NPC detail actions: bed/zone at your feet, chest you look at, recall to you, dismiss");
@@ -1145,7 +1184,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (args.length == 1) return List.of("help", "hire", "list", "release", "baker", "road", "info", "daily", "gazette",
+        if (args.length == 1) return List.of("help", "hire", "list", "release", "company", "baker", "road", "info", "daily", "gazette",
                 "transport", "route", "prisoners", "family", "requests", "health", "season", "director", "factions", "toggle",
                 "standing", "payroll", "town", "store", "designate", "point", "bed", "zone", "chest", "recall", "fire",
                 "vote", "politics", "ideology", "spy", "merc",
@@ -1249,6 +1288,25 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
             for (NpcRecord r : manager.records()) {
                 if (r.ownerType() == com.argutus.npcs.model.OwnerType.PLAYER
                         && r.ownerId().equals(p.getUniqueId().toString()) && r.kind() == NpcKind.WORKER) out.add(r.name());
+            }
+            return out;
+        }
+        if (args.length == 2 && args[0].equalsIgnoreCase("company")) return List.of("hire", "fire");
+        if (args.length == 3 && args[0].equalsIgnoreCase("company") && sender instanceof Player p) {
+            // §76: hire offers the CEO's pools (household workers, his faction's citizens);
+            // fire offers his own company's employees.
+            List<String> out = new ArrayList<>();
+            boolean firing = args[1].equalsIgnoreCase("fire");
+            var cf = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+            var co = manager.companies().available() ? manager.companies().companyOf(p.getUniqueId()) : null;
+            for (NpcRecord r : manager.records()) {
+                if (firing) {
+                    if (co != null && r.ownerType() == com.argutus.npcs.model.OwnerType.COMPANY && r.ownerId().equals(co.id().toString())) out.add(r.name());
+                } else {
+                    boolean own = r.ownerType() == com.argutus.npcs.model.OwnerType.PLAYER && r.ownerId().equals(p.getUniqueId().toString());
+                    boolean citizen = cf != null && r.ownerType() == com.argutus.npcs.model.OwnerType.FACTION && r.ownerId().equals(cf.id().toString());
+                    if (own || citizen) out.add(r.name());
+                }
             }
             return out;
         }

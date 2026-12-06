@@ -47,6 +47,8 @@ public final class NpcHub implements Listener {
     private final Map<UUID, String> pendingHire = new HashMap<>(); // player -> "KIND:ROLE"
     private final Map<UUID, UUID> selectedNpc = new HashMap<>();
     private final Map<UUID, String> releaseArm = new HashMap<>(); // §38: player -> record id armed for the confirming click
+    private final Map<UUID, String> employArm = new HashMap<>(); // §76 (1.5.38): player -> record id armed for the confirming Employ click
+    private final Map<UUID, String> companyReleaseArm = new HashMap<>(); // §76 (1.5.38): player -> record id armed for the confirming company-release click
     private final Map<UUID, com.argutus.npcs.logic.ArmGate> fireArms = new HashMap<>(); // §67 addendum 7 (1.5.32): player -> Fire arm gate (key: "fire:<record id>")
 
     // Pre-deploy fix wave (1.5.27, PD-1/PD-3): panel paging on the Gazette
@@ -251,6 +253,25 @@ public final class NpcHub implements Listener {
                     "§7Counts toward its population · paid on the faction's rails",
                     "§7Keeps name, role, level, XP and purse",
                     "§cPERMANENT — one-way (§38)"));
+        }
+        // §76 (1.5.38): the player-company door — a CEO viewer sees the
+        // Employ button on records the door's gate passes (his household
+        // workers, his faction's resident citizens), and the Release
+        // button on his own company's employees. The buttons render on
+        // the gate's verdict; the click re-judges before it acts.
+        var doorCo = manager.playerCompanyCeoOf(p);
+        if (doorCo != null && r.ownerType() == OwnerType.COMPANY && r.ownerId().equals(doorCo.id().toString())) {
+            boolean armed = r.id().toString().equals(companyReleaseArm.get(p.getUniqueId()));
+            i.setItem(21, item(Material.IRON_INGOT, armed ? "§cRelease from " + doorCo.name() + " — click again to CONFIRM" : "§eRelease from " + doorCo.name(),
+                    "§7" + r.name() + " leaves " + doorCo.name() + "'s employment",
+                    "§7Returns to your faction as a citizen · workers land as RESIDENT",
+                    "§7Keeps name, level, XP and purse"));
+        } else if (doorCo != null && manager.companyHireCheck(p, r) == null) {
+            boolean armed = r.id().toString().equals(employArm.get(p.getUniqueId()));
+            i.setItem(21, item(Material.NAME_TAG, armed ? "§cEmploy by " + doorCo.name() + " — click again to CONFIRM" : "§aEmploy by " + doorCo.name(),
+                    "§7" + r.name() + " works for " + doorCo.name() + " — paid from its treasury",
+                    "§7Keeps role, level, XP and purse — a farmer stays a farmer",
+                    "§7Produce feeds the company's storage"));
         }
         // §40: the baker's auto-find wheat toggle — bakers only.
         if (r.role() == NpcRole.BAKER) {
@@ -1153,6 +1174,33 @@ public final class NpcHub implements Listener {
                     p.sendMessage("§a" + r.name() + " released — now a citizen of the town.");
                     openHub(p);
                     return;
+                }
+            } else if (name.contains("Employ by")) {
+                // §76 (1.5.38) two-click confirm, the release-arm discipline: first click checks the gates and arms.
+                if (!r.id().toString().equals(employArm.get(p.getUniqueId()))) {
+                    String err = manager.companyHireCheck(p, r);
+                    if (err != null) { p.sendMessage("§c" + err); return; }
+                    employArm.put(p.getUniqueId(), r.id().toString());
+                    var co = manager.playerCompanyCeoOf(p);
+                    p.sendMessage("§eEmploy " + r.name() + " by " + (co == null ? "your company" : co.name()) + "? Wages come out of the company treasury — click Employ again to confirm.");
+                } else {
+                    employArm.remove(p.getUniqueId());
+                    String err = manager.companyHire(p, r);
+                    if (err != null) { p.sendMessage("§c" + err); return; }
+                    p.sendMessage("§a" + r.name() + " now works for your company.");
+                }
+            } else if (name.contains("Release from")) {
+                // §76 (1.5.38) two-click confirm, same discipline: the employee returns to the CEO's faction.
+                if (!r.id().toString().equals(companyReleaseArm.get(p.getUniqueId()))) {
+                    String err = manager.companyFireCheck(p, r);
+                    if (err != null) { p.sendMessage("§c" + err); return; }
+                    companyReleaseArm.put(p.getUniqueId(), r.id().toString());
+                    p.sendMessage("§eRelease " + r.name() + " from the company? They become a citizen of your faction — click Release again to confirm.");
+                } else {
+                    companyReleaseArm.remove(p.getUniqueId());
+                    String err = manager.companyFire(p, r);
+                    if (err != null) { p.sendMessage("§c" + err); return; }
+                    p.sendMessage("§a" + r.name() + " released — now a citizen of your faction.");
                 }
             } else if (name.contains("Auto-find wheat")) {
                 String err = manager.bakerDirectCheck(p, r);
