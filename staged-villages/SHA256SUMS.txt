@@ -1,0 +1,2 @@
+5cca4551c6cf570dcc019a440f13805a4e67bf981a92f1f2f6cc3172624e227e  ArgutusNpcs-1.5.22.jar
+a6587278e7c5c4f10de1c8d303fa7ab146be5f7aa1ac3d35f4b12bf9196b83ab  ArgutusNpcs-1.5.22-hybrid1.jar

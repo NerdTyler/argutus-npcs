@@ -308,8 +308,28 @@ public final class CompaniesHook implements RetryableHook {
         } catch (ReflectiveOperationException e) { return false; }
     }
 
-    public boolean disband(UUID companyId, String how) {
+    /**
+     * §76 (1.5.38): the mirror of {@link #addEmployee} — remove an NPC
+     * worker UUID from a company's employee roster (the player-company
+     * door's release path). Same documented deviation shape: the
+     * record's ownership in ArgutusNpcs is authoritative; this roster
+     * entry is Companies-side visibility, so the release removes it
+     * exactly where the hire put it.
+     */
+    public boolean removeEmployee(UUID companyId, UUID npcId) {
         if (!resolve()) return false;
+        try {
+            Object co = byIdM.invoke(manager, companyId);
+            if (co == null) return false;
+            @SuppressWarnings("unchecked")
+            Map<UUID, Long> employees = (Map<UUID, Long>) cEmployees.invoke(co);
+            employees.remove(npcId);
+            saveM.invoke(manager);
+            return true;
+        } catch (ReflectiveOperationException e) { return false; }
+    }
+
+    public boolean disband(UUID companyId, String how) {        if (!resolve()) return false;
         try {
             Object co = byIdM.invoke(manager, companyId);
             if (co == null) return false;

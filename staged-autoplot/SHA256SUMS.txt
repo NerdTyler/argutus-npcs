@@ -1,0 +1,2 @@
+6dd4290eedac6f52c005f669df70e8abefb3a770342db7428a9024ab70aeb17a  ArgutusNPCs-1.4.0-hybrid1.jar.new
+db6097792c3c49168dd9f8ac96513d9ba715b3671eb2bc99fb72dbd00b78c2a8  ArgutusNPCs-1.4.0.jar.new

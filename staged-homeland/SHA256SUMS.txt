@@ -1,0 +1,2 @@
+89dd2f49243c51b8633defe7d16f26adeccb05c21f8cc864df452c744c2aeba3  ArgutusNpcs-1.5.38-hybrid1.jar
+4a953409cbda73308abf958805b4c3ff71a5a44fd187fc508f1d568cda078b1f  ArgutusNpcs-1.5.38.jar
