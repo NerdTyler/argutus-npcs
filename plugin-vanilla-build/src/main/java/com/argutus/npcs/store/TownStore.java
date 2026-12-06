@@ -31,6 +31,7 @@ public final class TownStore {
     public final List<Map<String, Object>> townPools = new ArrayList<>(); // §58: per-town §52 asset-pool accounts (requisition compensation)
     public final List<Map<String, Object>> roads = new ArrayList<>();                 // road segments
     public final Map<String, Map<String, Object>> npcCompanies = new LinkedHashMap<>(); // companyId -> bookkeeping
+    public final Map<String, Map<String, Object>> playerCompanyDirectors = new LinkedHashMap<>(); // §78 (1.5.38): companyId -> {company-id, enabled} — the player-company Director opt-in books (per-server: NPC employees are per-server records)
     public final Map<String, Map<String, Integer>> companyStorage = new LinkedHashMap<>(); // companyId -> item -> count
     public final Map<String, Map<String, Object>> atrocity = new LinkedHashMap<>();   // playerUuid -> {infamy, lastDecay, outlawUntil, debt, debtOwnerType, debtOwnerId, killLog}
     public final List<String> grievances = new ArrayList<>();                          // "victimFactionId|killerFactionId|epochMillis"
@@ -159,6 +160,10 @@ public final class TownStore {
             Map<String, Object> c = cast(m);
             npcCompanies.put(String.valueOf(c.get("company-id")), c);
         }
+        for (Map<?, ?> m : y.getMapList("player-company-directors")) {
+            Map<String, Object> c = cast(m);
+            playerCompanyDirectors.put(String.valueOf(c.get("company-id")), c);
+        }
         for (Map<?, ?> m : y.getMapList("memorials")) memorials.add(cast(m));
         for (Map<?, ?> m : y.getMapList("migrations")) {
             Map<String, Object> mm = cast(m);
@@ -245,6 +250,7 @@ public final class TownStore {
         y.set("town-pools", townPools);
         y.set("roads", roads);
         y.set("npc-companies", new ArrayList<>(npcCompanies.values()));
+        y.set("player-company-directors", new ArrayList<>(playerCompanyDirectors.values()));
         y.set("memorials", memorials);
         y.set("migrations", new ArrayList<>(migrations.values()));
         y.set("departures", departures);
