@@ -1683,7 +1683,6 @@ public final class NpcManager implements Listener {
     private void releaseFromCompany(NpcRecord r, UUID companyId, UUID factionId) {
         r.setOwnerType(OwnerType.FACTION);
         r.setOwnerId(factionId.toString());
-        if (r.kind() == NpcKind.WORKER) setRoleInternal(r, NpcRole.RESIDENT);
         companies.removeEmployee(companyId, r.id());
         refreshOwnerName(r);
     }
@@ -4017,16 +4016,19 @@ public final class NpcManager implements Listener {
                 if (r.ownerType() == OwnerType.COMPANY && r.ownerId().equals(companyId.toString())) employees.add(r);
             }
             double rosterCost = employees.stream().mapToDouble(r -> modifiersFor(r).dailyWage() + adminFee).sum();
-            // The §76 pool, in the door's order: the CEO's household workers, then his faction's resident citizens.
+            // The §76 pool, in the door's order: the CEO's household workers, then his faction's own people
+            // (kind CITIZEN or WORKER, any role — the working crew; working states ACTIVE/UNPAID_WARNING).
             List<NpcRecord> pool = new ArrayList<>();
             for (NpcRecord r : records.values()) {
                 if (r.ownerType() == OwnerType.PLAYER && r.ownerId().equals(ceoId.toString())
-                        && r.kind() == NpcKind.WORKER && r.state() == NpcState.ACTIVE) pool.add(r);
+                        && r.kind() == NpcKind.WORKER
+                        && (r.state() == NpcState.ACTIVE || r.state() == NpcState.UNPAID_WARNING)) pool.add(r);
             }
             if (ceoFaction != null) {
                 for (NpcRecord r : records.values()) {
                     if (r.ownerType() == OwnerType.FACTION && r.ownerId().equals(ceoFaction.id().toString())
-                            && r.kind() == NpcKind.CITIZEN && r.role() == NpcRole.RESIDENT && r.state() == NpcState.ACTIVE) pool.add(r);
+                            && (r.kind() == NpcKind.CITIZEN || r.kind() == NpcKind.WORKER)
+                            && (r.state() == NpcState.ACTIVE || r.state() == NpcState.UNPAID_WARNING)) pool.add(r);
                 }
             }
             double candidateCost = pool.stream().mapToDouble(r -> modifiersFor(r).dailyWage() + adminFee).min().orElse(0);
