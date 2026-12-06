@@ -1,2 +1,2 @@
-77a7067cc145156ab4bfa29aa5a1d3331135faf70c63c6acd7e5bfe109bafb53  ArgutusNpcs-1.5.38-vanilla.jar
-79ba4aa9ee44e951078bcc9d82cfd6da47f69c7e0d6cd4ee9afd00e032b11f9a  ArgutusNpcs-1.5.38-hybrid1.jar
+aee26a4d5df1234eaa6a795f510b8a7faea0cdba4fffe4881e6b28aecd9d28c4  ArgutusNpcs-1.5.38-vanilla.jar
+c3b7c2a99d5845e2cdf76b5becce8a82354f335eed6463a054a2a9d26fd64065  ArgutusNpcs-1.5.38-hybrid1.jar
