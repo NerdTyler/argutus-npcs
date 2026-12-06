@@ -3231,6 +3231,13 @@ public final class NpcManager implements Listener {
         List<NpcRecord> starvedBakers = new ArrayList<>(); // §40: eligible bakers who found no wheat in a foodless town
         if (masterOn) {
             double efficiency = plugin.getConfig().getDouble("workers.away-work.efficiency", 0.5);
+            // §80 (1.5.39): the company site gate — a COMPANY-owned worker's
+            // simulated yield is scaled by whether the company's industry
+            // site stands (config percentages; the yield math itself is
+            // AwayWorkMath's, untouched). Judged once per company per day.
+            int siteWithPct = plugin.getConfig().getInt("director.industry-site-output-with-site-pct", 100);
+            int siteWithoutPct = plugin.getConfig().getInt("director.industry-site-output-without-site-pct", 50);
+            Map<UUID, Double> siteFactors = new HashMap<>();
             int perkCap = Math.max(1, plugin.getConfig().getInt("workers.level-perk-cap", 10));
             double levelBonusPct = plugin.getConfig().getDouble("workers.level-max-rate-bonus-percent", 25);
             // --- production roles: simulated daily yield into the output chest ---
@@ -3244,9 +3251,13 @@ public final class NpcManager implements Listener {
                         inTransit.contains(r.id().toString()), r.isAgent()) != AwayWorkMath.Exclusion.NONE) continue;
                 double lvlMult = AwayWorkMath.levelMult(r.level(), perkCap, levelBonusPct);
                 double traitMult = Traits.byName(r.trait()).rateMult;
+                double siteFactor = r.ownerType() == OwnerType.COMPANY
+                        ? siteFactors.computeIfAbsent(UUID.fromString(r.ownerId()), cid -> IndustryMath.siteFactor(
+                                companySiteStands(cid), siteWithPct, siteWithoutPct))
+                        : 1.0;
                 List<String> parts = new ArrayList<>();
                 for (var e : yieldTableFor(r.role()).entrySet()) {
-                    int amt = AwayWorkMath.yieldAmount(e.getValue(), efficiency, lvlMult, traitMult);
+                    int amt = IndustryMath.gatedYield(AwayWorkMath.yieldAmount(e.getValue(), efficiency, lvlMult, traitMult), siteFactor);
                     if (amt <= 0) continue;
                     Material mat = Material.matchMaterial(e.getKey());
                     if (mat == null) continue;
@@ -3275,6 +3286,14 @@ public final class NpcManager implements Listener {
                         inTransit.contains(r.id().toString()), r.isAgent()) != AwayWorkMath.Exclusion.NONE) continue;
                 double lvlMult = AwayWorkMath.levelMult(r.level(), perkCap, levelBonusPct);
                 int cap = BakerMath.dailyCap(bakerBaseCap, efficiency, lvlMult);
+                if (r.ownerType() == OwnerType.COMPANY) {
+                    // §80 (1.5.39): a company baker's conversion is company
+                    // staffed output - the site gate rides it too (and reads
+                    // 1.0 for industries with no site, bakery included).
+                    double f = siteFactors.computeIfAbsent(UUID.fromString(r.ownerId()), cid -> IndustryMath.siteFactor(
+                            companySiteStands(cid), siteWithPct, siteWithoutPct));
+                    cap = IndustryMath.gatedYield(cap, f);
+                }
                 List<Inventory> sources = bakerSources(r);
                 int wheat = countIn(sources, Material.WHEAT);
                 Inventory food = bakerFoodChest(r);
@@ -3939,6 +3958,29 @@ public final class NpcManager implements Listener {
                     default -> { }
                 }
             }
+            // §80 (1.5.39): the industry site — an NPC company with an HQ
+            // (its home-faction anchor) and no site yet queues its works
+            // ONCE; the stamp means a cancelled site is never silently
+            // re-queued (re-ordering is a CEO/Director decision).
+            if (plugin.getConfig().getBoolean("director.industry-sites-enabled", true)
+                    && !book.containsKey("site-project-id")) {
+                var host = factions.byId(factionId);
+                if (host != null && host.hasHome() && TownPlanner.siteTemplateFor(co.industry()) != null) {
+                    Location origin = new Location(Bukkit.getWorld(host.homeWorld()),
+                            host.homeX(), host.homeY(), host.homeZ());
+                    String err = startCompanySite(co, host, origin);
+                    if (err == null) {
+                        for (Map<String, Object> p : town.projects) {
+                            if (co.id().toString().equals(String.valueOf(p.get("company-id")))
+                                    && "ACTIVE".equals(p.get("state"))) {
+                                book.put("site-project-id", String.valueOf(p.get("id")));
+                                break;
+                            }
+                        }
+                        save();
+                    }
+                }
+            }
         }
         // Player-supremacy rival countdowns: a player company in the same industry+faction starts the clock.
         for (Map<String, Object> book : town.npcCompanies.values()) {
@@ -3991,6 +4033,34 @@ public final class NpcManager implements Listener {
         save();
         NpcEvents.emit(plugin, "company_director", co.name(), p.getName(),
                 "Company Director turned " + (on ? "ON" : "OFF") + " for " + co.name() + " by its CEO.");
+    // ------------------------------------------------------------ §80 industry sites + corporate offices (1.5.39)
+
+    /**
+     * §80: does this company's industry site STAND (a COMPLETE project
+     * stamped with its id under its current industry's site template)?
+     * Companies that cannot be read, and industries with no site
+     * template, read as standing - the output gate never punishes a
+     * company for a site its industry does not have.
+     */
+    public boolean companySiteStands(UUID companyId) {
+        if (companyId == null) return true;
+        var co = companies.byId(companyId);
+        if (co == null) return true;
+        String template = TownPlanner.siteTemplateFor(co.industry());
+        if (template == null) return true;
+        for (Map<String, Object> p : town.projects) {
+            if ("COMPLETE".equals(p.get("state")) && template.equals(p.get("template"))
+                    && companyId.toString().equals(String.valueOf(p.get("company-id")))) return true;
+        }
+        return false;
+    }
+
+    /** §80: the company's ACTIVE site project, if one is being built. */
+    public Map<String, Object> companySiteProject(UUID companyId) {
+        for (Map<String, Object> p : town.projects) {
+            if ("ACTIVE".equals(p.get("state"))
+                    && companyId.toString().equals(String.valueOf(p.get("company-id")))) return p;
+        }
         return null;
     }
 
@@ -4128,6 +4198,96 @@ public final class NpcManager implements Listener {
             }
         }
         if (dirty) save();
+     * §80: start a company's industry site (or its CORPORATE_OFFICE when
+     * the template argument names it) under a host faction's builders.
+     * The project is a normal §19 build - real materials drawn from the
+     * COMPANY's own material store, stepped by the host faction's
+     * builders live and in the away-work pass - stamped with the
+     * company id so completion is the company's asset. The HQ law gate
+     * (Companies §21) judges the company's current HQ first: no lawful
+     * HQ, no site. Returns an error string, or null on a started build.
+     */
+    public String startCompanySite(CompaniesHook.CompanyInfo co, FactionsHook.FactionInfo host, Location hqOrigin) {
+        String template = TownPlanner.siteTemplateFor(co.industry());
+        if (template == null) return co.name() + "'s industry (" + co.industry() + ") has no industry site.";
+        if (companySiteStands(co.id())) return co.name() + "'s " + template.replace('_', ' ') + " already stands.";
+        if (companySiteProject(co.id()) != null) return co.name() + "'s industry site is already being built.";
+        String hqRefusal = companies.hqLawVerdict(co.id());
+        if (hqRefusal != null) return hqRefusal;
+        int[] fp = Templates.footprint(template);
+        Location origin = hqOrigin.clone().add(fp[0] + 3, 0, 0);
+        Map<String, Object> p = build.startProject(host, template, origin, "stay", companyKey(co.id()), null);
+        if (p == null) return "The builders refused the " + template.replace('_', ' ') + " site here.";
+        p.put("company-id", co.id().toString());
+        p.put("company-name", co.name());
+        save();
+        return null;
+    }
+
+    /**
+     * §80: the CORPORATE_OFFICE build - the physical HQ a company raises
+     * on its HQ claim once the office template is ordered. Same rails
+     * as the industry site (company store materials, host builders,
+     * §21 HQ law gate), tracked as the company's office project.
+     */
+    public String startCompanyOffice(CompaniesHook.CompanyInfo co, FactionsHook.FactionInfo host, Location hqOrigin) {
+        for (Map<String, Object> p : town.projects) {
+            if ("CORPORATE_OFFICE".equals(p.get("template"))
+                    && co.id().toString().equals(String.valueOf(p.get("company-id")))
+                    && ("ACTIVE".equals(p.get("state")) || "COMPLETE".equals(p.get("state")))) {
+                return co.name() + "'s corporate office " + ("ACTIVE".equals(p.get("state")) ? "is already being built." : "already stands.");
+            }
+        }
+        String hqRefusal = companies.hqLawVerdict(co.id());
+        if (hqRefusal != null) return hqRefusal;
+        int[] fp = Templates.footprint("CORPORATE_OFFICE");
+        Location origin = hqOrigin.clone().add(fp[0] + 3, 0, 0);
+        Map<String, Object> p = build.startProject(host, "CORPORATE_OFFICE", origin, "stay", companyKey(co.id()), null);
+        if (p == null) return "The builders refused the corporate office site here.";
+        p.put("company-id", co.id().toString());
+        p.put("company-name", co.name());
+        save();
+        return null;
+    }
+
+    /** §80: where a company's HQ sits, as a location - its HQ claim centre, or null when it has no HQ claim. */
+    public Location companyHqLocation(CompaniesHook.CompanyInfo co) {
+        String key = companies.companyHqClaimKey(co.id());
+        if (key == null) return null;
+        String[] parts = key.split(":");
+        if (parts.length != 3) return null;
+        World world = Bukkit.getWorld(parts[0]);
+        if (world == null) return null;
+        try {
+            int cx = Integer.parseInt(parts[1]) * 16 + 8;
+            int cz = Integer.parseInt(parts[2]) * 16 + 8;
+            return new Location(world, cx, world.getHighestBlockYAt(cx, cz) + 1, cz);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /**
+     * §80: the player door - a company CEO orders the company's industry
+     * site (or, with "office", its CORPORATE_OFFICE). The host faction
+     * is the HQ territory's owner, falling back to the CEO's own
+     * faction; its builders raise the build from the company's store.
+     */
+    public String orderCompanyBuild(Player actor, boolean office) {
+        if (!companies.available()) return "ArgutusCompanies is not available.";
+        var co = companies.companyOf(actor.getUniqueId());
+        if (co == null) return "You don't belong to a company.";
+        if (!co.ceo().equals(actor.getUniqueId())) return "Only the company's CEO can order company builds.";
+        Location hq = companyHqLocation(co);
+        FactionsHook.FactionInfo host = null;
+        if (hq != null && factions.available()) host = factions.claimOwnerAt(hq);
+        if (host == null && factions.available()) host = factions.factionOf(actor.getUniqueId());
+        if (host == null) return "No host faction for the build - the HQ must sit in a faction's territory (or you must belong to one).";
+        if (hq == null) {
+            if (!host.hasHome()) return host.name() + " has no home anchor to build beside.";
+            hq = new Location(Bukkit.getWorld(host.homeWorld()), host.homeX(), host.homeY(), host.homeZ());
+        }
+        return office ? startCompanyOffice(co, host, hq) : startCompanySite(co, host, hq);
     }
 
     // ============================================================ v1.1 (SPEC §28)

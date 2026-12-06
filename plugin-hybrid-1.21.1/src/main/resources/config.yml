@@ -563,6 +563,16 @@ director:
     miner: COBBLESTONE
     woodcutter: OAK_LOG
     digger: GRAVEL
+  # §80 (1.5.39) Industry sites: a company's staffed workers produce through the company's
+  # built industry site (FACTORY_FARM / MINE_WORKS / CANNERY / SAWMILL / MATERIALS_YARD /
+  # GAME_HALL, raised by builders from the company's own material store). Output is scaled
+  # by these percentages of the computed yield — full rate while the site stands, half
+  # without one. Industries with no site template are never gated. NPC companies queue
+  # their site automatically once they have an HQ; a player CEO orders it with
+  # /npc company sitebuild (office for the CORPORATE_OFFICE).
+  industry-sites-enabled: true        # master switch for NPC-company automatic site queueing
+  industry-site-output-with-site-pct: 100    # % of computed yield while the company's site stands
+  industry-site-output-without-site-pct: 50  # % of computed yield while it does not
   # §56.3 Market-health guardrails — Tyler 12:41 "Dont let them zero out", per-government as
   # amended 12:54 ("fun to the max"): floors dropped, the spread widened — a loose government
   # can crash an item to 25% of day-start in a day, and the anchor resets daily so a glut

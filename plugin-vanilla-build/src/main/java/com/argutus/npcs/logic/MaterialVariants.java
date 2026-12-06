@@ -56,7 +56,10 @@ public final class MaterialVariants {
             "LIBRARY", "MONUMENT", "KEEP", "COURTHOUSE", "TEMPLE", "GRANARY", "ARENA",
             "BARRACKS", "MANOR", "INFRASTRUCTURE_HUB",
             "HUT", "PORT", "SCHOOL", "SHRINE", "CATHEDRAL", "PRISON", "EMBASSY", "JAIL",
-            "STATION", "LIGHTHOUSE");
+            "STATION", "LIGHTHOUSE",
+            // §80 (1.5.39): the industry sites + the corporate office.
+            "FACTORY_FARM", "MATERIALS_YARD", "MINE_WORKS", "CANNERY", "SAWMILL",
+            "GAME_HALL", "CORPORATE_OFFICE");
 
     /** Every government style BuildMaterials knows (bill PRIMARY resolution varies by it). */
     public static final List<String> ALL_GOVERNMENTS = List.of(
@@ -80,7 +83,9 @@ public final class MaterialVariants {
             "OAK_PLANKS", "WHITE_WOOL", "RED_WOOL", "TORCH",
             // great-project stage bills (ProjectMath)
             "GRAVEL", "OAK_FENCE", "IRON_BARS", "GOLD_INGOT", "CANDLE", "LANTERN",
-            "WHEAT", "QUARTZ_BLOCK", "NETHERITE_INGOT", "BREAD");
+            "WHEAT", "QUARTZ_BLOCK", "NETHERITE_INGOT", "BREAD",
+            // §80 industry sites (1.5.39)
+            "DIRT", "OAK_FENCE_GATE", "RAIL", "FURNACE", "IRON_BLOCK", "STONECUTTER", "CAMPFIRE", "LECTERN");
 
     /** True when the key names one concrete, deliverable item in the resolver's table. */
     public static boolean isConcrete(String key) {

@@ -61,6 +61,8 @@ public final class CompaniesHook implements RetryableHook {
     private boolean stampResolved;
     private Method stateLevyM, companyHqClaimKeyM, cHqClaimKey; // §71 (1.5.34): Companies 1.3.14 donation seams — resolved SEPARATELY
     private boolean donationResolved;
+    private Method hqLawVerdictM; // §80 (1.5.39): Companies 1.3.17 HQ-law seam — resolved SEPARATELY
+    private boolean hqLawResolved;
     private Class<?> contractClass, posterTypeClass, kindClass, stateClass;
     private Constructor<?> contractCtor;
 
@@ -225,6 +227,37 @@ public final class CompaniesHook implements RetryableHook {
             Object r = stateLevyM.invoke(manager, companyId, governmentId, amount);
             return r instanceof Boolean b && b;
         } catch (ReflectiveOperationException e) { return false; }
+    }
+
+    /**
+     * §80 (1.5.39): the Companies 1.3.17 HQ-law seam, resolved in its
+     * OWN try/catch like the §71 seams — a pre-1.3.17 Companies jar
+     * simply has no placement law to consult, and site builds proceed
+     * ungated (fail-soft) rather than hard-failing the hook.
+     */
+    private boolean resolveHqLaw() {
+        if (!resolve()) return false;
+        if (!hqLawResolved) {
+            hqLawResolved = true;
+            try { hqLawVerdictM = manager.getClass().getMethod("hqLawVerdict", UUID.class); }
+            catch (ReflectiveOperationException e) { hqLawVerdictM = null; }
+            if (hqLawVerdictM == null)
+                logger.info("ArgutusCompanies predates 1.3.17 (no §80 HQ-law seam) — industry sites build ungated.");
+        }
+        return hqLawVerdictM != null;
+    }
+
+    /**
+     * §80: Companies' standing verdict over a company's current HQ
+     * (SPEC Companies §21). Returns null when the HQ is lawful (or the
+     * seam is absent — pre-1.3.17 jar), else the refusal text.
+     */
+    public String hqLawVerdict(UUID companyId) {
+        if (!resolveHqLaw() || companyId == null) return null;
+        try {
+            Object v = hqLawVerdictM.invoke(manager, companyId);
+            return v == null ? null : String.valueOf(v);
+        } catch (ReflectiveOperationException e) { return null; }
     }
 
     public CompanyInfo companyOf(UUID member) {
