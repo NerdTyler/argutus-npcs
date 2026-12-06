@@ -86,20 +86,6 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                             + (inj.isBlank() ? "" : " · " + inj));
                 }
             }
-            case "company" -> {
-                // §80 (1.5.39): a company CEO orders the company's builds -
-                // its industry site, or its CORPORATE_OFFICE with "office".
-                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
-                if (args.length < 2 || !args[1].equalsIgnoreCase("sitebuild")) {
-                    sender.sendMessage("Usage: /npc company sitebuild [office] — the CEO orders the company's industry site (or its corporate office).");
-                    return true;
-                }
-                boolean office = args.length >= 3 && args[2].equalsIgnoreCase("office");
-                String err = manager.orderCompanyBuild(p, office);
-                sender.sendMessage(err == null
-                        ? "§aBuild ordered — the host faction's builders will raise it from your company's material store."
-                        : "§c" + err);
-            }
             case "release" -> {
                 // §38: release YOUR worker to YOUR faction as a citizen — two-step confirm (run, read, run again), PERMANENT.
                 if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
@@ -123,9 +109,9 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                 sender.sendMessage(err == null ? "§a" + r.name() + " is now a citizen of the town." : "§c" + err);
             }
             case "company" -> {
-                // §76 (1.5.38): the player-company door — hire YOUR household worker or YOUR faction's
-                // RESIDENT citizen into YOUR company; fire returns an employee to your faction as a
-                // citizen. CEO only, two-step confirm like §38. Text twin of the hub's Employ button.
+                // §76 (1.5.38): the player-company door — hire YOUR household worker or one of YOUR
+                // faction's people into YOUR company; fire returns an employee to your faction with
+                // their trade intact. CEO only, two-step confirm like §38. Text twin of the hub's Employ button.
                 if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
                 if (args.length >= 2 && args[1].equalsIgnoreCase("director")) {
                     // §78 (1.5.38): the player-company Director toggle — CEO only, default OFF.
@@ -141,8 +127,17 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                             : "§c" + err);
                     return true;
                 }
+                if (args.length >= 2 && args[1].equalsIgnoreCase("sitebuild")) {
+                    // §80 (1.5.40): the CEO orders the company's industry site, or its CORPORATE_OFFICE with "office".
+                    boolean office = args.length >= 3 && args[2].equalsIgnoreCase("office");
+                    String err = manager.orderCompanyBuild(p, office);
+                    sender.sendMessage(err == null
+                            ? "§aBuild ordered — the host faction's builders will raise it from your company's material store."
+                            : "§c" + err);
+                    return true;
+                }
                 if (args.length < 3 || !(args[1].equalsIgnoreCase("hire") || args[1].equalsIgnoreCase("fire"))) {
-                    sender.sendMessage("Usage: /npc company hire <name> | /npc company fire <name> | /npc company director on|off — employ an NPC by YOUR company, release one back to your faction, or toggle its Director (§76/§78).");
+                    sender.sendMessage("Usage: /npc company hire <name> | /npc company fire <name> | /npc company director on|off | /npc company sitebuild [office] — employ an NPC by YOUR company, release one back to your faction, toggle its Director (§76/§78), or order its industry site (§80).");
                     return true;
                 }
                 boolean hiring = args[1].equalsIgnoreCase("hire");
@@ -161,7 +156,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                         sender.sendMessage("§cRun /npc company hire " + name + " again to confirm.");
                     } else {
                         sender.sendMessage("§eRelease " + r.name() + " from your company?");
-                        sender.sendMessage("§e" + r.name() + " becomes a citizen of your faction — workers land as RESIDENT — keeping name, role, level, XP and purse.");
+                        sender.sendMessage("§e" + r.name() + " returns to your faction with name, role, level, XP and purse intact — a farmer goes home a farmer.");
                         sender.sendMessage("§cRun /npc company fire " + name + " again to confirm.");
                     }
                     return true;
@@ -1192,7 +1187,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
         s.sendMessage("/npc hire <role> — hire directly (farmer, baker, woodcutter, fisher, miner, digger, guard, hauler, builder, resident, banker, broker, shopkeeper)");
         s.sendMessage("/npc baker <name> [on|off] — a baker's auto-find wheat toggle (§40; ON searches the town's storage, OFF = his assigned chest only)");
         s.sendMessage("/npc release <name> — release YOUR worker to YOUR faction as a citizen (§38; two-step confirm; PERMANENT, one-way)");
-        s.sendMessage("/npc company hire|fire <name> — employ YOUR worker or YOUR faction's resident citizen by YOUR company, or release an employee back to your faction (§76; CEO only; two-step confirm)");
+        s.sendMessage("/npc company hire|fire <name> — employ YOUR worker or one of YOUR faction's people by YOUR company, or release an employee back to your faction (§76; CEO only; two-step confirm)");
         s.sendMessage("/npc company director on|off — let a Director auto-run YOUR company's NPC workforce on the daily beat (§78; CEO only; default off)");
         s.sendMessage("/npc cure <name> — cure an NPC who was turned into a zombie villager (§77; admin, owner, faction leader or company CEO)");
         s.sendMessage("/npc list — your NPCs at a glance (the GUI roster: yours, alive)");
@@ -1235,7 +1230,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                 "standing", "payroll", "town", "store", "designate", "point", "bed", "zone", "chest", "recall", "fire",
                 "vote", "politics", "ideology", "spy", "merc", "company",
                 "marry", "heir", "ambassador", "transfers", "propose", "accept", "divorce", "dynasty", "foster", "heraldry", "project", "building");
-        if (args.length == 2 && args[0].equalsIgnoreCase("company")) return List.of("sitebuild");
+        if (args.length == 2 && args[0].equalsIgnoreCase("company")) return List.of("hire", "fire", "director", "sitebuild");
         if (args.length == 3 && args[0].equalsIgnoreCase("company") && args[1].equalsIgnoreCase("sitebuild")) return List.of("office");
         if (args.length == 2 && args[0].equalsIgnoreCase("spy")) return List.of("plant", "recall", "mission", "reports", "report", "sweep", "status");
         if (args.length == 4 && args[0].equalsIgnoreCase("spy") && args[1].equalsIgnoreCase("mission")) return List.of("observe", "steal-funds", "steal-documents", "sabotage", "boost");
@@ -1339,7 +1334,6 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
             }
             return out;
         }
-        if (args.length == 2 && args[0].equalsIgnoreCase("company")) return List.of("hire", "fire", "director");
         if (args.length == 3 && args[0].equalsIgnoreCase("company") && args[1].equalsIgnoreCase("director")) return List.of("on", "off");
         if (args.length == 3 && args[0].equalsIgnoreCase("company") && sender instanceof Player p) {
             // §76: hire offers the CEO's pools (household workers, his faction's citizens);
