@@ -4033,34 +4033,6 @@ public final class NpcManager implements Listener {
         save();
         NpcEvents.emit(plugin, "company_director", co.name(), p.getName(),
                 "Company Director turned " + (on ? "ON" : "OFF") + " for " + co.name() + " by its CEO.");
-    // ------------------------------------------------------------ §80 industry sites + corporate offices (1.5.39)
-
-    /**
-     * §80: does this company's industry site STAND (a COMPLETE project
-     * stamped with its id under its current industry's site template)?
-     * Companies that cannot be read, and industries with no site
-     * template, read as standing - the output gate never punishes a
-     * company for a site its industry does not have.
-     */
-    public boolean companySiteStands(UUID companyId) {
-        if (companyId == null) return true;
-        var co = companies.byId(companyId);
-        if (co == null) return true;
-        String template = TownPlanner.siteTemplateFor(co.industry());
-        if (template == null) return true;
-        for (Map<String, Object> p : town.projects) {
-            if ("COMPLETE".equals(p.get("state")) && template.equals(p.get("template"))
-                    && companyId.toString().equals(String.valueOf(p.get("company-id")))) return true;
-        }
-        return false;
-    }
-
-    /** §80: the company's ACTIVE site project, if one is being built. */
-    public Map<String, Object> companySiteProject(UUID companyId) {
-        for (Map<String, Object> p : town.projects) {
-            if ("ACTIVE".equals(p.get("state"))
-                    && companyId.toString().equals(String.valueOf(p.get("company-id")))) return p;
-        }
         return null;
     }
 
@@ -4198,6 +4170,40 @@ public final class NpcManager implements Listener {
             }
         }
         if (dirty) save();
+    }
+
+    // ------------------------------------------------------------ §80 industry sites + corporate offices (1.5.39)
+
+    /**
+     * §80: does this company's industry site STAND (a COMPLETE project
+     * stamped with its id under its current industry's site template)?
+     * Companies that cannot be read, and industries with no site
+     * template, read as standing - the output gate never punishes a
+     * company for a site its industry does not have.
+     */
+    public boolean companySiteStands(UUID companyId) {
+        if (companyId == null) return true;
+        var co = companies.byId(companyId);
+        if (co == null) return true;
+        String template = TownPlanner.siteTemplateFor(co.industry());
+        if (template == null) return true;
+        for (Map<String, Object> p : town.projects) {
+            if ("COMPLETE".equals(p.get("state")) && template.equals(p.get("template"))
+                    && companyId.toString().equals(String.valueOf(p.get("company-id")))) return true;
+        }
+        return false;
+    }
+
+    /** §80: the company's ACTIVE site project, if one is being built. */
+    public Map<String, Object> companySiteProject(UUID companyId) {
+        for (Map<String, Object> p : town.projects) {
+            if ("ACTIVE".equals(p.get("state"))
+                    && companyId.toString().equals(String.valueOf(p.get("company-id")))) return p;
+        }
+        return null;
+    }
+
+    /**
      * §80: start a company's industry site (or its CORPORATE_OFFICE when
      * the template argument names it) under a host faction's builders.
      * The project is a normal §19 build - real materials drawn from the
