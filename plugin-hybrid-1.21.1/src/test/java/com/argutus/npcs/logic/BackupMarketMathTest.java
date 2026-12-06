@@ -70,6 +70,25 @@ class BackupMarketMathTest {
     }
 
     @Test
+    void standDownClosesEveryClassInEveryMode() {
+        // §51.8 (1.5.43): backup-market.enabled=false — no item class trades,
+        // whether Divinity is live or down. The door is shut, full stop.
+        for (boolean live : new boolean[]{true, false})
+            for (boolean modded : new boolean[]{true, false})
+                assertFalse(BackupMarketMath.accessOpen(false, live, modded));
+    }
+
+    @Test
+    void standDownEnabledIsExactlyTheOldVerdict() {
+        // §51.8 (1.5.43): enabled=true reproduces the §51/§51.7 per-class
+        // verdict bit for bit — the flag's default changes nothing.
+        for (boolean live : new boolean[]{true, false})
+            for (boolean modded : new boolean[]{true, false})
+                assertEquals(BackupMarketMath.accessOpen(live, modded),
+                        BackupMarketMath.accessOpen(true, live, modded));
+    }
+
+    @Test
     void accessIsPerItemClass() {
         // §51.7: vanilla items keep the outage-only rule exactly; modded items trade at all times.
         assertFalse(BackupMarketMath.accessOpen(true, false));

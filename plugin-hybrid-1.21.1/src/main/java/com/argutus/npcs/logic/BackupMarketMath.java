@@ -46,6 +46,21 @@ public final class BackupMarketMath {
         return moddedItem || !marketLive;
     }
 
+    /**
+     * §51.8 (1.5.43) STAND-DOWN verdict: the config master switch
+     * (backup-market.enabled, default true) folds into the
+     * per-item-class verdict above. Disabled closes EVERY item
+     * class in EVERY mode — the player market has moved to
+     * Argutus Market and this door is shut, whatever Divinity is
+     * doing. Enabled reproduces the §51/§51.7 verdict bit for
+     * bit. The switch binds PLAYER trades only: the §50 price
+     * book, its snapshots, and settlement of already-recorded
+     * ledger balances are not trades and never consult it.
+     */
+    public static boolean accessOpen(boolean featureEnabled, boolean marketLive, boolean moddedItem) {
+        return featureEnabled && accessOpen(marketLive, moddedItem);
+    }
+
     // ------------------------------------------------------------ ledger
 
     /** A debit the ledger can cover. The ledger never goes negative — this is the whole rule. */

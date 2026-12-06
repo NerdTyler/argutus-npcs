@@ -49,6 +49,17 @@ import java.util.Locale;
  * money; while it is DOWN, they ride the §51 ledger like
  * everything else. The player sees one market: availability is
  * the only difference the mode makes.
+ *
+ * §51.8 (1.5.43) STAND-DOWN: config backup-market.enabled
+ * (default true). False shuts this whole player surface down
+ * for the Argutus Market switchover — every trade path refuses
+ * with CLOSED_MESSAGE at the choke points below (gateError for
+ * the doors, buy/sell themselves for execution, itemGateError
+ * for quotes), the hub panel never opens, and nothing mutates
+ * the ledger or the book. What does NOT stand down: recorded
+ * ledger balances stay readable (/backupmarket balance) and
+ * still settle via NpcManager.settleBackupMarket, and the §50
+ * price book keeps maintaining — neither is a trade.
  */
 public final class BackupMarketCommands implements CommandExecutor, TabCompleter {
 
@@ -58,6 +69,14 @@ public final class BackupMarketCommands implements CommandExecutor, TabCompleter
     public BackupMarketCommands(NpcManager manager) { this.manager = manager; }
 
     public void setHub(com.argutus.npcs.gui.BackupMarketHub hub) { this.hub = hub; }
+
+    /** §51.8 (1.5.43): the stand-down refusal — one text for every door (command, hub, quote). */
+    public static final String CLOSED_MESSAGE = "§cThe backup market is closed — the market has moved to Argutus Market.";
+
+    /** §51.8 (1.5.43): the master switch — config backup-market.enabled, default true (a fresh install behaves exactly as §51/§51.7 always have). */
+    public boolean marketEnabled() {
+        return manager.plugin().getConfig().getBoolean("backup-market.enabled", true);
+    }
 
     /**
      * §67 (1.5.25): the door check shared by the text command and the
@@ -72,6 +91,7 @@ public final class BackupMarketCommands implements CommandExecutor, TabCompleter
      * there, at /market, never in parallel.
      */
     public String gateError(Player p) {
+        if (!marketEnabled()) return CLOSED_MESSAGE; // §51.8 (1.5.43): stood down — every door refuses with the one text
         var hook = manager.marketPrices();
         if (hook.marketLive()) return null; // modded-only mode; the per-item guard carries the vanilla refusal
         var store = manager.priceBackup();
@@ -81,10 +101,11 @@ public final class BackupMarketCommands implements CommandExecutor, TabCompleter
         return null;
     }
 
-    /** §51.7: the per-item refusal when this item class may not trade right now, or null when it may. */
+    /** §51.7: the per-item refusal when this item class may not trade right now, or null when it may. §51.8: the stand-down verdict rides the same seat — disabled refuses every class with the closed text. */
     private String itemGateError(String key) {
         boolean modded = com.argutus.npcs.logic.ItemKeys.isModdedKey(key);
-        if (BackupMarketMath.accessOpen(manager.marketPrices().marketLive(), modded)) return null;
+        if (BackupMarketMath.accessOpen(marketEnabled(), manager.marketPrices().marketLive(), modded)) return null;
+        if (!marketEnabled()) return CLOSED_MESSAGE;
         return "§eDivinityEconomy is live — §f" + key + "§e trades at §f/market§e. The backup market takes modded items (which Divinity never prices) at any time.";
     }
 
@@ -104,11 +125,22 @@ public final class BackupMarketCommands implements CommandExecutor, TabCompleter
             sender.sendMessage("§cThe backup market is player-only.");
             return true;
         }
+        var store = manager.priceBackup();
+        String sub = args.length == 0 ? "balance" : args[0].toLowerCase(Locale.ROOT);
+        if (!marketEnabled()) {
+            // §51.8 (1.5.43) STAND-DOWN: no door opens and no trade runs — but a recorded
+            // ledger balance is not a trade, and it stays readable worded as what it is.
+            if (args.length > 0 && sub.equals("balance")) {
+                p.sendMessage("§6Backup balance: §f" + fmt(store.ledgerBalance(p.getUniqueId()))
+                        + "§6 — the backup market is closed (it has moved to Argutus Market); recorded credit stays on the books.");
+            } else {
+                p.sendMessage(CLOSED_MESSAGE);
+            }
+            return true;
+        }
         String gate = gateError(p);
         if (gate != null) { p.sendMessage(gate); return true; }
         if (args.length == 0 && hub != null) { hub.openMarket(p); return true; }
-        var store = manager.priceBackup();
-        String sub = args.length == 0 ? "balance" : args[0].toLowerCase(Locale.ROOT);
         switch (sub) {
             case "balance" -> {
                 // §51.7: while Divinity is up, modded trades settle in real money — the balance that matters is the Vault one.
@@ -143,6 +175,7 @@ public final class BackupMarketCommands implements CommandExecutor, TabCompleter
     }
 
     private void buy(Player p, PriceBackupStore store, String[] args) {
+        if (!marketEnabled()) { p.sendMessage(CLOSED_MESSAGE); return; } // §51.8: the choke point — text and GUI doors both execute here
         if (args.length < 3) { p.sendMessage("§eUsage: /backupmarket buy <item> <qty>"); return; }
         String key = com.argutus.npcs.logic.ItemKeys.keyOf(args[1]);
         String gate = itemGateError(key);
@@ -189,6 +222,7 @@ public final class BackupMarketCommands implements CommandExecutor, TabCompleter
     }
 
     private void sell(Player p, PriceBackupStore store, String[] args) {
+        if (!marketEnabled()) { p.sendMessage(CLOSED_MESSAGE); return; } // §51.8: the choke point — text and GUI doors both execute here
         if (args.length < 2) { p.sendMessage("§eUsage: /backupmarket sell <item> <qty> | sell hand"); return; }
         Material mat;
         int want;
@@ -260,7 +294,7 @@ public final class BackupMarketCommands implements CommandExecutor, TabCompleter
         if (args.length == 1) {
             for (String s : List.of("balance", "info", "buy", "sell"))
                 if (s.startsWith(args[0].toLowerCase(Locale.ROOT))) out.add(s);
-        } else if (args.length == 2 && (args[0].equalsIgnoreCase("info") || args[0].equalsIgnoreCase("buy") || args[0].equalsIgnoreCase("sell"))) {
+        } else if (args.length == 2 && marketEnabled() && (args[0].equalsIgnoreCase("info") || args[0].equalsIgnoreCase("buy") || args[0].equalsIgnoreCase("sell"))) {
             // §51.7: offer the tradeable keys this mode may trade — everything during
             // an outage, modded keys only while Divinity is live.
             boolean live = manager.marketPrices().marketLive();
