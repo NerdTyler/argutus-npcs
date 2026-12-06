@@ -10,4 +10,8 @@ class ZombieGuardMathTest {
     @Test void deadWithoutBodyIsGone(){ assertEquals("gone", ZombieGuardMath.cureCheck("DEAD", false)); }
     @Test void quitWithoutBodyIsGone(){ assertEquals("gone", ZombieGuardMath.cureCheck("QUIT", false)); }
     @Test void livingWithoutBodyIsNotFound(){ assertEquals("not-found", ZombieGuardMath.cureCheck("ACTIVE", false)); assertEquals("not-found", ZombieGuardMath.cureCheck("UNPAID_WARNING", false)); }
+    @Test void turnedBodySunCombustionBlocked(){ assertTrue(ZombieGuardMath.blocksSunCombustion(true, true, true)); }
+    @Test void unlinkedZombieBurnsAsVanilla(){ assertFalse(ZombieGuardMath.blocksSunCombustion(false, true, true)); }
+    @Test void subclassCombustionNeverBlocked(){ assertFalse(ZombieGuardMath.blocksSunCombustion(true, true, false)); }
+    @Test void unturnedBodyNeverSunBlocked(){ assertFalse(ZombieGuardMath.blocksSunCombustion(true, false, true)); }
 }

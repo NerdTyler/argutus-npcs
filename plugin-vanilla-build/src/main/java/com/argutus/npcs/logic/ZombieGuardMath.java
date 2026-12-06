@@ -55,6 +55,25 @@ public final class ZombieGuardMath {
     }
 
     /**
+     * Tyler's addendum (2026-12-06): "make the zombie thing not
+     * vulnerable to the sun." A turned body awaiting its cure must
+     * not burn up in daylight first — sunlight is the one ignition
+     * source this verdict judges. The manager passes only the
+     * PLAIN combust event here (the sunlight ignition); the
+     * ByBlock (lava, fire blocks) and ByEntity (flaming attacks)
+     * subclasses are different event classes and never reach this
+     * verdict, so fire can still kill a turned NPC — the sun can't.
+     *
+     * @param linkedToRecord  the entity is a managed NPC (entity map or PDC stamp)
+     * @param zombieVillagerBody the entity is a zombie villager (a turned body)
+     * @param plainCombustEvent  the event is the plain sunlight combustion, not a subclass
+     * @return true when the combustion must be cancelled
+     */
+    public static boolean blocksSunCombustion(boolean linkedToRecord, boolean zombieVillagerBody, boolean plainCombustEvent) {
+        return linkedToRecord && zombieVillagerBody && plainCombustEvent;
+    }
+
+    /**
      * @param state       the record's state name
      * @param zombieFound a zombie-villager body carrying the record's identity was found
      * @return a refusal code ("gone" / "not-found"), or null when the cure may proceed
