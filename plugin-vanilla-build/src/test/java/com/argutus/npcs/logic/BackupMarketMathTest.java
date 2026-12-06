@@ -68,4 +68,14 @@ class BackupMarketMathTest {
         assertEquals(0.37, BackupMarketMath.playerSellUnit(0.74, 0.5), EPS);
         assertEquals(1.48, BackupMarketMath.playerBuyUnit(0.74, 2.0), EPS);
     }
+
+    @Test
+    void accessIsPerItemClass() {
+        // §51.7: vanilla items keep the outage-only rule exactly; modded items trade at all times.
+        assertFalse(BackupMarketMath.accessOpen(true, false));
+        assertTrue(BackupMarketMath.accessOpen(true, true));
+        assertTrue(BackupMarketMath.accessOpen(false, false));
+        assertTrue(BackupMarketMath.accessOpen(false, true));
+        assertEquals(BackupMarketMath.accessOpen(true), BackupMarketMath.accessOpen(true, false)); // the door verdict is the vanilla class verdict
+    }
 }

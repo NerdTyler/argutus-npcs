@@ -131,4 +131,63 @@ class PriceBackupStoreTest {
         assertEquals(PriceBackupStore.TRADE_LOG_KEEP, a.tradeLog().size());
         assertEquals(25, a.tradeLog().get(0).balanceAfter(), EPS); // the oldest kept is #25
     }
+
+    // ------------------------------------------------------------ §51.7 (1.5.38): the reference book
+
+    @Test
+    void futureNamespaceResolvesAndPricesEndToEnd() {
+        // A namespace that does not exist anywhere in this codebase or config —
+        // the namespace-agnostic guarantee: it resolves and prices with no
+        // code or config change, starting at the scrap default.
+        PriceBackupStore a = store();
+        a.setReferenceBasis(Map.of(), 1.0);
+        String key = com.argutus.npcs.logic.ItemKeys.keyOf("SomeFutureMod:Widget");
+        assertEquals("somefuturemod:widget", key);
+        assertTrue(a.hasEntry(key));
+        assertEquals(1.0, a.referenceBasis(key), EPS);                    // unlisted -> the scrap default
+        assertEquals(1.0, a.mimicPrice(key), EPS);                        // at the seed, the quote IS the basis
+        assertEquals(PriceBackupStore.REFERENCE_SEED_QTY, a.shadowQty(key), EPS);
+        a.shadowExport(key, 100);                                          // a glut of sales halves the shadow ratio's root
+        assertTrue(a.mimicPrice(key) < 1.0);
+        assertEquals(200, a.shadowQty(key), EPS);
+        a.shadowImport(key, 150);                                          // buys draw it down: scarcity raises the quote back
+        assertEquals(50, a.shadowQty(key), EPS);
+        assertTrue(a.mimicPrice(key) > 1.0);
+        // ...and the whole book survives the persistence round-trip.
+        PriceBackupStore b = store();
+        b.fromMap(a.toMap());
+        assertEquals(a.mimicPrice(key), b.mimicPrice(key), EPS);
+        assertEquals(50, b.shadowQty(key), EPS);
+    }
+
+    @Test
+    void listedReferencePriceBeatsTheScrapDefault() {
+        PriceBackupStore a = store();
+        a.setReferenceBasis(Map.of("somefuturemod:widget", 42.0), 1.0);
+        assertEquals(42.0, a.referenceBasis("somefuturemod:widget"), EPS);
+        assertEquals(42.0, a.mimicPrice("somefuturemod:widget"), EPS);
+        assertEquals(1.0, a.referenceBasis("othermod:unlisted"), EPS);     // any other namespace still lands on scrap
+        assertTrue(a.tradeableKeys().contains("somefuturemod:widget"));
+    }
+
+    @Test
+    void referenceBookIgnoresVanillaKeys() {
+        PriceBackupStore a = store();
+        a.setReferenceBasis(Map.of("minecraft:stone", 99.0, "STONE", 99.0), 1.0);
+        assertNull(a.referenceBasis("STONE"));                             // vanilla is Divinity's business, never this book's
+        assertNull(a.referencePrice("OAK_LOG"));
+        assertNull(a.mimicPrice("OAK_LOG"));                               // no snapshot -> no vanilla quote, as before
+        assertFalse(a.hasEntry("OAK_LOG"));
+    }
+
+    @Test
+    void snapshotItemsAreUntouchedByTheReferenceBook() {
+        PriceBackupStore a = store();
+        a.recordSnapshot(3, oakTable(), 7);
+        a.setReferenceBasis(Map.of("somefuturemod:widget", 42.0), 1.0);
+        assertEquals(0.74, a.mimicPrice("OAK_LOG"), EPS);                  // the snapshot anchor, exact as before
+        assertTrue(a.tradeableKeys().contains("OAK_LOG"));
+        assertTrue(a.tradeableKeys().contains("somefuturemod:widget"));
+        assertEquals(42.0, a.mimicPrice("somefuturemod:widget"), EPS);
+    }
 }

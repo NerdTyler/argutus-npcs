@@ -68,6 +68,16 @@ class PriceMathTest {
     }
 
     @Test
+    void selectionOrderGainsTheReferenceTier() {
+        // §51.7: live → snapshot → reference → null; vanilla items never carry a reference quote.
+        assertEquals(0.74, PriceMath.selectReference(0.74, 0.85, 1.0));
+        assertEquals(0.85, PriceMath.selectReference(null, 0.85, 1.0));
+        assertEquals(1.0, PriceMath.selectReference(null, null, 1.0));
+        assertNull(PriceMath.selectReference(null, null, null));
+        assertEquals(0.85, PriceMath.selectReference(null, 0.85, null)); // the two-arg order, unchanged
+    }
+
+    @Test
     void resyncReseedsToTheAnchor() {
         // After trades moved the shadow, a fresh snapshot reseeds it:
         // shadow := new snapshot qty → price == new snapshot price exactly.

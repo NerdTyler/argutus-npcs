@@ -450,6 +450,10 @@ quests:                            # §M/IA-2 (1.5.36, N-1) — cities give ques
     c5: true
     f1: true
 
+price-backup:                      # §51.7 (1.5.38) — the modded-item reference basis for the backup market (SPEC §51.7)
+  reference-prices: {}             # registry key (modid:item_name) -> reference price for items DivinityEconomy never prices; keys are namespace-agnostic — any non-minecraft registry key works, listed or not
+  default-reference-price: 1.0     # SCRAP value for UNLISTED modded items — deliberately ungenerous: a floor to start from, not a price; the item's shadow book moves its real quote as it trades (selling junk in bulk still runs into the §51 daily sell cap)
+
 director:
   reserve-ratio: 0.25              # player-faction Director reserve floor = max(flat floor, treasury x this)
   reserve-floor: 100               # flat reserve floor component

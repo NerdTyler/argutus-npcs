@@ -6,15 +6,17 @@ Jars: `ArgutusNpcs-1.5.38-vanilla.jar` (Paper 26.3 tree), `ArgutusNpcs-1.5.38-hy
 ## Commits (in order)
 1. `0730bc8` — §76 player companies employ NPCs (item 1)
 2. `2b19075` — §77 zombie immunity & cure + §79 productivity raise (items 2+3)
-3. item 4 commit — §78 player-company Director (this state)
+3. `7bc580f` — §78 player-company Director (item 4)
+4. item 5 commit — §51.7 backup market trades modded items (this state)
 Baseline `2dfe91e` — see "Baseline note" below.
 
 ## Tests
 - Baseline (as received): **1085** per variant, green.
 - After §76: **1113** (+28 `CompanyEmploymentMathTest`).
 - After §77: **1122** (+9 `ZombieGuardMathTest`).
-- Final (§78): **1136 per variant, 0 failures / 0 errors / 0 skipped in BOTH trees** (+14 `PlayerCompanyDirectorMathTest`).
-- Every commit state was suite-verified in the vanilla tree (1085 / 1113 / 1122 / 1136); the final state was suite-verified in both trees. Sources byte-identical across trees except `plugin.yml` version line (pom version stamp also differs: `1.5.38` vs `1.5.38-hybrid1`).
+- After §78: **1136** (+14 `PlayerCompanyDirectorMathTest`).
+- Final (§51.7): **1150 per variant, 0 failures / 0 errors / 0 skipped in BOTH trees** (+14: `ItemKeysTest` 8, `PriceMathTest` +1, `BackupMarketMathTest` +1, `PriceBackupStoreTest` +4).
+- Every commit state was suite-verified in the vanilla tree; the §78 and §51.7 states were suite-verified in both trees. Sources byte-identical across trees except `plugin.yml` version line (pom version stamp also differs: `1.5.38` vs `1.5.38-hybrid1`).
 
 ## Item 1 — §76 player companies employ NPCs
 Files (both trees): `logic/CompanyEmploymentMath.java` (new, pure gate logic), `hook/CompaniesHook.java` (+`removeEmployee` seam), `NpcManager.java` (§76 section: `companyHireCheck`/`companyHire`/`companyFireCheck`/`companyFire`/`companyWorkerCount`/`playerCompanyCeoOf`/`findForCompany` + `hireIntoCompany`/`releaseFromCompany` flip helpers), `gui/NpcHub.java` (Employ/Release buttons, slot 21, two-step arm), `command/NpcCommand.java` (`/npc company hire|fire`, two-step confirm, help, tab completion), `pom.xml` + `plugin.yml` (1.5.38 stamps), `SPEC.md` §76.
@@ -55,3 +57,13 @@ The branch's original baseline commit captured a STALE staged index, not the wor
 
 ## Pre-existing SPEC inconsistency (noted, not fixed)
 §75's header already claims "NPCs 1.5.38 / 1.5.38-hybrid1", but that build lives in the separate `build-1538/` tree (seam-free base). The main trees were 1.5.37 until this bump; per the task instruction the main trees now also stamp 1.5.38, with §76–§79 documenting this build.
+
+## Item 5 — §51.7 backup market trades modded items
+Files (both trees): `logic/ItemKeys.java` (new), `logic/PriceMath.java` (selectReference third tier), `logic/BackupMarketMath.java` (per-class accessOpen), `store/PriceBackupStore.java` (reference book), `NpcManager.java` (reference-basis injection + marketReference wiring), `BackupMarketCommands.java`, `gui/BackupMarketHub.java`, `config.yml` (new `price-backup:` section), `SPEC.md` (§51.7 amendment + §50 pointer).
+- **Identity:** backup-market items key by registry key (`ItemKeys.keyOf`): namespaced ids kept lower-cased; `minecraft:`/bare names bridge to the existing canonical form — vanilla keys, snapshot entries, shadow lines and trade-log lines are byte-identical to before. The codebase had NO prior modded-item handling to mirror (searched: no Material registry-key use anywhere); sell-by-hand takes the key from the held material's `getKey()`.
+- **Namespace-agnostic (hard requirement):** no mod/namespace/item id is named in code or config defaults; the only namespace the code knows is `minecraft` (the bridge). Proven by `PriceBackupStoreTest.futureNamespaceResolvesAndPricesEndToEnd` — fictional `somefuturemod:widget` resolves, prices at the scrap default, moves with trades, and round-trips persistence.
+- **Calibration (Tyler: "keep it realistic until the market keeps up"):** `price-backup.default-reference-price` = **1.0** — a deliberately ungenerous SCRAP value for unlisted modded items, so unpriced junk can't print money (bulk selling still hits the §51 daily sell cap of 400). Listed items (`price-backup.reference-prices`) use their table price. Realism after the start comes from the shadow machinery: each reference item carries its own shadow (seed 100, elasticity 0.5 — constants on PriceBackupStore) and quotes through the same anchored mimic curve as snapshot items; buys are bounded by the reference shadow on hand.
+- **Fallback order:** live → snapshot shadow → reference quote → caller's flat basis (`PriceMath.selectReference` 3-arg; the 2-arg form delegates unchanged). §50's consumers pass canonical vanilla names and are behaviourally untouched (their reference tier is always null).
+- **Access per item class (Tyler: "the modded sells to the backup all the time since divinity isnt using modded items"):** vanilla items keep the outage-only rule exactly; modded items trade at all times. Settlement: Divinity UP → real Vault money (withdraw/deposit; a failed sell deposit returns the items); Divinity DOWN → the §51 ledger. Caps/scales/log identical in both modes. The hub board and tab completion show modded items only while Divinity is live, everything during an outage. The door gate (`gateError`) now opens in both modes; while down it still requires a snapshot OR a reference basis to price against and starts the outage bookkeeping as before.
+- **Config keys for deploy:** the live servers need the new `price-backup:` section (defaults in the repo config: empty table, default 1.0) — the code reads the keys with the same defaults if the section is absent, so a jar-only deploy still behaves (scrap 1.0, empty table).
+- Not touched, per the brief: DivinityEconomy, the live-market path, snapshot items' pricing, the §51 access rule for vanilla items.
