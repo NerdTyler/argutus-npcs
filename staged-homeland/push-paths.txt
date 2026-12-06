@@ -1,0 +1,35 @@
+NPCs 1.5.38 — CITIZEN HOMELAND BONUSES (SPEC §75) — HELD PUSH, DO NOT FIRE WITHOUT TYLER'S TAP.
+
+SOURCE ROOT: /home/hatch/workspace/argutus-npcs/build-1538
+  (NOT the argutus-npcs main tree. Reason: the main tree carries the
+  UNDEPLOYED §74 cross5 seams; live 1.5.37 is the seam-free villagefix
+  build. 1.5.38 was built on a seam-free reconstruction of the live
+  base, verified by an identical 418-class list against the live jars
+  and a green 1082-test baseline. The build tree mirrors the repo
+  layout exactly.)
+
+ORDERING WARNING: this push's NpcManager.java is the SEAM-FREE + §75
+  version. It must fire BEFORE any §74/cross5 push, or the §75 glue
+  must first be ported onto the seamed main tree — otherwise firing
+  it after a cross5 push would overwrite the repo's seamed
+  NpcManager with the seam-free one. FactionsHook.java is
+  deliberately NOT in this path list (the build tree's copy is
+  seam-stripped; the repo must keep the seamed version).
+
+PATHS (13):
+SPEC.md
+plugin-vanilla-build/pom.xml
+plugin-vanilla-build/src/main/resources/plugin.yml
+plugin-vanilla-build/src/main/resources/config.yml
+plugin-vanilla-build/src/main/java/com/argutus/npcs/NpcManager.java
+plugin-vanilla-build/src/main/java/com/argutus/npcs/logic/CitizenHomelandMath.java
+plugin-vanilla-build/src/test/java/com/argutus/npcs/logic/CitizenHomelandMathTest.java
+plugin-hybrid-1.21.1/pom.xml
+plugin-hybrid-1.21.1/src/main/resources/plugin.yml
+plugin-hybrid-1.21.1/src/main/resources/config.yml
+plugin-hybrid-1.21.1/src/main/java/com/argutus/npcs/NpcManager.java
+plugin-hybrid-1.21.1/src/main/java/com/argutus/npcs/logic/CitizenHomelandMath.java
+plugin-hybrid-1.21.1/src/test/java/com/argutus/npcs/logic/CitizenHomelandMathTest.java
+
+FIRE VERBATIM (on Tyler's tap):
+github push-files --owner NerdTyler --repo argutus-npcs --branch main --source-dir /home/hatch/workspace/argutus-npcs/build-1538 --paths-file /tmp/npcs1538-push-paths.nul --message "NPCs 1.5.38: Citizen homeland bonuses (SPEC 75) - Tyler's 'give citizens race bonuses for their citizenship / dont mess with player stuff / make it separate': a separate citizen-side track inside NPCs only (Races and Factions untouched); citizens (faction-owned records) receive their race's homeland bonus inside their own faction's claims at the composition strength read live through the existing FactionsHook (ETHNOSTATE full/state-race-only with the honorary exclusion, DOMINANT half/state-only, MELTING_POT half/all races, fail-closed when the hook or composition is unreadable); half-strength mirrors the player math (additive magnitudes scale linearly, damage factors interpolate - a halving at half strength is a quarter reduction); LIVE: Dwarf ore double-drop and Halfling crop double-drop on real live work only, Orc guard melee multiplier, Human +5% XP analogue on live XP grants, Elf movement-speed attribute sync, Tiefling rebuke for embodied citizens; DORMANT with math pinned: Vampire sunlight factor, Demon water factor, Merfolk dry-out, Treant radius (no citizen substrate exists - named, not invented), Aarakocra no-op; away-work simulation untouched, no economy number moves; built on the seam-free 1.5.37 base (the main tree's undeployed 74 seams are NOT in this build); 1082 -> 1096 tests per variant"

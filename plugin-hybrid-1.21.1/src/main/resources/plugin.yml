@@ -1,0 +1,52 @@
+name: ArgutusNpcs
+version: 1.5.37-hybrid1
+main: com.argutus.npcs.ArgutusNpcs
+api-version: '1.21'
+author: Gord (for Argutus Gaming)
+description: ArgutusNpcs - an addon for ArgutusFactions. Citizens, paid workers, NPC companies, town building and roads. Optional addon - ArgutusFactions runs unchanged without it.
+softdepend: [ArgutusFactions, ArgutusCompanies, ArgutusCore, ArgutusFaith, ArgutusCrown, ArgutusJustice, Vault, DivinityEconomy, ArgutusMmo]
+commands:
+  npc:
+    description: ArgutusNpcs hub - hire and manage citizens & workers
+    usage: /npc [help|hire|list|release|baker|town|factions|project|building|director|spy|merc|standing|payroll|vote|politics|ideology|toggle|daily|transport|route|prisoners|requests|health|season|store|designate|point|bed|zone|chest|recall|fire|road|info|gazette|marry|heir|ambassador|transfers|propose|accept|divorce|dynasty|foster|heraldry]
+    permission: argutusnpcs.use
+  gazette:
+    description: Your faction's NPC bulletin, compiled on demand (never auto-posted)
+    usage: /gazette
+    permission: argutusnpcs.use
+  merc:
+    description: The mercenary board - bands, contracts, sellsword membership, founded bands (SPEC S29)
+    usage: /merc [board|hire|fleet|renew|release|contracts|join|leave|standing|calls|answer|accept-captain|offers|accept|decline|found|band|status|help]
+    permission: argutusnpcs.use
+  town:
+    description: Multiple towns per faction - mayors by government, elections, exploration parties (SPEC S36)
+    usage: /town [list|info|needs|found|rename|annex|village|give|givefood|dissolve|join|assign|mayor|appoint|dismiss|candidates|vote|mandate|mandatecap|store|startproject|upgradeapartment|donate|quest|help]
+    permission: argutusnpcs.use
+  backupmarket:
+    description: Backup market - trade against the price backup while DivinityEconomy is down (SPEC S51)
+    usage: /backupmarket [balance|info|buy|sell]
+    permission: argutusnpcs.use
+    aliases: [bmarket]
+  property:
+    description: Player property - home units on the housing board (SPEC S52)
+    usage: /property [list|board|buy|sell|rent|buyback|info|mine|bnb]
+    permission: argutusnpcs.use
+  invest:
+    description: Development investment - escrow funding for town projects (SPEC S52, company funding S56)
+    usage: /invest [<town> <project> <amount>|company <company> <town> <project> <amount>|info]
+    permission: argutusnpcs.use
+  donate:
+    description: Company donations - a CEO gives company treasury coin to a town, by government law (SPEC S71)
+    usage: /donate [<town> <amount>|company <company> <town> <amount>]
+    permission: argutusnpcs.use
+  union:
+    description: Labour unions - locals, arrears, leader settlement (SPEC S57)
+    usage: /union [info|list|settle]
+    permission: argutusnpcs.use
+permissions:
+  argutusnpcs.use:
+    description: Use /npc
+    default: true
+  argutusnpcs.admin:
+    description: Admin commands (/npc daily)
+    default: op

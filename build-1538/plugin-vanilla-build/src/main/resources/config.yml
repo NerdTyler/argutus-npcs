@@ -1,0 +1,927 @@
+# ArgutusNpcs 1.1.0 - an addon for ArgutusFactions. Every number from SPEC.md lives here.
+# Modules ship ENABLED (Tyler's order for the 1.0.0 deployment); set false to disable a module.
+modules:
+  citizens:
+    enabled: true
+  workers:
+    enabled: true
+
+timezone: "America/Detroit"
+daily-reset-time: "04:00"        # wages/food/upkeep processed here, Detroit time
+
+hooks:                            # §34 (1.4.2) active retry driver for the lazy sibling hooks
+  retry-interval-ticks: 300       # attempt each unconnected hook every ~15s
+  retry-max-attempts: 40          # per-hook budget (~10 min); a hook that never connects is left off, never spun on forever
+
+spawn:                             # §36.7 (1.5.1) spawn safety — an NPC never materialises inside a wall
+  safety-radius: 5                 # blocks searched around a spawn/return target for a safe standing spot
+  grace-seconds: 10                # post-spawn window: suffocation damage cancelled, embedded NPCs nudged out
+
+caps:
+  workers-per-player: 3
+  workers-per-company: 10
+  workers-per-faction: 10
+  citizens-per-faction: 20
+  citizens-per-company: 10
+  npcs-per-server: 80              # hard entity budget for the ThinkPad (SPEC: Performance)
+  npcs-per-chunk: 8
+
+workers:
+  rate-fraction-of-player: 0.28    # workers work at 28% of a player's rate - never equal
+  base-wage-per-day: 25            # before trait/level multipliers
+  hire-fee: 100
+  food-units-per-day: 2            # 1 unit = one bread-equivalent from storage
+  work-radius-blocks: 24           # bounded work zone around the assigned station/claim
+  work-near-owner-blocks: 64       # work only while an owner/member is within this range
+  requires-loaded-chunk: true
+  requires-bed: true
+  unpaid-warning-days: 1
+  unpaid-strike-days: 2
+  unpaid-quit-days: 3
+  level-perk-cap: 10               # perk power caps here; levels past it are prestige only
+  level-max-rate-bonus-percent: 25
+  away-work:                       # §37 self-running NPCs: simulated labor at the daily cycle (04:00)
+    enabled: true                  # master switch — NPCs nobody watched still work, once a day, simulated
+    efficiency: 0.5                # simulated yield = base table x this x level bonus x trait rate
+    builder-blocks-per-day: 200    # per-project daily cap for the remote build pass (NPC factions x0.7 cadence)
+    baker-bread-per-day: 16        # §40 the baker: base daily conversion cap (loaves) before efficiency x level; wheat is drawn 3:1 from real stock
+    yield-farmer: "WHEAT:8,CARROT:4,POTATO:4"   # base daily tables before scaling; blank = built-in table
+    yield-woodcutter: "OAK_LOG:10"
+    yield-fisher: "COD:3,SALMON:2"
+    yield-miner: "COBBLESTONE:12,COAL:3,RAW_IRON:1"
+    yield-digger: "DIRT:12,GRAVEL:3,SAND:3"
+
+citizens:
+  food-units-per-day: 2
+  hire-fee: 50                     # BURNED on hire (sink)
+  daily-wage: 10                   # stipend paid owner -> citizen purse (transfer, SPEC: Money loop)
+  admin-fee-per-day: 1             # BURNED per citizen per day (the loop's standing sink)
+  daily-upkeep: 5                  # legacy foundation key; superseded by daily-wage + admin-fee in the money loop
+  flavor-contract-min-reward: 20
+  flavor-contract-max-reward: 120
+  flavor-contract-treasury-cap-percent: 5   # one contract may not exceed this % of treasury
+
+purse:
+  tax-floor: 250                   # purse balance below this is never taxed (mirrors Factions' 250 player floor)
+  tax-percent-weekly: 10           # weekly tax on the balance ABOVE the floor, paid to the faction treasury
+  spend-fraction-of-income: 0.80   # citizens spend this share of each day's income locally
+  spend-food-percent: 40           # of daily spending: food — credited to the owner's food-storage operator/treasury (audit A-4)
+  spend-goods-percent: 35          # goods — credited to the faction treasury as market purchases (owner fallback, no faction)
+  spend-services-percent: 25       # services at owner desks (returns to owner treasury/company)
+  # A-4 (1.3.2): every spend share is CREDITED on those rails — nothing is
+  # deleted. The loop's true sinks are the admin fee + hire fees only.
+
+# ---- Faction traditions, NPC channel (Factions SPEC traditions addendum;
+# DESIGN DEFAULTS from the addendum — the tradition layer of ModifierStack) ----
+traditions:
+  bountiful-harvest-food-draw-mult: 0.9    # Bountiful Harvest: citizen food draw x0.9
+  bountiful-harvest-plague-mult: 0.75      # Bountiful Harvest: plague outbreak roll -25%
+  hall-of-the-dead-strike-speed-mult: 0.9  # Hall of the Dead: citizen strike-speed x0.9
+  hall-of-the-dead-aura-mult: 1.25         # Hall of the Dead: veteran aura strength +25%
+  archivists-education-mult: 1.15          # Archivists: education leveling speed +15%
+
+citizen-investing:
+  enabled: true                    # citizens may hold company shares (Companies SPEC 19.15, Tyler 2026-11-27)
+  min-purse: 500                   # savings threshold: only the purse ABOVE this is ever invested
+  invest-fraction-of-excess: 0.25  # share of the excess a citizen may spend on shares per day
+  max-shares-per-day: 25           # per-citizen daily purchase cap (Companies' own trade cap also applies)
+  spread-percent: 5                # sizing mirror of Companies' stock-market.spread-percent (Companies enforces the real charge)
+
+labor-pool:
+  company-free-workers: 3          # a company may hire this many NPC workers with no population tie
+  tenancy-fee-per-worker-per-day: 5  # per NPC worker above the free base, paid company -> host faction
+
+population:
+  hamlet-at: 5                     # qualifying citizens = housed + fed + paid, all three
+  town-at: 10
+  city-at: 20
+  hamlet-claim-bonus: 2
+  town-claim-bonus: 5
+  city-claim-bonus: 10
+  town-xp-bonus-percent: 5         # player Skill XP for work in a populated claim (additive, under the +50% global cap)
+  city-xp-bonus-percent: 10
+
+npc-companies:
+  max-per-faction-per-industry: 1
+  max-server: 6
+  auto-approve-all: false          # governments without an auto-rule need leader approval in /npc Town
+  founding-loan: 1000              # from the host faction treasury, recorded as company DEBT (not spawned money)
+  player-first-window-hours: 12    # contracts sit player-only this long before an NPC company may accept
+  bid-discount-percent: 15         # NPC companies bid this much worse than a comparable player bid
+  debt-threshold-days: 3           # treasury below threshold this many consecutive days -> Companies debt flow
+  wind-down-after-debt-days: 6     # ...and this many -> wind down, citizens released
+  rival-wind-down-days: 7          # a player founding the same industry+territory starts this countdown
+  hire-reserve-days: 7             # director only hires with at least this many days of payroll in reserve
+  expand-reserve-days: 14          # director only expands claims with at least this much reserve
+
+building:
+  blocks-per-hour: 120             # builder/hauler placement rate per worker (slow on purpose)
+  skip-window: 64                  # §70: entries one build step may attempt past its last placement — a stock-out pends its entries on the construction bill and the build continues with later payable entries, never halting
+  clear-obstructions: true         # §70: builders clear ordinary blocks players placed in a plan cell (player-provable ones drop at the cell); block entities, bedrock, liquids, other plans' cells and other factions' claims are never touched — those entries pend HELD with the obstruction named. false = those solids pend instead of clearing (still never a permanent skip)
+  max-terrain-delta-blocks: 3      # flattening limit; planner refuses plots needing more
+  max-cut-depth-blocks: 2          # roads/buildings never dig deeper than this
+  queue-per-faction: 1             # build projects run one at a time per owner
+  cancel-mode-default: "stay"      # leadership GUI toggle at project start: "stay" (half-built remains) or "dismantle"
+
+roads:
+  npc-efficiency-bonus-percent: 10 # NPC pathing/worker efficiency on completed roads
+  player-speed-enabled: true       # RESOLVED by §30.11 (Q13): master gate for the GREAT PROJECT road speed benefit only; §20 planner roads stay NPC-only
+  maintenance-money-per-block-per-day: 0.02
+  maintenance-material-per-blocks: 50  # 1 unit of road material per this many blocks, per day
+  decay-days-per-stage: 7          # unmaintained: worn at 7d, path at 14d, gone at 21d
+  max-bridge-length-blocks: 12
+  max-slope-step-blocks: 1
+
+contracts:
+  npc-fallback-window-hours: 24    # no taker for this long -> an NPC company may supply (worse price/speed, SPEC: Logistics)
+  urgency-premium-percent: [0, 15, 35, 60]  # tiers: standard / priority / urgent / desperate, on top of market reference
+  partial-payment-enabled: true    # batches landing in the material chest are paid proportionally from escrow as they land
+  supplier-alerts-opt-in: true     # players opt in per job; alerts match contract type to ArgutusCore job
+
+guards:
+  defensive-only: true
+  leash-radius-blocks: 32          # guards never chase beyond this from their post
+
+atrocity:
+  reparation: 250                  # per civilian kill, charged to the killer, paid to the victim's owner/treasury
+  reparation-window-hours: 1       # repeat kills of the same owner's NPCs inside this window halve reparations (infamy full)
+  infamy-decay-days: 7             # infamy decays 1 point per this many days
+  outlaw-infamy: 3                 # infamy at/above this = OUTLAW
+  outlaw-days: 3                   # outlaw status duration per escalation
+  bounty: 500                      # funded ONLY from the outlaw's seized reparation debt - never spawned
+  outlaw-own-npc-strike-mult: 1.5  # an outlaw's own NPCs strike this much faster
+  war-exemption: false             # declared war does NOT excuse civilian kills by default (Q3 addendum)
+
+dread:
+  threshold: 3                     # stacks above this invert morale (government tolerance shifts it)
+  tyrant-at: 6                     # stacks at/above this = TYRANT (general strike, tiers frozen)
+  quit-chance-per-excess-stack: 0.05  # daily quit probability per NPC per excess stack
+  decay-per-day: 1                 # dread loses this many stacks at each 04:00 reset
+
+death:
+  funeral-cost: 10                 # the ONLY burn in the death-purse waterfall (memorial record)
+  dread-funeral-multiplier: 2.0    # funeral costs double when the owner killed their own
+
+migration:
+  base-chance: 0.5                 # base daily roll for a quit-path NPC to migrate instead of vanishing
+  max-per-faction-per-day: 2       # deterioration bleeds a town over days, never empties overnight
+  settle-cooldown-days: 7          # a migrant cannot migrate again inside this window
+  transit-days: 1                  # IN TRANSIT duration before arrival at the destination
+  thralls-can-flee: false          # Warband thralls excluded from migration unless this opens
+  atrocity-window-days: 3          # civilians killed in a claim within this window push neighbours to roll migration
+  company-relocation-distress-days: 3  # NPC company tenancy relocates after this many distressed days
+
+barks:
+  enabled: true                    # in-game LOCAL flavor speech only - never broadcast, never logged, never bridged (SPEC 24.2)
+  radius-blocks: 24                # only players this close hear a bark
+  max-per-npc-per-day: 3           # frequency cap per NPC
+  chance-per-minute: 0.10          # roll per minute per eligible NPC near a player
+
+tolls:
+  charge-players: true             # players crossing a toll post on a road they don't own pay the posted rate (SPEC 24.5)
+  block-on-unpaid: false           # soft toll: broke travelers pass with a notice - never hard-blocked, no micro-debt
+  company-share-percent: 60        # revenue split when a company holds the road contract (rest to host faction)
+
+fares:
+  cap-road: 10                     # base fare/toll cap unit; mode ladder multiplies it (bridge 1.5x, tunnel 2x, subway 3x)
+
+transport:
+  build-cost-multiplier: { road: 1.0, bridge: 2.0, tunnel: 3.0, subway: 6.0 }   # Tyler's locked ladder (SPEC 24.6)
+  safety-factor: { road: 1.0, bridge: 0.7, tunnel: 0.35, subway: 0.1 }          # hostile-mob engagement, relative
+  maintenance-multiplier: { road: 1.0, bridge: 1.25, tunnel: 1.5, subway: 2.5 }
+  tunnel-blocks-per-hour: 40       # excavation is slower than surface road work
+  tunnel-depth-min-y: -40          # tunnel depth band
+  tunnel-depth-max-below-surface: 8
+  tunnel-bore-width: 2
+  tunnel-bore-height: 3
+  bridge-max-span: { wood: 8, stone: 16, iron: 32 }   # unsupported span per construction tier
+  covert-discovery-base-chance: 0.05  # daily discovery roll base for covert tunnels (scaled by defender guard posts)
+  requests-public: true            # infrastructure requests are public strategy information
+  requests-expiry-days: 7
+  requests-max-open-per-faction: 3
+  upgrade-approval-threshold: 500  # company-proposed inter-road upgrades above this need host-faction approval
+  segment-open-during-works: true  # routes stay open at reduced grade while upgraded
+
+festivals:
+  market-day: SATURDAY             # shared weekly market day (Detroit)
+  market-spend-multiplier: 1.5     # citizen purse spending surge on market day
+  signature-day: SATURDAY          # each government's signature observance shares the weekly rhythm
+
+veterans:
+  elder-at-days: 14                # nameplate title thresholds (days alive + employed)
+  ancient-at-days: 30
+  training-aura-max-percent: 10    # veteran training aura cap for same-owner new hires (inside ModifierStack discipline)
+
+economy:
+  worker-earns-jobs-money: false   # LOCKED: NPC work never pays Jobs money to anyone
+  worker-earns-skill-xp: false     # LOCKED: NPC work never grants Skill XP
+  worker-output-auto-sell: false   # LOCKED: output goes to a storage chest, never auto-sold
+
+performance:
+  ai-tick-interval-ticks: 20       # NPC brain runs at most once per second, staggered
+  inactive-radius-blocks: 48       # beyond nearest player, NPCs idle (no pathfinding)
+
+ambassadors:
+  per-pair-cap: 1            # one ambassador per faction-pair per side
+  free-postings: 1           # foreign postings without a home ministry (EMBASSY in own town)
+  ministry-cap: 6            # postings with a home ministry at Town tier+
+
+dynasty:
+  kin-bonus: 0.15            # THE kin bonus — one value, every consumer (succession, elections, appointments)
+  heir-bonus: 0.25           # the HEIR tier — stronger than kin, still one flat value
+  # BLOODLINE LAW (Tyler 2026-11-27): the bonus is FIXED and EQUAL for every
+  # member of the line, every generation. No compounding, no dilution — there
+  # is deliberately nothing generation-shaped in this config.
+
+marriage:
+  enabled: true
+  plural-cap: 4              # spouses under a PLURAL faith doctrine (before the civil ceiling filter)
+  upbringing-education-start: 10  # children born into a player household start here (upbringing boost — flat, every generation)
+  base-acceptance: 0.55      # proposal acceptance before condition modifiers
+
+education:
+  daily-gain: 2.0            # education points/day for a schooled child (temple school: half)
+  rate-bonus-per-tier: 0.03  # work-rate bonus per schooling tier (inside the 50% cap)
+
+shocks:
+  daily-chance: 0.02         # per faction town per day; 0 disables shocks entirely
+  max-citizen-deaths: 1      # hard cap on citizen deaths from any single shock
+
+npcs:
+  default-enabled: true     # per-faction NPC toggle default (Tyler 2026-11-27)
+  toggle-cooldown-days: 3   # anti-flap: days between toggles per faction
+  winddown-days: 3          # citizens emigrate over this many daily cycles when toggled off
+
+generations:
+  enabled: true
+  child-days: 6                    # days as a child (dependent: eats, no work, no desk)
+  elder-days: 60                   # age in days at which a citizen becomes an elder and retires
+  life-expectancy-days: 90         # base; health moves it (HealthMath)
+  birth-chance-per-day: 0.08       # per eligible housed+fed+stable adult pair
+  child-food-fraction: 0.5         # children eat this fraction of the adult food draw
+  child-tier-weight: 0.5           # children count this much toward population tiers (labor/desks: adults only)
+  pension-fraction-of-wage: 0.4    # elders draw this share of their old wage as a pension (transfer)
+
+seasons:
+  enabled: false                   # TYLER (2026-11-27): built and integrated, but NOT enabled yet.
+                                   # Flip this one key to true to turn seasons on. While false, every
+                                   # seasonal multiplier is exactly 1.0 and no seasonal state advances.
+  days-per-season: 7               # SPRING -> SUMMER -> AUTUMN -> WINTER cycle length
+
+health:
+  drift-per-day: 4                 # health points a citizen drifts toward their baseline each day
+  work-rate-cap-up: 0.10           # health can add at most this much work rate (through ModifierStack caps)
+  work-rate-cap-down: -0.15        # ...and subtract at most this much
+  lifespan-per-health-point: 0.4   # days of life expectancy per health point above/below 50
+
+plague:
+  base-seed-chance: 0.01           # daily outbreak seed roll per town before vectors/propensity
+  vector-bonus-per-arrival: 0.01   # arriving caravans/migrants raise today's seed chance
+  care-cost-per-sick-per-day: 3    # treasury spend per sick citizen when care priority is on
+  quarantine-spread-multiplier: 0.25
+
+prisoners:
+  capture-chance-guard: 0.5        # when a faction's war policy is CAPTURE, a defeated guard is taken this often
+  capture-chance-civilian: 0.7     # civilians are easier to take alive
+  ransom-base: 150                 # ransom = base + per-level x NPC level (a transfer, holder <- origin owner)
+  ransom-per-level: 15
+  escape-chance-per-day: 0.03      # modified by guard coverage; thralls escape less
+  work-rate-fraction: 0.5          # a working prisoner's rate relative to their normal (already-capped) rate
+  jail-days-per-theft: 2           # domestic jail sentence for a caught thief
+
+crime:
+  theft-base-chance: 0.02          # daily, for a crime-prone citizen in hardship
+  smuggler-fine-multiplier: 3      # caught smuggling: fine = toll x this, to the route owner
+  fine-multiplier: 2.0             # caught thief fine = stolen value x this (to the owner)
+
+transport:
+  ship-build-blocks-per-hour: 60   # ship commissioning consumes its bill at this rate
+  toll-player-cooldown-seconds: 60 # a player pays a given route's toll post at most this often
+
+requests:
+  citizen-request-chance-per-day: 0.10  # a citizen with a healthy purse posts a want this often
+  citizen-request-max-reward: 80        # purse-scale cap (SPEC 24.3)
+  citizen-request-expiry-days: 3
+  shadow-scam-fraction: 0.5             # a scammed shadow-board delivery pays only this share
+
+festivals:
+  market-day: SATURDAY             # weekly market day (FestivalCalendar)
+  signature-day: SUNDAY            # per-government signature observances land on this weekday
+
+veterans:
+  aura-min-age-days: 45            # citizens this old are veterans: nameplate title + training aura
+  aura-percent: 5                  # training aura for younger household members (cap +10%)
+  ancient-at-days: 120
+
+# Phase 9 (SPEC SS25): NPC factions + the Faction Director. Locked numbers ship exactly:
+# claim cap ~1/3 of player cap, build cadence x0.7, citizen cap 15, expansion interval 3 days.
+npc-faction:
+  enabled: true
+  seed-count: 2                    # NPC factions seeded on first enable (SEEDED SMALL - they grow, never spawn full-grown)
+  seed-governments: ["monarchy", "collective"]  # governments for the seeds, in order
+  seed-population: 5               # citizens per seed, PLUS the founder (Seedling tier)
+  # §42 (1.5.7): capital-min-distance-blocks (750) and capital-search-tries (40) are GONE.
+  # The capital search is the deterministic site survey under director.seeding below, and
+  # Tyler's 2026-11-28 20:32 ruling removed every founding distance law — a capital may be
+  # founded at any distance from homes and other capitals; only foreign CLAIMS refuse it.
+  # (Live configs still carrying the old keys: they are inert, nothing reads them.)
+  claim-cap-fraction: 0.3333333333333333  # LOCKED: ~1/3 of the player claim cap
+  citizen-cap: 15                  # LOCKED default: NPC-faction citizen cap (player factions use caps.citizens-per-faction)
+  build-cadence-mult: 0.7          # LOCKED: Director competence handicap on build/project cadence
+  bid-penalty-extra: 0.10          # extra bid penalty for NPC-faction companies, on top of the NPC-company penalty
+  expansion-interval-days: 3       # LOCKED default: expansion decisions only every N days
+  reserve-ratio: 0.35              # NPC directors keep larger reserves - cautious, not subsidized
+  food-reserve-days: 5             # food security target (days of food per citizen) before any population push
+  claim-cost: 50                   # treasury cost per Director claim (Factions' founding claim is free)
+  state-company-max: 2             # simultaneous state companies per NPC faction
+
+membership:
+  tenure-per-day: 2                # §25.2 contribution weights (ContributionMath.Weights)
+  tax-per-unit: 0.01               # per unit of taxes/contributions paid (Factions lifetimeContribution record)
+  per-contract: 25                 # per contract completed for the faction (no per-player record in Companies — admin-recorded)
+  per-material-unit: 0.1           # per material unit supplied (supplier-credit — admin-recorded)
+  per-caravan-run: 15              # per caravan/route run (caravan logs are faction-level — admin-recorded)
+  per-defense-action: 20           # per defense action (muster answers not exposed per-player — admin-recorded)
+  member-threshold: 100            # promotion thresholds: points AND minimum tenure, both required
+  officer-threshold: 400
+  leader-threshold: 1200
+  member-min-tenure-days: 3
+  officer-min-tenure-days: 10
+  leader-min-tenure-days: 30
+  demotion-inactivity-days: 30     # demotion ONLY for atrocity/outlaw or this inactivity — never arbitrary
+  expulsion-insider-dread: 3       # insider Dread at which citizens may call an expulsion ballot (§25.6)
+  regency-days: 14                 # §25.5: graduated leader inactive this long -> REGENCY (claims frozen, no wars)
+  graduation-claim-lift-per-day: 0.02  # §25.4: claim-cap fraction lifts toward 1.0 at this rate after graduation
+
+politics:
+  player-vote-window-hours: 36     # §25.10 ballot window; a ballot ALWAYS spans at least one daily reset
+  republic-election-days: 14       # scheduled leadership intervals (§25.9 cadence targets)
+  collective-assembly-days: 14
+  junta-council-days: 7
+  coup-chance-multiplier: 1.0      # coups stay RARE: base rates are per-government in PoliticsMath
+  coup-government-shift-allowed: true  # a successful military coup may shift government within the allowed set (Republic->Junta)
+  warband-challenge-chance: 0.15   # daily chance of a challenge after a lost war / high Dread
+  split-meter-threshold: 0.75      # civil-war split meter crossing -> SPLIT
+  civil-war-splinter-fraction: 0.4 # share of citizens the splinter takes (claims take 75% of that share, edge only)
+  rebel-camp-days: 10              # server NPC-faction cap full -> rebel camp: this long to win independence or dissolve
+  max-npc-factions: 6              # server NPC-faction cap pool (splinters draw from it)
+  war-exhaustion-per-day: 0.05     # civil-war exhaustion growth; peace chance rises with it
+  diplomacy-chance-per-day: 0.10   # daily chance the Director evaluates an alliance
+  alliance-score-threshold: 30     # PoliticsMath.diplomacyScore needed to propose/accept
+  full-pact-score-threshold: 70    # FULL PACT (offensive participation) needs this + compatible governments
+  support-attribution-chance: 0.25 # "support opposition" funding: chance the money trail is attributed (grievance)
+
+ideology:
+  passive-drift-percent: 0.15      # §26 daily passive border/route drift (% points before vectors/susceptibility)
+  campaign-drift-percent: 0.6      # funded campaign base drift (% points before boost/channel/defenses)
+  campaign-boost: 1.5              # campaign boost factor over passive drift
+  campaign-cost-per-citizen: 1.5   # campaign daily cost scales with TARGET population...
+  campaign-cost-per-100-blocks: 2  # ...and with distance to the target
+  # Government push/resistance, the distance matrix and stage thresholds (10/25/40/60) are LOCKED
+  # in IdeologyPressure (tested); susceptibility reads live unpaid/hungry/Dread records.
+
+espionage:
+  enabled: true                    # §25.11 citizen-agent networks (politics/ideology/faith/Crown consume this layer)
+  worker-after-days: 7             # cover deepening: RESIDENT -> WORKER after this many days planted
+  officer-after-days: 21           # ... -> OFFICER (desk) after this many days
+  observe-deepen-bonus-days: 1     # OBSERVE missions deepen cover faster (+days of depth per day)
+  fog-width-resident: 25           # Crown §C3 contract: espionageFogWidth per effective access level
+  fog-width-worker: 15
+  fog-width-officer: 7
+  band-percent-worker: 0.30        # report accuracy bands (fraction of the true value); RESIDENT public facts are exact
+  band-percent-officer: 0.15
+  band-decay-fraction-per-day: 0.05 # stale reports DECAY: band widens by this fraction of its width per day of age
+  report-stale-days: 7             # reports older than this are marked STALE
+  report-retention-days: 30        # reports are pruned past this age
+  report-cooldown-days: 1          # on-demand report pulls (/npc spy report) per handler->target
+  exposure-observe: 0.02           # daily exposure risk per mission (scaled by target guard staffing)
+  exposure-steal-funds: 0.10
+  exposure-steal-documents: 0.08
+  exposure-sabotage: 0.15
+  exposure-boost: 0.06
+  exposure-per-guard: 0.01         # each posted guard in the target raises exposure by this fraction
+  turned-chance: 0.35              # a caught spy is TURNED (double agent, false reports) instead of exposed
+  justice-offense: espionage       # offense id written to ArgutusJustice on exposure (lands only where the target's law code carries the article)
+  steal-percent: 0.02              # STEAL FUNDS: fraction of target treasury per day — a TRANSFER, ledgered, never a faucet
+  steal-cap: 200                   # ... hard-capped per day
+  steal-attribution-chance: 0.25   # chance a theft is attributed (grievance)
+  sabotage-percent: 0.10           # SABOTAGE: fraction of target stockpile destroyed per day — BOUNDED
+  sabotage-cap-items: 64           # ... hard cap in items per day (fire losses share this cap)
+  sabotage-fire-chance: 0.20       # fire-risk roll on a successful sabotage
+  boost-drift-percent: 0.4         # BOOST: daily ideology drift (% points) the agent pushes into the target
+  boost-bonus-per-depth: 0.25      # ... scaled by cover depth (the agent is the §26 campaign channel + amplifier)
+  faith-convert-chance: 0.10       # BOOST faith pressure: daily chance the agent's faith takes root in one neighbor
+  sweep-base-per-staff: 0.04       # counter-intelligence sweeps: catch chance per guard/investigator on staff
+  sweep-catch-cap: 0.85            # ... hard cap
+  technocracy-surveillance-mult: 1.5  # Technocracy surveillance: sweep efficiency multiplier
+  fascist-loyalty-bonus: 0.10      # Fascist National Unity: citizen-loyalty exposure bonus added to sweep catch chance
+  support-attribution-agent-mult: 0.5 # a WORKER+ agent inside the target halves "support opposition" attribution risk (§25.9 seam)
+
+quests:                            # §M/IA-2 (1.5.36, N-1) — cities give quests: the Director posts needs-driven
+                                   # quest families onto the Companies board (ArgutusMmo judges objectives and
+                                   # pays class XP); the ruler may commission manually. Rewards are escrow from
+                                   # the TOWN treasury at posting. All numbers are design defaults (MMO S10).
+  enabled: true                    # master switch for quest posting (Director + ruler)
+  director-posting: true           # the Director's autonomous needs-driven pass (ruler posting unaffected)
+  expiry-hours: 72                 # board expiry for quest contracts (§50.1's 72h discipline)
+  reward-c1: 100                   # per-family Director/ruler-default rewards (the module's IA-5 caps bind: 1000/quest)
+  reward-c2: 150
+  reward-c3: 120
+  reward-c4: 200
+  reward-c5: 200
+  reward-f1: 200
+  c1-item: "PAPER"                 # C1 supply-the-house: flavour-scale stock item (bandages for the hospital)
+  c1-food-item: "BREAD"            # C1 when the need is food-days: the food item instead
+  c1-amount: 16                    # C1 quantity — a single stack family at flavour scale, never procurement
+  c1-stock-need-on-injury: true    # injuries raise a hospital stock need (C1) alongside the C2 threat read
+  c2-radius: 48                    # C2 clear-the-threat: hostile kills counted within this radius of the town centre
+  c2-count: 12                     # C2 kill count
+  c3-radius: 16                    # C3 guard-the-post: presence radius around the post point (the town centre)
+  c4-radius: 32                    # C4 escort-the-pilgrim: the escort must be within this radius at arrival
+  f1-count: 3                      # F1 war service: credited enemy kills (poster = the NPC faction at war)
+  c5-boss-id: ""                   # C5 boss bounty: the designated site boss id; blank = none designated.
+                                   # C5 posts ONLY when ArgutusMmo.encounterSourceExists(boss-id) answers true
+                                   # (honest dormant: no encounter sources exist yet, so C5 posts nothing).
+  families:                        # per-family toggles
+    c1: true
+    c2: true
+    c3: true
+    c4: true
+    c5: true
+    f1: true
+
+director:
+  reserve-ratio: 0.25              # player-faction Director reserve floor = max(flat floor, treasury x this)
+  reserve-floor: 100               # flat reserve floor component
+  food-reserve-days: 5             # steward food-chest top-up target (days)
+  food-unit-price: 2               # reference price per food unit on Director buy contracts
+  material-contract-cap: 200       # per-contract cap for Director material buy contracts
+  # §50 (1.5.15) Director trade — deadline imports + surplus sales, priced from DivinityEconomy's
+  # market (live → daily snapshot shadow → flat 2.0/unit basis, per item).
+  procure-after-days: 2            # a Director material buy contract still unfilled after this many days gets its remainder imported
+  import-price-mult: 1.5           # import unit price = max(this × market price, the contract's own unit price) — never cheaper than the contract it replaces
+  export-price-mult: 0.5           # surplus export unit price = this × market price (flat basis when unpriced)
+  surplus-buffer-pct: 25           # surplus = stock − reserved project bills − this % of the reserved qty (rounded up); the food chest is never touched
+  price-backup-days: 7             # rolling retention of the daily DivinityEconomy price snapshots (the §50 fallback + §51 backup market source)
+  # §55 (1.5.17) Director decision cadence, §59 (1.5.18) cadence II — Tyler's rulings: "Decisions
+  # every 6 hours" (§55), superseded an hour later by "let the npc director make more decisions
+  # more often" (§59): the default is now HOURLY. Decisions-only Director passes fire at these
+  # Detroit hours (the 04:00 full cycle is separate, unchanged, and carries the day's own
+  # decisions family itself — hour 4 in this list is ignored). Each slot fires once per day; a
+  # slot missed while the server was down catches up on the next tick. Daily budget caps bind
+  # across ALL passes combined (the spent/sold ledgers reset only at the 04:00 cycle) — the
+  # Director may act hourly but may not spend more per day. Trim this list to dial a server back.
+  decision-pass-hours: [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
+  # §51 (1.5.15) Backup market — player access to the price backup, open only while DivinityEconomy is down.
+  backup-market-daily-sell-cap: 400  # max ledger credit one player can earn selling into the backup per day (the Director's daily scale)
+  backup-market-max-qty: 640         # per-trade quantity cap on backup market buys and sells
+  # §52 (1.5.15) Player property & development investment.
+  citizen-sell-purse-threshold: 20   # a citizen-owner with a purse below this lists their unit for sale at the daily cycle
+  citizen-sell-premium: 1.25         # citizen units list at appraisal × this (town units list at appraisal)
+  citizen-sell-chance: 0.05          # daily chance a non-poor citizen-owner lists anyway when the town has spare bed capacity (seeded roll)
+  rent-per-day: 2                    # daily rent an occupied unit's tenant citizen pays its owner / the asset pool
+  invest-max-share: 0.49             # cap on investors' total share of an asset's income
+  invest-roi-cap-mult: 1.5           # a position retires when its total returned reaches principal × this
+  # §53 (1.5.16) Government rent policy — owner-set rent under per-government landlord law, keyed on
+  # the TOWN's government (lowercase ids). Modes: FREE (owner sets, sanity cap), CAPPED (owner sets
+  # up to cap), SOCIALIZED (fixed 1/day, all to the town pool — owners cannot set), UNENFORCEABLE
+  # (no rent is ever collected), FORMULA (rent = max(1, round(appraisal × rent-formula-rate)) —
+  # owners cannot set). tax-percent skims PLAYER landlords' receipts to the town treasury (citizen
+  # landlords exempt in v1; the town asset-pool route is never taxed).
+  rent-eviction-cycles: 3            # consecutive zero-payment rent cycles before the Director rehomes the tenant into a free town unit (≤0 disables)
+  rent-formula-rate: 0.02            # technocracy FORMULA rent rate against the unit's appraisal
+  rent-policy:
+    republic:    { mode: FREE,          cap: 10, tax-percent: 0 }
+    fascist:     { mode: CAPPED,        cap: 4,  tax-percent: 0 }
+    monarchy:    { mode: CAPPED,        cap: 4,  tax-percent: 25 }
+    theocracy:   { mode: CAPPED,        cap: 2,  tax-percent: 0 }
+    collective:  { mode: SOCIALIZED,    cap: 0,  tax-percent: 0 }
+    oligarchy:   { mode: FREE,          cap: 10, tax-percent: 10 }
+    anarchist:   { mode: UNENFORCEABLE, cap: 0,  tax-percent: 0 }
+    warband:     { mode: CAPPED,        cap: 6,  tax-percent: 0 }
+    junta:       { mode: CAPPED,        cap: 3,  tax-percent: 0 }
+    feudal:      { mode: CAPPED,        cap: 4,  tax-percent: 25 }
+    technocracy: { mode: FORMULA,       cap: 0,  tax-percent: 0 }
+  # §71 (1.5.34) Company donations — posture/landing/credit per government (DonationPolicyMath's
+  # table is the fallback; these keys override key-by-key). Assessments are weekly, % of treasury
+  # above the floor, capped at cap-pct of treasury. Collective is the surplus sweep (100% above
+  # its 250 operating floor, landing in the town pool); anarchist gifts land in the pool and keep
+  # NO roll. Auto-debit exists only for collective + technocracy (Companies' stateLevy seam).
+  donation-policy:
+    fascist:     { posture: COMPELLED,  assess-pct: 5,   floor: 500, cap-pct: 10,  landing: TREASURY, credit: STATE_ABSORBED }
+    collective:  { posture: COMPELLED,  assess-pct: 100, floor: 250, cap-pct: 100, landing: POOL,     credit: COLLECTIVE }
+    junta:       { posture: EXPECTED,   assess-pct: 5,   floor: 500, cap-pct: 10,  landing: TREASURY, credit: COUNCIL_BOOK }
+    monarchy:    { posture: ENCOURAGED, assess-pct: 0,   floor: 500, cap-pct: 10,  landing: TREASURY, credit: PERSONAL }
+    theocracy:   { posture: EXPECTED,   assess-pct: 2,   floor: 500, cap-pct: 10,  landing: TREASURY, credit: TEMPLE }
+    republic:    { posture: VOLUNTARY,  assess-pct: 0,   floor: 500, cap-pct: 10,  landing: TREASURY, credit: PUBLIC }
+    oligarchy:   { posture: VOLUNTARY,  assess-pct: 0,   floor: 500, cap-pct: 10,  landing: TREASURY, credit: RANKED }
+    feudal:      { posture: EXPECTED,   assess-pct: 0,   floor: 500, cap-pct: 10,  landing: TREASURY, credit: LOYALTY }
+    technocracy: { posture: EXPECTED,   assess-pct: 3,   floor: 500, cap-pct: 10,  landing: TREASURY, credit: DATA }
+    warband:     { posture: VOLUNTARY,  assess-pct: 0,   floor: 500, cap-pct: 10,  landing: TREASURY, credit: ANNOUNCED }
+    anarchist:   { posture: VOLUNTARY,  assess-pct: 0,   floor: 500, cap-pct: 10,  landing: POOL,     credit: NONE }
+  # §72 (1.5.34) Contribution log + loyalty bonuses — goods deposited into a town's designated
+  # stores book at DEPOSIT-TIME market value (live price → daily snapshot shadow; unpriced books
+  # 0 and still logs), netted per (faction, giver, material) by the high-water rule so the same
+  # goods can never be given twice, with a credited-value cap per giver per faction per day as
+  # backstop (coin gifts via /town donate are exempt — coin cannot cycle). The weekly bonus beat
+  # pays contributors rate% of their unbonused value (flat 10 — Tyler's settled Q2; the bend is
+  # eligibility / destination / the Theocracy adherent split), pool-capped at pool-cap-pct of
+  # (treasury − reserve floor), deferring WHOLE when over the pool, and suspended entirely while
+  # the §65.5 runway (sustainability-runway-days) is short. Anarchist keeps NO standing.
+  contribution:
+    daily-value-cap: 500       # §72.5 backstop: max credited GOODS value per giver per faction per day
+  loyalty-bonus:
+    pool-cap-pct: 10           # §72.8: one beat pays at most this % of (treasury − reserve floor)
+    min-unbonused: 50          # §72.6: gratitude is not paid in dust
+    republic:    { rate: 10, eligibility: EVERYONE,     destination: COIN, adherent-split: false }
+    fascist:     { rate: 10, eligibility: MEMBERS_ONLY, destination: COIN, adherent-split: false }
+    monarchy:    { rate: 10, eligibility: EVERYONE,     destination: COIN, adherent-split: false }
+    theocracy:   { rate: 10, eligibility: EVERYONE,     destination: COIN, adherent-split: true }
+    collective:  { rate: 10, eligibility: EVERYONE,     destination: POOL, adherent-split: false }
+    oligarchy:   { rate: 10, eligibility: EVERYONE,     destination: COIN, adherent-split: false }
+    anarchist:   { rate: 0,  eligibility: NONE,         destination: NONE, adherent-split: false }
+    warband:     { rate: 10, eligibility: EVERYONE,     destination: COIN, adherent-split: false }
+    junta:       { rate: 10, eligibility: MEMBERS_ONLY, destination: COIN, adherent-split: false }
+    feudal:      { rate: 10, eligibility: EVERYONE,     destination: COIN, adherent-split: false }
+    technocracy: { rate: 10, eligibility: EVERYONE,     destination: COIN, adherent-split: false }
+  # §56 (1.5.18) Industry engine — Tyler's orders 2026-11-29 12:38–12:43 + the 12:54 amendment.
+  # Staffed town industries produce real output daily into a stock ledger; the stock feeds the
+  # town's chests (food in full; materials up to the reserved-bills + surplus-buffer band), and
+  # the sales beat sells the rest in tranches: DivinityEconomy live at its own sell valuation
+  # (quantity registered — the market adjusts), or the §51 shadow export while Divinity is down.
+  industry-output-per-worker: 28   # units of output per staffed worker per daily cycle (§65, 1.5.23: was 8 — at ~0.55/unit a worker grossed ≈4.4/day against a 25/day wage; 28 is a full NPC workday, still far below a player's gathering rate; the §65 gov production multiplier rides on top)
+  sustainability-runway-days: 30   # §65 (1.5.23): when the treasury's runway (days of net citizen burn in hand, SustainabilityMath) falls below this, the Director defends the income base — food/housing/jobs/state companies run, recruitment/territory/institutions pause until the buffer rebuilds. 0 disables the gate
+  industry-output:                 # the output item per industry (baker §40's wheat→bread chain is separate and unchanged)
+    farmer: WHEAT
+    bakery: BREAD
+    fisher: COD
+    hunter: BEEF
+    miner: COBBLESTONE
+    woodcutter: OAK_LOG
+    digger: GRAVEL
+  # §56.3 Market-health guardrails — Tyler 12:41 "Dont let them zero out", per-government as
+  # amended 12:54 ("fun to the max"): floors dropped, the spread widened — a loose government
+  # can crash an item to 25% of day-start in a day, and the anchor resets daily so a glut
+  # compounds. The UNIVERSAL floor clamp (25% of day-start) is NOT configurable away: a config
+  # floor below 25 is read as 25. Caps are % of the item's day-start quantity per day.
+  # §65 AMENDMENT (1.5.23): fascist/collective cap-pct 2 → 4 (see MarketPolicyMath) — at 2% a
+  # disciplined capital could not sell one day's honest production in a mid-size market; the
+  # 70% floors, the universal floor and the 15% global ceiling above are unchanged.
+  market-global-cap-pct: 15        # cross-faction ceiling: ALL NPC industry combined sells at most this % of an item's day-start quantity per day
+  market-policy:
+    fascist:     { floor-pct: 70, cap-pct: 4 }
+    collective:  { floor-pct: 70, cap-pct: 4 }
+    technocracy: { floor-pct: 60, cap-pct: 0 }   # cap is DYNAMIC for technocracy: round(2 + 6×elasticity), clamped 3–8
+    junta:       { floor-pct: 50, cap-pct: 4 }
+    monarchy:    { floor-pct: 50, cap-pct: 4 }
+    theocracy:   { floor-pct: 50, cap-pct: 4 }
+    feudal:      { floor-pct: 40, cap-pct: 5 }
+    republic:    { floor-pct: 30, cap-pct: 8 }
+    warband:     { floor-pct: 25, cap-pct: 8 }    # + burst pacing: warband sells ONLY at the 04:00 and 16:00 passes
+    oligarchy:   { floor-pct: 25, cap-pct: 12 }
+    anarchist:   { floor-pct: 25, cap-pct: 8 }    # cap applied PER TOWN (no faction coordination)
+  # §57 (1.5.18) Labour unions — "Allow unions to form if gov type allows" (12:38). Modes:
+  # FULL (independent, strike) · STATE (collective: premium split half wages/half pool, no
+  # strike) · COUNCIL (technocracy: premium floats 10 + 20 × profitable-days fraction, strike)
+  # · GUILD (theocracy: no strike, arrears flag + 1/day tithe) · CHARTERED (premium, strike;
+  # feudal adds a charter fee + 5-worker floor) · WEAK (oligarchy) · SYNDICATE (fascist: no
+  # local ever — a standing base × 1.10 wage floor instead) · BANNED (junta: suppressed,
+  # logged) · NONE (warband).
+  union-min-workers: 3             # staffed citizens a town industry needs before a local can form
+  union-purse-threshold: 15        # formation trigger: average member purse below this
+  union-form-chance: 0.1           # formation trigger: seeded daily chance when merely eligible
+  union-dues-pct: 5                # dues: this % of a member's daily wage routes to the local's fund
+  union-strike-days: 2             # consecutive premium-arrears days before a strike (where the law allows striking)
+  union-charter-fee: 50            # feudal charter: one-time fee from the founding members' purses, pro-rata, to the treasury
+  union-charter-min-workers: 5     # feudal charter: founding membership floor
+  union-policy:
+    republic:    { mode: FULL,       premium-pct: 25 }
+    anarchist:   { mode: FULL,       premium-pct: 35 }
+    collective:  { mode: STATE,      premium-pct: 15 }
+    technocracy: { mode: COUNCIL,    premium-pct: 0 }
+    theocracy:   { mode: GUILD,      premium-pct: 15 }
+    monarchy:    { mode: CHARTERED,  premium-pct: 20 }
+    feudal:      { mode: CHARTERED,  premium-pct: 20 }
+    oligarchy:   { mode: WEAK,       premium-pct: 10 }
+    fascist:     { mode: SYNDICATE,  premium-pct: 0 }
+    junta:       { mode: BANNED,     premium-pct: 0 }
+    warband:     { mode: NONE,       premium-pct: 0 }
+  # §58 (1.5.18) Inter-town requisition — Tyler 13:06 "they can pull from the other cities if
+  # needed and the cities get compensated", terms per government per his 13:08 ruling. A needy
+  # town pulls real goods chest-to-chest from a sister town (same faction only) whose surplus
+  # clears its own bills + buffer; the treasury compensates the supplier's §52 asset pool at
+  # the §50 price layer × comp-pct. Anarchist (mode NONE) never requisitions.
+  requisition-enabled: true
+  requisition-food-days: 3         # a town below this many food-days on hand may requisition food
+  requisition-policy:
+    collective:  { mode: FREE_FLOW, comp-pct: 0,   buffer-pct: 10 }
+    fascist:     { mode: COMMANDED, comp-pct: 0,   buffer-pct: 10 }
+    junta:       { mode: COMMANDED, comp-pct: 0,   buffer-pct: 10 }
+    warband:     { mode: COMMANDED, comp-pct: 0,   buffer-pct: 0 }
+    feudal:      { mode: COMMANDED, comp-pct: 25,  buffer-pct: 25 }
+    monarchy:    { mode: COMMANDED, comp-pct: 50,  buffer-pct: 25 }
+    theocracy:   { mode: COMMANDED, comp-pct: 0,   buffer-pct: 25 }
+    republic:    { mode: MARKET,    comp-pct: 100, buffer-pct: 40 }
+    oligarchy:   { mode: MARKET,    comp-pct: 100, buffer-pct: 30 }
+    technocracy: { mode: MARKET,    comp-pct: 100, buffer-pct: 15 }
+    anarchist:   { mode: NONE,      comp-pct: 0,   buffer-pct: 0 }
+  # §60 (1.5.19) Citizen maintenance — Tyler 13:14–13:16 "will the npcs maintain the claimed
+  # chunks" → citizens do the work → "go". Completed BUILDING projects are scanned against
+  # their recorded block maps on the Director surfaces (daily + §59 passes; loaded chunks
+  # only — unloaded buildings are skipped, never simulated), and the town's own crew
+  # (BUILDER first, else any employed citizen) restores recorded blocks from the town
+  # material chest at build pace. Only recorded blocks are ever restored; a spot occupied
+  # by a different solid block is reported altered and never touched.
+  maintenance-enabled: true
+  maintenance-scan-cap: 2048       # recorded blocks one building scan may examine per pass (round-robin across passes)
+  online-pause-threshold: 100      # leader online+active: steward/viceroy pauses single actions above this cost
+  autoplot-search-radius-blocks: 66  # §25.7 amendment: SUPERSEDED by §47 (1.5.12) — the auto-plot survey now derives candidates from ALL owned claims; this key is inert
+  autoplot-max-candidates: 600     # §47 (1.5.12): bound on in-claim auto-plot candidates sampled per pass (nearest-to-HQ first)
+  autoplot-claim-fallback: true    # §47 (1.5.12): when no in-claim plot passes, the Director may claim the nearest suitable unclaimed plot footprint (mandate/budget discipline as any claim buy; VICEROY-gated by auto-plot itself)
+  autochest-search-radius-blocks: 66  # §25.7 amendment extension: VICEROY + leader opt-in auto-chest survey radius around HQ (existing chests in owned claims only; never places a chest, never overrides a designation)
+  seeding:                         # §42 (1.5.7): the SITE SURVEY — how NPC-faction capitals (Phase 9) and NPC town founding (§36) find land
+    site-search-max-radius: 2000   # the spiral survey walks outward from the search center to this radius, then wraps
+    site-search-step-blocks: 48    # distance between neighbouring candidate plot centers on the spiral
+    candidates-per-cycle: 120      # candidates evaluated per daily cycle; the persisted cursor resumes the walk next cycle
+    chunk-generation-budget: 25    # NEW chunks the survey may generate per daily cycle, candidate plots only — the perf bound (daily cycle only, never the tick loop)
+  terraform:                       # §35 (1.4.3): NPC site prep — fell trees + flatten terrain SLIGHTLY at project starts, own claims only, player builds untouchable
+    enabled: true                  # global master switch (the per-faction leader switch is /npc director terraform, default ON)
+    max-height-delta: 3            # "slightly": max vertical adjustment per column (± blocks); a column needing more is left exactly as-is
+    registry-check: true           # protection layer (a): ArgutusCore placed-block registry — a recorded player-placed block is NEVER touched
+    seed-check: true               # protection layer (b): seed-diff regeneration oracle — a block that differs from natural generation is protected; may be off for performance (registry then carries protection alone)
+    seed-cache-chunks: 64          # regenerated chunk snapshots cached per world (LRU)
+    clear-leaves: true             # felled trees lose their leaves too (no drops); false leaves them to decay
+    fill-material: DIRT            # fill material — DIRT or STONE only
+    max-blocks-per-prep: 2048      # hard safety bound on blocks changed in one plot prep; the rest is left as-is
+    road-max-columns: 512          # road corridors: at most this many columns surveyed/prepped per road (the grade line still covers the whole road)
+    whitelist:                     # the ONLY materials site prep may remove (natural terrain; crafted blocks, containers, ores, bedrock and liquids are never touched regardless)
+      - DIRT
+      - GRASS_BLOCK
+      - COARSE_DIRT
+      - PODZOL
+      - ROOTED_DIRT
+      - MUD
+      - SAND
+      - RED_SAND
+      - GRAVEL
+      - CLAY
+      - STONE
+      - ANDESITE
+      - DIORITE
+      - GRANITE
+      - DEEPSLATE
+      - COBBLE_DEEPSLATE
+      - SNOW
+      - SNOW_BLOCK
+      - ICE
+      - TERRACOTTA
+      - WHITE_TERRACOTTA
+      - ORANGE_TERRACOTTA
+      - MAGENTA_TERRACOTTA
+      - LIGHT_BLUE_TERRACOTTA
+      - YELLOW_TERRACOTTA
+      - LIME_TERRACOTTA
+      - PINK_TERRACOTTA
+      - GRAY_TERRACOTTA
+      - LIGHT_GRAY_TERRACOTTA
+      - CYAN_TERRACOTTA
+      - PURPLE_TERRACOTTA
+      - BLUE_TERRACOTTA
+      - BROWN_TERRACOTTA
+      - GREEN_TERRACOTTA
+      - RED_TERRACOTTA
+      - BLACK_TERRACOTTA
+      - OAK_LOG
+      - SPRUCE_LOG
+      - BIRCH_LOG
+      - JUNGLE_LOG
+      - ACACIA_LOG
+      - DARK_OAK_LOG
+      - MANGROVE_LOG
+      - CHERRY_LOG
+      - PALE_OAK_LOG
+      - OAK_LEAVES
+      - SPRUCE_LEAVES
+      - BIRCH_LEAVES
+      - JUNGLE_LEAVES
+      - ACACIA_LEAVES
+      - DARK_OAK_LEAVES
+      - MANGROVE_LEAVES
+      - CHERRY_LEAVES
+      - PALE_OAK_LEAVES
+      - AZALEA_LEAVES
+      - FLOWERING_AZALEA_LEAVES
+  default-daily-budget-cap: 500    # leader-settable in the Director panel; the Director NEVER overspends it
+  default-action-cap: 250
+  state-company-budget-cap: 1000   # per-founding budget cap for state companies (SS25.8)
+
+mercenaries:
+  fleet:
+    sea-service-days: 10
+    hull-day-rate: 15
+    naval-seed-share: 0.25
+  enabled: true                    # S29 mercenaries: bands, the board, contract law, membership, founded bands
+  seed-band-count: 3               # NPC bands seeded at Phase 9 enable (generated veteran captains + rosters)
+  max-bands: 8                     # live bands ceiling; new bands form from discharged veterans + deserters below it
+  roster-floor: 3                  # bandViability floor: below this many swords (citizens + sellswords) a band dissolves
+  size-skirmish-max: 8             # size bands (posted, with the exact count public): Skirmish <= this
+  size-company-max: 20             # Company <= this; above = Legion-scale
+  roster-cap-skirmish: 12          # per-band roster caps by size band (S29.10: these bind bands, NOT caps.citizens-per-company)
+  roster-cap-company: 24
+  roster-cap-legion: 40
+  server-band-population-cap: 60   # total band population (contracted or not) against the citizen economy (S29.3)
+  base-wage-per-soldier-day: 10    # before rank weight x quality multiplier x captain premium (MercenaryMath.quote)
+  quality-multiplier-max: 0.5      # quality 100 adds up to +50% to the wage
+  captain-multiplier-per-rank: 0.02 # captain premium per ladder rank above RECRUIT
+  signing-fraction: 0.25           # DESIGN DEFAULT awaiting the balance audit - NOT a locked call (S29.3): fraction of term wages paid up front
+  hirer-strength-fraction: 0.5     # DESIGN DEFAULT awaiting the balance audit - NOT locked: merc effective strength <= this x hirer's own muster strength
+  population-fraction: 0.5         # merc strength also <= this x population x population-strength-per-head
+  population-strength-per-head: 1.0
+  server-contracted-strength-cap: 500 # server-wide contracted mercenary strength cap (S29.3)
+  bodyguard-cap: 4                 # personal bodyguard detachment cap - outside war-host math entirely (S29.3)
+  retainer-fraction: 0.25          # between contracts: roster/member pay at this fraction of the rate (board states it in advance)
+  exhaustion-casualty-weight: 0.25 # DESIGN DEFAULT awaiting the balance audit - NOT locked: Crown exhaustion weight of a mercenary casualty vs a citizen soldier (S29.7)
+  employer-start-reputation: 50    # a new employer's mechanical reputation (0..100)
+  employer-reputation-floor: 20    # below this, bands REFUSE the signature outright - reason shown (S29.2)
+  release-fee-fraction: 0.5        # early release fee = this fraction of the wages remaining in the term
+  renewal-window-days: 2           # renewal re-quotes inside this window before expiry
+  chronicle-contract-value-threshold: 5000 # contracts at/above this total enter the Annals (S29.7)
+  call-skip-standing-cost: 10      # standing lost per skipped call (S29.6)
+  call-skip-discharge-threshold: 3 # missed calls that make a pattern = discharge (a record, not a punishment)
+  captain-absence-days: 7          # player-captain inactivity before the senior veteran holds the band as acting captain
+  founding-fee: 500                # S29.10 founding charter fee (Companies S1 pattern), burned
+  min-founding-roster: 2           # founder + this many citizen soldiers recruited at founding; below the floor a charter never activates
+  officer-rank: CAPTAIN            # ladder rank at/above which a roster member is an OFFICER (deposition board)
+  depose-cooldown-days: 7          # deposition vote cooldown after any resolved vote
+  offer-expiry-days: 3             # pending offers to player captains lapse after this
+  muster-min-distance-blocks: 500  # seed muster points keep this distance from capitals (S25.12 discipline)
+  travel-blocks-per-day: 500       # war-party travel on the transport abstraction - days by route, never teleportation
+  director-garrison-term-days: 7   # Director garrison hires run this term (S29.5)
+  bribe-offense: bribery           # Justice offense id for hiring away a contracted band (lands only where the hirer's law carries it)
+  desertion-offense: desertion     # Justice offense id for a member's mid-contract desertion
+
+# ---- Great Projects (SPEC §30, Phase 10 — DESIGN DEFAULTS §30.12) ----
+great-projects:
+  enabled: true
+  max-concurrent-hamlet: 1
+  max-concurrent-town: 2
+  max-concurrent-city: 3
+  great-work:
+    bill-multiplier: 10
+  workforce-job-floor-percent: 60
+  salvage-fraction: 0.5
+  repair-bill-fraction: 0.5
+  completion-legitimacy-delta: 4
+  hall-display-slots: 8
+  road-player-speed-percent: 10
+# Pilgrimage citizen requests (§F13.11 native request kind)
+pilgrimage:
+  citizen-request-chance-per-day: 0.02
+  citizen-concurrent-cap: 3
+  citizen-period-cap: 6
+
+# ---- Multiple Towns (SPEC §36, 1.5.0 — Tyler ruling 2026-11-28) ----
+# A faction has 1..N towns; the existing per-faction state is the CAPITAL (zero-loss migration).
+# Mayors are seated by the faction's GOVERNMENT: appointment (fascist/monarchy/junta/feudal/
+# theocracy/warband), election (republic/collective/oligarchy), scoreboard (technocracy),
+# none (anarchist). Founding a non-contiguous town needs a guard-escorted exploration party.
+towns:
+  enabled: true                    # master switch — off = graceful single-town (capital-only) behaviour
+  charter-cost: 500                # founding charter, from the faction treasury, spent at dispatch/founding
+  # §42 (1.5.7): min-distance-blocks (100) is GONE — Tyler's 2026-11-28 20:32 ruling: towns
+  # may be founded at whatever distance apart, including adjacent. Inert if a live config keeps it.
+  max-towns-hamlet: 1              # town cap by CAPITAL tier
+  max-towns-town: 2
+  max-towns-city: 3
+  citizens-per-town: 20            # per-town citizen cap (faction + server caps still apply on top)
+  election-term-days: 7            # mayoral term for election + scoreboard governments
+  election-window-days: 1          # days the ballot stays open once the daily cycle opens it
+  vacancy-fill-days: 1             # appointment governments: an unfilled seat auto-fills with the senior citizen after this
+  oligarchy-candidacy-purse: 250   # oligarchy candidacy gate: purse at/above this OR company ownership
+  mayor-mandate-cap-default: STEWARD  # the leader's default cap on a town Director's mandate (leader can raise per town)
+  exploration:
+    min-guards: 2                  # REQUIRED Guard-role escort — dispatch refuses below this (Tyler's rule)
+    settlers: 5                    # citizens who relocate to found the town (plus the party leader)
+    food-per-member: 3             # trip food per party member, drawn from the ORIGIN town's food chest
+    contiguous-blocks: 32          # a site within this of the nearest other own claim founds at once, no party
+    blocks-per-day: 100            # party travel speed — arrival day = ceil(distance / this)
+    base-risk: 0.10                # wilderness risk before distance and escort
+    risk-per-1000-blocks: 0.05
+    guard-risk-reduction: 0.03     # per escort guard
+    min-risk: 0.02
+    max-risk: 0.60
+  npc-founding:
+    surplus-citizens: 5            # NPC factions: capital citizens above CITY tier + this before the Director founds
+    reserve-after-charter: 200     # NPC factions: treasury must still hold this after the charter
+
+# ---- Secular Tourism (SPEC §63, 1.5.21 — Tyler orders 2026-11-29 14:20–14:23 EST) ----
+# Citizens with a healthy purse occasionally travel to a town with a draw (capital,
+# great project, temple, market, city), stay 1–2 days spending into that town's §52
+# pool (transfers only — never minted), travel home, and sometimes talk about the trip.
+tourism:
+  enabled: true                  # master switch
+  min-purse: 40                  # a citizen poorer than this never travels
+  daily-chance: 0.05             # per eligible citizen per day — tourism is occasional
+  cooldown-days: 14              # days after a return before the same citizen travels again
+  stay-days-min: 1               # stay length at the destination (seeded in this range)
+  stay-days-max: 2
+  daily-spend-cap: 15            # hard cap on one stay-day's spend
+  spend-fraction-of-purse: 0.25  # the shopping draw: a stay-day plans purse x this, capped above
+  bark-chance: 0.4               # chance a returned tourist gains a trip-report bark
+  report-days: 3                 # how long the trip report stays fresh in their barks
+  gazette-max-per-day: 3         # anti-spam cap on tourism gazette lines per day
+
+# §64 (1.5.22) VILLAGE FOUNDING + VILLAGE POLITIES — NPC factions may found at
+# villager villages; every discovered village registers as a free village-tier
+# town that factions court through real flows (money, food, religion,
+# protection, trade, building, kinship, proximity) or take by force. Villagers
+# are never converted, deleted or conscripted. Villages copy and relay
+# culture; they never originate it.
+villages:
+  enabled: true
+  min-beds: 3                    # a site needs a bell + at least this many beds to register as a village
+  footprint-radius-chunks: 1     # footprint = (2r+1)^2 chunks around the bell (force majority reads it)
+  proximity-range-blocks: 96     # PROXIMITY leaning + culture pressure range, measured from the bell
+  annex-threshold: 100           # total leaning a faction needs for a peaceful union
+  annex-margin: 25               # ...and it must lead every rival by at least this
+  proximity-cap: 30              # PROXIMITY can never annex alone: capped far below the threshold
+  food-decay-per-day: 0.90       # FOOD gratitude fades — a single dump does not hold a village
+  food-points-per-unit: 0.5
+  food-cap: 60
+  religion-points-per-day: 2     # while the faction's state faith holds the village church
+  religion-cap: 60
+  building-points-per-100-value: 2
+  building-cap: 60
+  kinship-points-per-resident: 2 # faction citizens resident in the village; children count double
+  kinship-cap: 20
+  buyout-multiple: 1.0           # MONEY: gifts equal to appraisal x this earn the full threshold
+  bed-appraisal: 25
+  house-appraisal: 60
+  needs-modifier: 1.5            # vectors supplying what the census lacks accrue x this
+  force-days: 3                  # consecutive days holding center + majority of the footprint = seizure right
+  unrest-days: 7                 # seizure unrest: no welcome (tourism/arrivals) until it lapses
+  export-cap-value: 25           # free-village farm-surplus exports, value/day (the purse refill rail)
+  culture-pressure-max: 10       # daily culture pressure from a faction town at zero distance
+  culture-relay-factor: 0.5      # a village relays its copied culture to neighbouring villages at x this
+  culture-heritage-per-day: 1.0  # heritage a holder's government accrues per day held
+  culture-heritage-decay-per-day: 0.05
+  culture-floor-days: 30         # a holding this long stamps a permanent remnant floor
+  culture-floor-fraction: 0.25
+  culture-flip-margin: 1.5       # pressure flips culture only past incumbent x this...
+  culture-flip-days: 7           # ...sustained this many consecutive days
+  church-presence-percent: 10    # Faith's §F9 yardstick: adherent share among RESIDENT citizens
+  church-contested-days: 2       # rededication interval — presence accrual paused for both sides
+
+# §66 (1.5.24) INJURY & HEALING — Tyler 2026-11-29 15:33–15:35 EST. Citizens are
+# injured by the real dangers of their work (role danger x exposure, in
+# InjuryMath — no random death dice). Recovery is NATURAL and SLOW everywhere
+# (the settled law, 15:34): nobody needs a building to heal. A staffed hospital
+# or a temple is an accelerator. The injury COUNT is permanent: two injuries a
+# citizen walks away from; the third kills unless staffed care carries them
+# through the gamble; a fourth always kills. Healing is a §56 industry —
+# stations are completed HOSPITAL projects (Director-built or designated),
+# operated per the §52 books, fees are real transfers on the §66.9 gov table.
+injury:
+  enabled: true                  # master switch for the whole §66 injury pass
+  hospital-beds: 4               # beds in a Director-built HOSPITAL (designated hospitals use their counted beds)
+  stipend-fraction: 0.5          # sick pay while injured: this fraction of the daily wage, §57 stipend precedent
+  fee-minor: 10                  # treatment fees by severity, against the 25/day wage (§65 economy)
+  fee-serious: 25
+  fee-grievous: 50
+
+# §66.10 (1.5.24) TAVERNS — Tyler 2026-11-29 15:36 + 15:38 EST. A tavern is an
+# accelerator building parallel to the hospital: it speeds the town's social
+# economy. Citizens spend a larger share of income (the services share lands
+# in the tavern till), §63 tourists stay longer and spend against a higher
+# cap, and the Director's growth chain gains a round. Every flow is a real
+# transfer of money citizens and tourists actually have — no conjured demand.
+# §69 (1.5.34) TOURISM LODGING — Tyler 2026-11-29 17:06 EST ("add a hotel and
+# stuff and bnbs — for tourism"). The HOTEL is a TOWN-gated project building
+# (planner: after HOSPITAL, before the mercantile hall; §52-investable); a B&B
+# is a designated §52 unit (a flag, no build). Lodging CAPTURES part of the
+# shipped §63 stay-day spend — the nightly rate is carved out of the planned
+# spend, never added on top — and a lodged tourist stays one night longer.
+lodging:
+  enabled: true                  # master switch for §69 lodging
+  hotel-rooms: 8                 # guest rooms in a built HOTEL (designated: counted beds, min 4 / cap 12)
+  hotel-nightly-rate: 5          # carved out of the §63 planned spend per lodged night
+  hotel-food-per-day: 4          # food units an open hotel draws from the town food chest daily
+  bnb-rooms: 2                   # guest rooms per flagged B&B unit
+  bnb-nightly-rate: 4            # carved out per lodged B&B night (paid to the householder)
+  bnb-food-per-day: 1            # food units a B&B with guests draws per occupied night
+  stay-bonus-days: 1             # extra stay nights for a LODGED tourist (judged at arrival)
+
+tavern:
+  enabled: true                  # master switch for the tavern bonus
+  stock-food-per-day: 2          # food units a built tavern draws from the town food chest daily (dry chest = closed)
+  spend-fraction-bonus: 0.10     # added to purse.spend-fraction-of-income in a tavern town (hard cap 0.95)
+  tourist-stay-bonus-days: 1     # extra stay days for a tourist in a tavern town
+  tourist-spend-cap-mult: 1.5    # stay-day spend cap multiplier in a tavern town
+
+# §75 (1.5.38): citizen homeland bonuses — the citizen-side homeland track.
+# NPCs-only: citizens (faction-owned NPC records) receive their race's homeland
+# bonus inside their own faction's claims, at the faction's composition strength
+# read live through the Factions hook. Players, wages, payouts and prices are
+# never touched by this track. See SPEC §75.
+citizen-homeland:
+  enabled: true
