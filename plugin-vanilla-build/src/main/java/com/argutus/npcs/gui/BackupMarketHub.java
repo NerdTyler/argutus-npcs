@@ -35,6 +35,13 @@ import java.util.function.Consumer;
  * only (their only market), settling in real money. Item identity
  * on the board is the ItemKeys key: canonical names for vanilla,
  * registry keys for modded items.
+ *
+ * §51.8 (1.5.43): under the stand-down (backup-market.enabled
+ * false) this panel never opens — the shared gateError carries
+ * the closed text — and clicks in an already-open panel funnel
+ * into the same gated trade methods, so the buttons refuse
+ * identically. No hub-side flag read exists on purpose: the
+ * command layer is the one seat of the verdict.
  */
 public final class BackupMarketHub implements Listener {
     private static final String T = "§8Argutus Backup Market";

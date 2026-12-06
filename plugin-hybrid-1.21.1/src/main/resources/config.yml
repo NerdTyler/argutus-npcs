@@ -454,6 +454,9 @@ price-backup:                      # §51.7 (1.5.38) — the modded-item referen
   reference-prices: {}             # registry key (modid:item_name) -> reference price for items DivinityEconomy never prices; keys are namespace-agnostic — any non-minecraft registry key works, listed or not
   default-reference-price: 1.0     # SCRAP value for UNLISTED modded items — deliberately ungenerous: a floor to start from, not a price; the item's shadow book moves its real quote as it trades (selling junk in bulk still runs into the §51 daily sell cap)
 
+backup-market:                     # §51.8 (1.5.43) — the player-facing backup market's master switch
+  enabled: true                    # true = §51/§51.7 exactly as always. false STANDS THE MARKET DOWN (the Argutus Market switchover): /backupmarket trades and the hub panel refuse with the closed text and no trade executes — while recorded ledger balances stay on the books, stay readable (/backupmarket balance), and still settle when DivinityEconomy returns, and the §50 price book keeps maintaining untouched.
+
 director:
   reserve-ratio: 0.25              # player-faction Director reserve floor = max(flat floor, treasury x this)
   reserve-floor: 100               # flat reserve floor component
