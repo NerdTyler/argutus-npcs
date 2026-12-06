@@ -7840,6 +7840,9 @@ quantities preserved, plus every layout material is concrete;
 one SEVERE line naming template + key, asserted through the
 poster's PostPlan result.
 
+
+**§51.7 pointer (1.5.38):** the fallback order this section prices by gains a reference tier for items Divinity never carries — see §51.7. §50's own consumers pass canonical vanilla names and are behaviourally untouched.
+
 ## 51. Backup market — player access (NPCs 1.5.15 / 1.5.15-hybrid1, 2026-11-29, STAGED not deployed)
 
 Tyler's order, 2026-11-29 11:49 EST: "Let players tap into to
@@ -7938,6 +7941,18 @@ through the persistence encoding, empty-book load, rolling
 retention, resync reseeding, shadow price movement both
 directions, the full ledger lifecycle settle-exactly-once,
 daily sell-credit day rollover, the bounded trade log).
+
+### 51.7 Amendment (1.5.38, 2026-12-06, Tyler's orders) — modded items trade on the backup
+
+Tyler's orders, 2026-12-06: "allow the market to work with modded items, just make it roll it into argutus market backup" / "keep it realistic until the market keeps up" / "the modded sells to the backup all the time since divinity isnt using modded items" / future-proofing as a hard requirement. Until this amendment the backup market could not see a modded item at all: prices came only from the §50 snapshot of DivinityEconomy's book (whose table is vanilla materials), and item resolution assumed a vanilla Material enum name — a modded item failed twice over, no price and no resolution.
+
+**Identity (registry keys).** The backup-market path (commands, hub, store reads) now keys items by REGISTRY KEY via `logic/ItemKeys`: a reference carrying a namespace is a registry key, lower-cased; a reference in the minecraft namespace — or with none — bridges to the existing canonical name form, so on a vanilla server every key, snapshot entry, shadow line and trade-log line is byte-identical to before. Material resolution rides `Material.matchMaterial(key)` (namespaced ids resolve on the hybrid platform; the hub keeps its PAPER icon fallback), and sell-by-hand takes the key from the held material's own registry key. The codebase had no prior modded-item handling to mirror — this is its first, and it is deliberately small.
+
+**NAMESPACE-AGNOSTIC GUARANTEE (hard requirement).** No mod, namespace, or item id is named anywhere in this implementation; the only namespace the code knows is "minecraft", and only to bridge it onto the vanilla form. ANY item whose registry key is not minecraft:* resolves and prices through the same fallback chain automatically — a mod added next month works the day it is installed, with zero code or config changes: its items start at the scrap default until traded or hand-priced. `PriceBackupStoreTest.futureNamespaceResolvesAndPricesEndToEnd` proves it with a fictional namespace (`somefuturemod:widget`) that exists nowhere in code or config.
+
+**Price basis (the reference book).** The price backup gains a fourth book beside snapshots, shadow and ledger: a REFERENCE BOOK for non-Divinity items. The §50 fallback order becomes live price → snapshot shadow → reference quote → the caller's flat basis (`PriceMath.selectReference` gains the third tier; vanilla items never carry a reference quote, so their order is unchanged, and §50's own consumers — which pass canonical vanilla names — are untouched). The basis is config: `price-backup.reference-prices` (registry key → price) with `price-backup.default-reference-price` for anything unlisted; the manager injects it into the store at load and on the daily snapshot pass, and the store persists it with the rest of the book. CALIBRATION (Tyler: "keep it realistic until the market keeps up"): the default is a conservative SCRAP value — **1.0 per item, deliberately ungenerous** — so unpriced modded junk cannot print money into the backup ledger (and bulk selling still runs into the §51 daily sell cap). Listed items use their table price. From either start, the existing shadow/mimic machinery does the realism work: each reference item carries its own shadow quantity (seeded at 100, elasticity 0.5) and quotes through the same anchored curve as snapshot items, so as an item actually trades its effective price moves with the book — the scrap default is a floor to start from, not a permanent price. Buys are bounded by the reference shadow on hand, exactly like snapshot stock.
+
+**Access (per item class).** The §51 outage-only gate now binds per item class (`BackupMarketMath.accessOpen(marketLive, moddedItem)`): VANILLA items keep the existing rule exactly — backup only while Divinity is down, no parallel market, ever. MODDED items are tradeable through the backup path AT ALL TIMES, in Tyler's words because "divinity isnt using modded items" — the backup is their only market, so no parallel-market conflict exists. Settlement follows the mode: while Divinity is UP, modded trades settle in real Vault money through the normal economy rails (buy = withdraw, sell = deposit, either failing moves nothing — a failed sell deposit hands the items straight back); while Divinity is DOWN, they ride the §51 outage ledger under its existing never-negative / settle-once rules. Ledger rules, daily caps, and Divinity's buy/sell scales apply identically in both modes, and every trade lands in the same persisted trade log. The distinction is invisible to the player beyond availability: during normal operation the backup market (hub board and tab completion alike) shows modded items only; during an outage it shows everything. DivinityEconomy itself, the live-market path, and snapshot items' pricing are not touched.
 
 ## 52. Player property & development investment (NPCs 1.5.15 / 1.5.15-hybrid1, 2026-11-29, STAGED not deployed)
 

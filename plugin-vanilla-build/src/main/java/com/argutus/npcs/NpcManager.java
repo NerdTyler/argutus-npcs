@@ -272,6 +272,7 @@ public final class NpcManager implements Listener {
         town.load();
         phase9.load();
         priceBackup.load();
+        refreshReferenceBasis(); // §51.7 (1.5.38): the modded-item reference basis, from config into the backup book
         propertyBackfill(); // §52 (1.5.15): pre-existing completed houses mint units + tenant matches on first load
         towns.migrate(); // §36: capital synthesis over the loaded state — stores/projects untouched
         esp.load();
@@ -5929,6 +5930,7 @@ public final class NpcManager implements Listener {
      * fallback keeps pricing from it, shadow and all).
      */
     private void priceBackupDaily() {
+        refreshReferenceBasis(); // §51.7 (1.5.38): config edits to the reference basis land on the daily pass, no restart
         var latest = priceBackup.latest();
         if (latest != null && latest.day() == town.dayIndex) return;
         var live = marketPrices.entries();
@@ -5947,8 +5949,32 @@ public final class NpcManager implements Listener {
 
     /** §50/§51 price resolution for one item, Tyler's fallback order: live market → backup shadow → null (the caller then uses the flat basis). */
     private Double marketReference(String item) {
-        String canon = com.argutus.npcs.hook.MarketPriceHook.canonical(item);
-        return PriceMath.selectReference(marketPrices.priceFor(canon), priceBackup.mimicPrice(canon));
+        String key = com.argutus.npcs.logic.ItemKeys.keyOf(item);
+        // §51.7 (1.5.38): the order gains the reference tier for items Divinity never
+        // prices. For vanilla items referencePrice(key) is null and mimicPrice(key) is
+        // the snapshot quote — this call is then exactly the two-tier order above.
+        return PriceMath.selectReference(marketPrices.priceFor(key), priceBackup.mimicPrice(key), priceBackup.referencePrice(key));
+    }
+
+    /**
+     * §51.7 (1.5.38): inject the modded-item reference basis from config into the
+     * price backup — price-backup.reference-prices (registry key → price) and
+     * price-backup.default-reference-price (the scrap default for unlisted modded
+     * items, 1.0). Called after the store loads and on the daily snapshot pass,
+     * so a config edit lands without a restart; the store persists the basis
+     * with the rest of the backup book.
+     */
+    private void refreshReferenceBasis() {
+        Map<String, Double> table = new LinkedHashMap<>();
+        var sec = plugin.getConfig().getConfigurationSection("price-backup.reference-prices");
+        if (sec != null) {
+            for (String k : sec.getKeys(false)) {
+                double v = sec.getDouble(k);
+                if (v > 0) table.put(k, v);
+            }
+        }
+        priceBackup.setReferenceBasis(table,
+                plugin.getConfig().getDouble("price-backup.default-reference-price", 1.0));
     }
 
     /** True when an item's reference came from the backup — trades priced off the shadow move the shadow. */

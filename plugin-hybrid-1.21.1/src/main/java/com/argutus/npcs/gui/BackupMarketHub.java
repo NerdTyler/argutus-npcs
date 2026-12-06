@@ -2,7 +2,6 @@ package com.argutus.npcs.gui;
 
 import com.argutus.npcs.BackupMarketCommands;
 import com.argutus.npcs.NpcManager;
-import com.argutus.npcs.hook.MarketPriceHook;
 import com.argutus.npcs.logic.BackupMarketMath;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
@@ -29,6 +28,13 @@ import java.util.function.Consumer;
  * trade code — one market, two doors, no parallel implementation.
  * The door exists only while DivinityEconomy is down; the gate
  * text is the text command's own refusal, shared verbatim.
+ *
+ * §51.7 (1.5.38): the board's contents follow the per-item-class
+ * access rule — during an outage it shows everything the backup
+ * can quote; while DivinityEconomy is live it shows modded items
+ * only (their only market), settling in real money. Item identity
+ * on the board is the ItemKeys key: canonical names for vanilla,
+ * registry keys for modded items.
  */
 public final class BackupMarketHub implements Listener {
     private static final String T = "§8Argutus Backup Market";
@@ -78,47 +84,61 @@ public final class BackupMarketHub implements Listener {
         if (gate != null) { p.sendMessage(gate); return; }
         var store = manager.priceBackup();
         var hook = manager.marketPrices();
+        boolean live = hook.marketLive();
         Inventory i = Bukkit.createInventory(null, 54, T + " · Board");
-        i.setItem(4, item(Material.GOLD_INGOT, "§6Backup balance: §f" + fmt(store.ledgerBalance(p.getUniqueId())),
-                "§7Settles into your real balance when DivinityEconomy returns.",
-                "§7Prices are the §50 shadow quotes — they move as the backup trades."));
+        // §51.7 (1.5.38): the header names the mode — during an outage the ledger
+        // balance, as ever; while Divinity is live the board is the modded-item
+        // market and trades settle in real money.
+        if (live) {
+            var eco = manager.economy();
+            i.setItem(4, item(Material.GOLD_INGOT, "§6Balance: §f" + (eco == null ? "—" : fmt(eco.getBalance(p))),
+                    "§7DivinityEconomy is live — vanilla items trade at §f/market§7.",
+                    "§7Modded items (Divinity never prices them) trade here, settling in real money.",
+                    "§7Prices are the reference book's quotes — they move as the backup trades."));
+        } else {
+            i.setItem(4, item(Material.GOLD_INGOT, "§6Backup balance: §f" + fmt(store.ledgerBalance(p.getUniqueId())),
+                    "§7Settles into your real balance when DivinityEconomy returns.",
+                    "§7Prices are the §50 shadow quotes — they move as the backup trades."));
+        }
         i.setItem(8, item(Material.HOPPER, "§eSell hand", "§7Sell the stack in your main hand at the shadow sell price", "§8bmsellhand:1"));
-        List<String> canons = new ArrayList<>(store.latest().entries().keySet());
-        canons.sort(String::compareTo);
-        // 1.5.27 (PD-4): the tradeable set (priced entries only) pages at 36/page
-        // in the 9–44 region — text buy/sell address any item by name.
+        // §51.7: the board lists the tradeable keys for this mode — everything
+        // during an outage, modded keys only while Divinity is live.
         List<String> tradeable = new ArrayList<>();
-        for (String canon : canons) if (store.mimicPrice(canon) != null) tradeable.add(canon);
+        for (String key : store.tradeableKeys()) {
+            if (live && !com.argutus.npcs.logic.ItemKeys.isModdedKey(key)) continue;
+            if (store.mimicPrice(key) != null) tradeable.add(key);
+        }
+        tradeable.sort(String::compareTo);
         int page = paginate(i, p, "bm-board", tradeable.size(), 36, 45, 46);
         int slot = 9;
         for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(page, 36); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(page, 36, tradeable.size()); idx++) {
-            String canon = tradeable.get(idx);
-            Double quote = store.mimicPrice(canon);
-            Material mat = Material.matchMaterial(canon);
-            i.setItem(slot++, item(mat == null ? Material.PAPER : mat, "§e" + canon,
-                    "§7Backup stock §f" + (long) Math.floor(store.shadowQty(canon)),
+            String key = tradeable.get(idx);
+            Double quote = store.mimicPrice(key);
+            Material mat = Material.matchMaterial(key);
+            i.setItem(slot++, item(mat == null ? Material.PAPER : mat, "§e" + key,
+                    "§7Backup stock §f" + (long) Math.floor(store.shadowQty(key)),
                     "§7Buy §f" + fmt(BackupMarketMath.playerBuyUnit(quote, hook.buyScale()))
                             + " §7· Sell §f" + fmt(BackupMarketMath.playerSellUnit(quote, hook.sellScale())),
                     "§aClick for quantities",
-                    "§8bm:" + canon));
+                    "§8bm:" + key));
         }
-        if (tradeable.isEmpty()) i.setItem(22, item(Material.PAPER, "§7Nothing tradeable in the snapshot"));
+        if (tradeable.isEmpty()) i.setItem(22, item(Material.PAPER, live ? "§7No modded items are priced in the reference book" : "§7Nothing tradeable in the snapshot"));
         i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
     }
 
-    private void openQuantities(Player p, String canon) {
+    private void openQuantities(Player p, String key) {
         String gate = commands.gateError(p);
         if (gate != null) { p.sendMessage(gate); return; }
-        selectedItem.put(p.getUniqueId(), canon);
+        selectedItem.put(p.getUniqueId(), key);
         var store = manager.priceBackup();
         var hook = manager.marketPrices();
-        Double quote = store.mimicPrice(canon);
+        Double quote = store.mimicPrice(key);
         if (quote == null) { openMarket(p); return; }
-        Inventory i = Bukkit.createInventory(null, 45, T + " · " + canon);
-        Material mat = Material.matchMaterial(canon);
-        i.setItem(4, item(mat == null ? Material.PAPER : mat, "§e" + canon,
-                "§7Backup stock §f" + (long) Math.floor(store.shadowQty(canon)),
+        Inventory i = Bukkit.createInventory(null, 45, T + " · " + key);
+        Material mat = Material.matchMaterial(key);
+        i.setItem(4, item(mat == null ? Material.PAPER : mat, "§e" + key,
+                "§7Backup stock §f" + (long) Math.floor(store.shadowQty(key)),
                 "§7Buy §f" + fmt(BackupMarketMath.playerBuyUnit(quote, hook.buyScale()))
                         + " §7· Sell §f" + fmt(BackupMarketMath.playerSellUnit(quote, hook.sellScale())),
                 "§7Your backup balance: §f" + fmt(store.ledgerBalance(p.getUniqueId()))));
@@ -167,7 +187,7 @@ public final class BackupMarketHub implements Listener {
         }
         if (loreId(clicked, "§8bmsellhand:") != null) { commands.guiSellHand(p); openMarket(p); return; }
         String canon = loreId(clicked, "§8bm:");
-        if (canon != null) { openQuantities(p, MarketPriceHook.canonical(canon)); return; }
+        if (canon != null) { openQuantities(p, com.argutus.npcs.logic.ItemKeys.keyOf(canon)); return; }
         String buy = loreId(clicked, "§8bmbuy:");
         String sell = loreId(clicked, "§8bmsell:");
         String sel = selectedItem.get(p.getUniqueId());

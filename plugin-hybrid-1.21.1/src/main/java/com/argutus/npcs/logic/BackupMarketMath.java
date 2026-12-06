@@ -32,6 +32,20 @@ public final class BackupMarketMath {
         return !marketLive;
     }
 
+    /**
+     * The §51.7 (1.5.38) per-item-class verdict (Tyler's amendment:
+     * "the modded sells to the backup all the time since divinity
+     * isnt using modded items"). The outage-only rule binds VANILLA
+     * items exactly as before — while Divinity is live they trade
+     * at the real market, never in parallel. MODDED items (any
+     * non-minecraft registry key) are tradeable through the backup
+     * at ALL times: Divinity never prices them, so the backup is
+     * their only market and no parallel-market conflict can exist.
+     */
+    public static boolean accessOpen(boolean marketLive, boolean moddedItem) {
+        return moddedItem || !marketLive;
+    }
+
     // ------------------------------------------------------------ ledger
 
     /** A debit the ledger can cover. The ledger never goes negative — this is the whole rule. */

@@ -50,6 +50,23 @@ import java.util.UUID;
  *     trade log, and per-player daily sell-credit is tracked
  *     for the §51 cap.
  *
+ *  4. THE §51.7 REFERENCE BOOK (1.5.38) — prices for the items
+ *     Divinity never carries: modded items, keyed by registry
+ *     key (ItemKeys). The basis is the config table
+ *     price-backup.reference-prices, or — for any modded item
+ *     not listed — the flat SCRAP default
+ *     price-backup.default-reference-price (1.0: deliberately
+ *     ungenerous, a floor to start from, never a money printer).
+ *     Each reference item carries its own shadow quantity,
+ *     seeded at REFERENCE_SEED_QTY, and quotes through the
+ *     same anchored mimic curve as snapshot items — as the
+ *     item actually trades, its price moves with the book.
+ *     The manager injects the config basis (setReferenceBasis)
+ *     at startup and on the daily snapshot pass; the book
+ *     persists here so the backup carries it like the rest.
+ *     Namespace-agnostic: any non-minecraft registry key
+ *     resolves through this book with no code or config change.
+ *
  * Absent-safe throughout: a missing file or key loads as the
  * empty book, exactly like the §49 annex queue's discipline.
  * The snapshot half of this store is available to future price
@@ -81,6 +98,16 @@ public final class PriceBackupStore {
     private long soldDay = -1;
     private final Map<UUID, Double> soldToday = new HashMap<>();
     private final List<TradeLogEntry> tradeLog = new ArrayList<>();
+    // §51.7 (1.5.38): the reference book — modded items by registry key.
+    private final Map<String, Double> referencePrices = new LinkedHashMap<>();
+    private double defaultReferencePrice = 1.0;
+    private final Map<String, Double> referenceShadow = new LinkedHashMap<>();
+
+    /** §51.7: a reference item's shadow seeds here — its quote at the seed IS its basis price, exactly like a snapshot anchor. */
+    public static final double REFERENCE_SEED_QTY = 100.0;
+
+    /** §51.7: the elasticity reference items ride (no Divinity row exists to read one from; the curve's shape is the market's own). */
+    public static final double REFERENCE_ELASTICITY = 0.5;
 
     public PriceBackupStore(File dataFolder) {
         this.file = new File(dataFolder, "price-backup.yml");
@@ -119,14 +146,16 @@ public final class PriceBackupStore {
 
     // ------------------------------------------------------------ shadow pricing (§50 fallback + §51 quotes)
 
-    /** Whether the newest snapshot knows this (canonical) item at all — §51 trades nothing else. */
+    /** Whether the newest snapshot knows this (canonical) item at all — §51 trades nothing else. Modded keys (§51.7) always have the reference book. */
     public boolean hasEntry(String canonicalItem) {
+        if (com.argutus.npcs.logic.ItemKeys.isModdedKey(canonicalItem)) return true;
         Snapshot s = latest();
         return s != null && s.entries().containsKey(canonicalItem);
     }
 
-    /** The mimic price for one canonical item, or null when no snapshot knows it (flat basis is the caller's last resort). */
+    /** The mimic price for one item key, or null when the backup knows no price for it (flat basis is the caller's last resort). Modded keys price from the reference book. */
     public Double mimicPrice(String canonicalItem) {
+        if (com.argutus.npcs.logic.ItemKeys.isModdedKey(canonicalItem)) return referencePrice(canonicalItem);
         Snapshot s = latest();
         if (s == null) return null;
         PricePoint p = s.entries().get(canonicalItem);
@@ -136,8 +165,11 @@ public final class PriceBackupStore {
         return PriceMath.mimicPrice(p.price(), p.quantity(), q, p.elasticity());
     }
 
-    /** Shadow stock on hand for one canonical item (0 when unknown) — §51 buys are bounded by it. */
+    /** Shadow stock on hand for one item key (0 when unknown) — §51 buys are bounded by it. Modded keys read the reference shadow (seeded until traded). */
     public double shadowQty(String canonicalItem) {
+        if (com.argutus.npcs.logic.ItemKeys.isModdedKey(canonicalItem)) {
+            return referenceShadow.getOrDefault(canonicalItem, REFERENCE_SEED_QTY);
+        }
         Snapshot s = latest();
         if (s == null || !s.entries().containsKey(canonicalItem)) return 0;
         ensureShadowSeeded();
@@ -151,6 +183,14 @@ public final class PriceBackupStore {
     public void shadowExport(String canonicalItem, int qty) { adjustShadow(canonicalItem, qty, false); }
 
     private void adjustShadow(String canonicalItem, int qty, boolean draw) {
+        if (com.argutus.npcs.logic.ItemKeys.isModdedKey(canonicalItem)) {
+            if (qty <= 0) return;
+            double cur = referenceShadow.getOrDefault(canonicalItem, REFERENCE_SEED_QTY);
+            referenceShadow.put(canonicalItem, draw
+                    ? PriceMath.shadowAfterImport(cur, qty)
+                    : PriceMath.shadowAfterExport(cur, qty));
+            return;
+        }
         Snapshot s = latest();
         if (s == null || qty <= 0 || !s.entries().containsKey(canonicalItem)) return;
         ensureShadowSeeded();
@@ -158,6 +198,60 @@ public final class PriceBackupStore {
         shadow.put(canonicalItem, draw
                 ? PriceMath.shadowAfterImport(cur, qty)
                 : PriceMath.shadowAfterExport(cur, qty));
+    }
+
+    // ------------------------------------------------------------ the reference book (§51.7, 1.5.38)
+
+    /**
+     * Inject the config basis: the reference table (registry key →
+     * price) and the flat scrap default for unlisted modded items.
+     * Keys normalize through ItemKeys; only modded keys are kept —
+     * a vanilla item named here is Divinity's and the snapshot's
+     * business, never this book's. Non-positive prices are dropped
+     * (a listed 0 would be a silent gift shop; the item then falls
+     * to the default like any unlisted one).
+     */
+    public void setReferenceBasis(Map<String, Double> table, double defaultPrice) {
+        referencePrices.clear();
+        if (table != null) table.forEach((k, v) -> {
+            String key = com.argutus.npcs.logic.ItemKeys.keyOf(k);
+            if (com.argutus.npcs.logic.ItemKeys.isModdedKey(key) && v != null && v > 0) referencePrices.put(key, v);
+        });
+        defaultReferencePrice = Math.max(0, defaultPrice);
+    }
+
+    /** Whether this book can price a modded item at all (a listed table or a positive scrap default). */
+    public boolean hasReferenceBasis() {
+        return defaultReferencePrice > 0 || !referencePrices.isEmpty();
+    }
+
+    /** The basis price of one modded key: its table price, or the scrap default when unlisted. Null for vanilla keys. */
+    public Double referenceBasis(String key) {
+        if (!com.argutus.npcs.logic.ItemKeys.isModdedKey(key)) return null;
+        return referencePrices.getOrDefault(key, defaultReferencePrice);
+    }
+
+    /**
+     * The reference quote for one modded key: its basis through the
+     * anchored mimic curve over its own shadow — at the seed the
+     * quote IS the basis; buys draw the shadow down (price rises),
+     * sells add to it (price falls), exactly as snapshot items move.
+     * Null for vanilla keys (their tiers are live → snapshot).
+     */
+    public Double referencePrice(String key) {
+        Double basis = referenceBasis(key);
+        if (basis == null) return null;
+        double q = referenceShadow.getOrDefault(key, REFERENCE_SEED_QTY);
+        return PriceMath.mimicPrice(basis, REFERENCE_SEED_QTY, q, REFERENCE_ELASTICITY);
+    }
+
+    /** Every key the backup market can quote: the snapshot's canonical names plus the reference table's registry keys. */
+    public List<String> tradeableKeys() {
+        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
+        Snapshot s = latest();
+        if (s != null) out.addAll(s.entries().keySet());
+        out.addAll(referencePrices.keySet());
+        return List.copyOf(out);
     }
 
     // ------------------------------------------------------------ §51 outage + ledger
@@ -287,6 +381,9 @@ public final class PriceBackupStore {
             log.add(em);
         }
         m.put("trade-log", log);
+        m.put("reference-prices", new LinkedHashMap<>(referencePrices));
+        m.put("default-reference-price", defaultReferencePrice);
+        m.put("reference-shadow", new LinkedHashMap<>(referenceShadow));
         return m;
     }
 
@@ -298,6 +395,9 @@ public final class PriceBackupStore {
         settled.clear();
         soldToday.clear();
         tradeLog.clear();
+        referencePrices.clear();
+        referenceShadow.clear();
+        defaultReferencePrice = 1.0;
         if (m == null) return;
         if (m.get("snapshots") instanceof List<?> list) {
             for (Object o : list) {
@@ -351,6 +451,13 @@ public final class PriceBackupStore {
                         dnum(em.get("unit")), dnum(em.get("delta")), dnum(em.get("balance"))));
             }
             while (tradeLog.size() > TRADE_LOG_KEEP) tradeLog.remove(0);
+        }
+        if (m.get("reference-prices") instanceof Map<?, ?> rm) {
+            rm.forEach((k, v) -> { if (k instanceof String ks && v instanceof Number vn) referencePrices.put(ks, vn.doubleValue()); });
+        }
+        defaultReferencePrice = m.get("default-reference-price") instanceof Number n ? Math.max(0, n.doubleValue()) : 1.0;
+        if (m.get("reference-shadow") instanceof Map<?, ?> rsm) {
+            rsm.forEach((k, v) -> { if (k instanceof String ks && v instanceof Number vn) referenceShadow.put(ks, vn.doubleValue()); });
         }
     }
 

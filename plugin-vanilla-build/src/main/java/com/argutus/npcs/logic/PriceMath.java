@@ -61,6 +61,21 @@ public final class PriceMath {
      * last resort and is NOT this method's business.
      */
     public static Double selectReference(Double live, Double snapshotShadow) {
-        return live != null ? live : snapshotShadow;
+        return selectReference(live, snapshotShadow, null);
+    }
+
+    /**
+     * The §51.7 (1.5.38) extension of the order for items Divinity
+     * never prices: live market price → snapshot shadow → the
+     * reference book's quote (the config reference table, or the
+     * scrap default for unlisted modded items, moved by the
+     * reference shadow) → null. Vanilla items never reach the
+     * third tier — their reference quote is null by construction —
+     * so the two-argument order above is unchanged for them.
+     */
+    public static Double selectReference(Double live, Double snapshotShadow, Double reference) {
+        if (live != null) return live;
+        if (snapshotShadow != null) return snapshotShadow;
+        return reference;
     }
 }
