@@ -86,6 +86,20 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                             + (inj.isBlank() ? "" : " · " + inj));
                 }
             }
+            case "company" -> {
+                // §80 (1.5.39): a company CEO orders the company's builds -
+                // its industry site, or its CORPORATE_OFFICE with "office".
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
+                if (args.length < 2 || !args[1].equalsIgnoreCase("sitebuild")) {
+                    sender.sendMessage("Usage: /npc company sitebuild [office] — the CEO orders the company's industry site (or its corporate office).");
+                    return true;
+                }
+                boolean office = args.length >= 3 && args[2].equalsIgnoreCase("office");
+                String err = manager.orderCompanyBuild(p, office);
+                sender.sendMessage(err == null
+                        ? "§aBuild ordered — the host faction's builders will raise it from your company's material store."
+                        : "§c" + err);
+            }
             case "release" -> {
                 // §38: release YOUR worker to YOUR faction as a citizen — two-step confirm (run, read, run again), PERMANENT.
                 if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
@@ -1182,6 +1196,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
         s.sendMessage("/npc company director on|off — let a Director auto-run YOUR company's NPC workforce on the daily beat (§78; CEO only; default off)");
         s.sendMessage("/npc cure <name> — cure an NPC who was turned into a zombie villager (§77; admin, owner, faction leader or company CEO)");
         s.sendMessage("/npc list — your NPCs at a glance (the GUI roster: yours, alive)");
+        s.sendMessage("/npc company sitebuild [office] — (§80) a company CEO orders the company's industry site, or its corporate office");
         s.sendMessage("/npc payroll — daily wages, purses, totals (the Payroll panel as text)");
         s.sendMessage("/npc bed|zone|chest|recall|fire <name> — the NPC detail actions: bed/zone at your feet, chest you look at, recall to you, dismiss");
         s.sendMessage("/npc town [cancelproject|approvecompany <industry>|memorials|departures] — the Town & Roads panel as text");
@@ -1218,8 +1233,10 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
         if (args.length == 1) return List.of("help", "hire", "list", "release", "company", "cure", "baker", "road", "info", "daily", "gazette",
                 "transport", "route", "prisoners", "family", "requests", "health", "season", "director", "factions", "toggle",
                 "standing", "payroll", "town", "store", "designate", "point", "bed", "zone", "chest", "recall", "fire",
-                "vote", "politics", "ideology", "spy", "merc",
+                "vote", "politics", "ideology", "spy", "merc", "company",
                 "marry", "heir", "ambassador", "transfers", "propose", "accept", "divorce", "dynasty", "foster", "heraldry", "project", "building");
+        if (args.length == 2 && args[0].equalsIgnoreCase("company")) return List.of("sitebuild");
+        if (args.length == 3 && args[0].equalsIgnoreCase("company") && args[1].equalsIgnoreCase("sitebuild")) return List.of("office");
         if (args.length == 2 && args[0].equalsIgnoreCase("spy")) return List.of("plant", "recall", "mission", "reports", "report", "sweep", "status");
         if (args.length == 4 && args[0].equalsIgnoreCase("spy") && args[1].equalsIgnoreCase("mission")) return List.of("observe", "steal-funds", "steal-documents", "sabotage", "boost");
         if (args.length == 2 && args[0].equalsIgnoreCase("vote")) return List.of("cast");

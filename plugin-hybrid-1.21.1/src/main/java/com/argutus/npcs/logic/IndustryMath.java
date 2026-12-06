@@ -38,6 +38,28 @@ public final class IndustryMath {
         return (int) Math.floor(workers * (double) perWorker * multiplier);
     }
 
+    // ------------------------------------------------------------ §80 site gate
+
+    /**
+     * §80 (1.5.39): the industry-site output factor for a company. A
+     * company whose industry site STANDS produces at the with-site
+     * percentage of its computed yield; without one, at the without-site
+     * percentage. Percentages arrive as whole numbers (100 / 50 by
+     * default) and are clamped to 0..200 - the gate scales the yield
+     * the existing math produced; it never re-derives it.
+     */
+    public static double siteFactor(boolean siteStands, int withSitePct, int withoutSitePct) {
+        int pct = siteStands ? withSitePct : withoutSitePct;
+        pct = Math.max(0, Math.min(200, pct));
+        return pct / 100.0;
+    }
+
+    /** Apply a §80 site factor to a computed yield amount (floor, never negative). */
+    public static int gatedYield(int amount, double factor) {
+        if (amount <= 0 || factor <= 0) return 0;
+        return (int) Math.floor(amount * factor);
+    }
+
     // ------------------------------------------------------------ tranche pacing
 
     /** The per-pass tranche ceiling: at most this fraction of the seller's REMAINING daily cap may move in one pass. */

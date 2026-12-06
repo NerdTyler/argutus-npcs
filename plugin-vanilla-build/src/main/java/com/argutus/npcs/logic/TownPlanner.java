@@ -32,6 +32,22 @@ public final class TownPlanner {
             "farmer", "BAKERY", "miner", "SMITHY", "fisher", "TACKLE_SHOP",
             "woodcutter", "LUMBER_YARD", "digger", "WAREHOUSE", "hunter", "GUARD_POST");
 
+    /**
+     * §80 (1.5.39): the industry SITE per industry - the productive
+     * structure a company raises on its HQ territory (the shop above is
+     * the town's storefront for the trade; the site is the works).
+     * Industries absent here (banking, security, bakery...) have no
+     * site and are never output-gated for lacking one.
+     */
+    private static final Map<String, String> SITE_FOR_INDUSTRY = Map.of(
+            "farmer", "FACTORY_FARM", "miner", "MINE_WORKS", "fisher", "CANNERY",
+            "woodcutter", "SAWMILL", "digger", "MATERIALS_YARD", "hunter", "GAME_HALL");
+
+    /** §80: the site template for an industry, or null when the industry has none. */
+    public static String siteTemplateFor(String industry) {
+        return industry == null ? null : SITE_FOR_INDUSTRY.get(industry.toLowerCase());
+    }
+
     public static List<Project> buildQueue(PopulationTiers.Tier tier, String governmentId, String doctrineId,
                                            Set<String> industries, Map<String, Integer> storageTotals) {
         return buildQueue(tier, governmentId, doctrineId, industries, storageTotals, 0, 0);

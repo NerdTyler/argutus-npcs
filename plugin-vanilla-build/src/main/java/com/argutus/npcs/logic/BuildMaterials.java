@@ -60,6 +60,21 @@ public final class BuildMaterials {
             case "TOWN_HALL" -> Map.of("PRIMARY", 140, "OAK_LOG", 50, "GLASS", 20);
             case "BARN" -> Map.of("PRIMARY", 30, "OAK_LOG", 50, "HAY_BLOCK", 10);
             case "WORKSHOP" -> Map.of("PRIMARY", 70, "OAK_LOG", 30, "IRON_INGOT", 6);
+            // §80 (1.5.39): the industry sites + corporate office. Bills are
+            // sized to the §80 layouts (shell sites bill like their hall
+            // kin; the open-air farm/yard bill their ground + fence stock).
+            case "FACTORY_FARM" -> Map.of("PRIMARY", 25, "OAK_LOG", 20, "OAK_FENCE", 64, "OAK_FENCE_GATE", 2,
+                    "DIRT", 195, "GRAVEL", 26, "WHEAT", 65, "HAY_BLOCK", 4, "OAK_PLANKS", 12);
+            case "MATERIALS_YARD" -> Map.of("PRIMARY", 10, "OAK_LOG", 25, "OAK_FENCE", 36, "OAK_FENCE_GATE", 1,
+                    "GRAVEL", 99, "CHEST", 7, "BARREL", 3, "OAK_PLANKS", 9);
+            case "MINE_WORKS" -> Map.of("PRIMARY", 75, "OAK_LOG", 45, "IRON_INGOT", 6, "GLASS", 4,
+                    "RAIL", 6, "FURNACE", 2, "IRON_BLOCK", 1);
+            case "CANNERY" -> Map.of("PRIMARY", 70, "OAK_LOG", 35, "OAK_FENCE", 25, "BARREL", 8, "GLASS", 6);
+            case "SAWMILL" -> Map.of("PRIMARY", 70, "OAK_LOG", 55, "IRON_INGOT", 4, "GLASS", 6,
+                    "STONECUTTER", 1, "BARREL", 2);
+            case "GAME_HALL" -> Map.of("PRIMARY", 65, "OAK_LOG", 35, "OAK_FENCE", 8, "CAMPFIRE", 2, "GLASS", 6);
+            case "CORPORATE_OFFICE" -> Map.of("PRIMARY", 120, "OAK_LOG", 45, "GLASS", 16,
+                    "BOOKSHELF", 4, "LECTERN", 1, "CHEST", 2);
             case "WATCHTOWER" -> Map.of("PRIMARY", 65, "OAK_LOG", 20);
             case "LIBRARY" -> Map.of("PRIMARY", 70, "OAK_LOG", 35, "BOOKSHELF", 12, "GLASS", 10);
             // Signature buildings are landmarks: the biggest bills in the table.

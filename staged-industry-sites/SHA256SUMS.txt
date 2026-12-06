@@ -1,0 +1,4 @@
+b8bf106d427f0bb0a3af19244fb7a0fe2497755bae7aa3cc41d7625dc5d7aff4  ArgutusCompanies-1.3.17-hybrid1.jar
+e896613218e81b455b84f1b88e2128570e12032c158453da4cef8462711959dc  ArgutusCompanies-1.3.17.jar
+26aaedd6f2e38ce764b65273e37f77ef99e4fab933beafaeb79ba41b10932703  ArgutusNpcs-1.5.39-hybrid1.jar
+61773c31a1b02f0d1a8d88defa786cfda0652eed8fb7d1f1054bd4ed07796dce  ArgutusNpcs-1.5.39.jar

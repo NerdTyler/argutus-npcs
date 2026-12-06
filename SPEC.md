@@ -13772,3 +13772,39 @@ The live servers take the same two values at deploy time (config edits beside th
 **The double-settlement bug.** `NpcManager.onDeath` judged `state != QUIT` but never `state != DEAD`, and the world on 2026-12-06 held DUPLICATE bodies for single records (three distinct Faelar entities, two Rosies, two Mashkas — distinct entity uuids in the vanilla log). Every body death re-ran the full death waterfall: memorial, funeral burn, estate split. One person could be buried three times in an afternoon. The fix is one condition — an already-DEAD record settles nothing; the duplicate body is simply unmapped. (Why duplicate bodies spawn at all is a separate open investigation in the adoption/spawn sweeps; this hotfix removes the corruption it caused.) The day's trigger, for the record: a zombie killed Dagna the guard at 13:37 EST; infection turned townsfolk (the pre-§77 world), the turned attacked the town, guards and citizens fought back, and the brawl cascaded for half an hour — 13 Argutus records ended DEAD, several more than once. §77's immunity, live the same afternoon, closes the trigger: plugin NPCs can no longer turn, so no patient-zero cascade can start again.
 
 **The revival (Tyler's order, 2026-12-06: "fix the dead count").** The 13 DEAD Argutus records on vanilla were restored to ACTIVE by direct record surgery while the server was stopped (state flip only — anchors, roles, levels untouched; purses stay where the waterfalls left them, at or near zero, and refill from wages). The duplicate memorials in town.yml stand as history; the estate transfers are not unwound. Revival is an admin act, not a mechanic: there is still no in-game resurrection, and §77's cure remains the only road back for the turned.
+## 80. Industry sites + the corporate office (NPCs 1.5.39 / 1.5.39-hybrid1, 2026-12-06, Tyler's orders — BUILT, staged at staged-industry-sites/, NOT deployed)
+
+Tyler's orders, 2026-12-06: "Build the industry-site set" · "like factory farms for plants and animals for farming for example" · "allow a corporate office hq to must exist in faction territory depending on faction type and relation to company / who owns company etc" (the HQ half of that order is Companies §21, in ArgutusCompanies 1.3.17 — this section is the building half). Numbered §80 because §76–§79 belong to the 1.5.38 wave on its own branch; the sections reunite when the branches do.
+
+### 80.1 The sites (one per TownPlanner industry)
+
+Each industry in `TownPlanner.SHOP_FOR_INDUSTRY` gains a SITE — the productive works, where the shop is the trade's storefront (`TownPlanner.siteTemplateFor`, proven by `IndustrySitesTest`):
+
+| Industry | Site | The build |
+|---|---|---|
+| farmer | FACTORY_FARM | A fenced 15×13 industrial farm: dirt crop rows under wheat, gravel irrigation channels every third row, and a back-third animal pen (inner fence + gate, hay stack, roofed shelter bay). An industrial farm, not a cottage garden. |
+| miner | MINE_WORKS | A 7×7 shaft house under a log headframe (legs, crossbeam, iron pulley), rails running the floor, a furnace pair at the back wall. |
+| fisher | CANNERY | A 9×7 processing hall: two fence drying racks across the floor, the barrel row the catch is packed into. |
+| woodcutter | SAWMILL | A 9×7 mill hall: two-high log piles stand in the yard inside, a stonecutter for the saw bench. |
+| digger | MATERIALS_YARD | An open 11×9 gravel yard in a fence: chest/barrel storage bays along the back, an open-fronted shelter shed. |
+| hunter | GAME_HALL | A 9×7 lodge: smoking campfires at the back corners under a rack row. |
+
+Plus **CORPORATE_OFFICE** (9×7 hall: lectern desk, charter shelves, the office vault chest) — the physical seat of a company's HQ under Companies §21. All seven are ordinary §19 templates: `Templates` footprint + layout (the farm and the yard generate bespoke open-air layouts; the halls ride the shared shell with trade flavour), `BuildMaterials` bills in real materials under every government style, and all seven are registered in `MaterialVariants.ALL_TEMPLATES`. Layouts are cell-unique by test — the §70 construction bill derives from the layout verbatim, so no cell may be placed twice.
+
+### 80.2 How a site gets built (the queue)
+
+A site is a normal BUILDING project with two extra stamps — `company-id` and `company-name` — started through `BuildEngine.startProject` with the company's own store key (`COMPANY:<id>`), so its materials draw from the **company's material chest**, never the host's. The host faction (the HQ territory's owner; for NPC companies their home faction; falling back to the CEO's faction) lends its builders: the project steps live when the host's builders are present and in the §37 away-work remote pass like every other project of that faction. One active build per faction at a time remains the engine's standing behaviour — a company site queues in the same line as the town's own builds.
+
+- **NPC companies** queue their site automatically on the Director cycle (`runNpcCompanyDirectors`), once they have an HQ (their home-faction anchor), when `director.industry-sites-enabled` (default true) and no site project was ever queued for them: the project id is stamped into the company book (`site-project-id`), so a cancelled site is never silently re-queued — re-ordering is a decision, not an accident.
+- **Player companies**: the CEO orders the build — `/npc company sitebuild` for the industry site, `/npc company sitebuild office` for the CORPORATE_OFFICE (command + tab completion; the §67 parity hub button is a follow-up, the command is the door in this build). The seam for the player-company Director of the 1.5.38 wave is `NpcManager.startCompanySite / startCompanyOffice` themselves — public, error-string-returning, and already HQ-law gated; that branch's Director calls them unchanged when it lands.
+- **The §21 gate**: every start first consults Companies' `hqLawVerdict` through the NPCs `CompaniesHook` seam (reflective, resolved separately like the §71 seams; a pre-1.3.17 Companies jar reads as ungated, fail-soft). No lawful HQ, no site — the refusal text is Companies' own.
+
+The site origin stands one footprint east of the HQ (claim centre for player companies, faction home for NPC companies); §35 site prep grades it like any other build.
+
+### 80.3 Function, not decoration (the output gate)
+
+A company's staffed output routes through its site. In the §37 away-work pass, a COMPANY-owned production worker's simulated yield — computed by `AwayWorkMath.yieldAmount`, untouched — is scaled by `IndustryMath.siteFactor` at the deposit seam: **100%** while the company's site for its *current* industry stands (a COMPLETE company-stamped project under that industry's site template), **50%** while it does not. The percentages are config (`director.industry-site-output-with-site-pct` / `director.industry-site-output-without-site-pct`), the factor is judged once per company per day, and a company baker's conversion cap rides the same gate. Industries with no site template (bakery, banking, security…) are never gated — the factor reads 1.0 — and live-gathered deposits are never scaled: a worker holding real blocks deposits real blocks. The §56 town-industry engine is a faction system and is not gated; the company path gated here is the company-storage production the NPC company director trades from (the §65-style company analogue).
+
+### 80.4 What this section does not do
+
+No production math was forked (`productionUnits`, `yieldAmount` unchanged; the gate multiplies results at the seam). No site is required for a company to exist, trade, or hold claims — the gate prices the missing works, it does not ban the company. Damage/repair of a standing site rides §60 maintenance like any completed project; standing is judged on the project record, and §60's repair pass is what keeps the record honest.
