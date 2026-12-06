@@ -113,8 +113,22 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                 // RESIDENT citizen into YOUR company; fire returns an employee to your faction as a
                 // citizen. CEO only, two-step confirm like §38. Text twin of the hub's Employ button.
                 if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
+                if (args.length >= 2 && args[1].equalsIgnoreCase("director")) {
+                    // §78 (1.5.38): the player-company Director toggle — CEO only, default OFF.
+                    if (args.length < 3 || !(args[2].equalsIgnoreCase("on") || args[2].equalsIgnoreCase("off"))) {
+                        sender.sendMessage("Usage: /npc company director on|off — a Director runs YOUR company's NPC workforce on the daily beat (§78): hires from your workers and your faction's resident citizens while the treasury holds the payroll reserve, sheds back to the reserve, posts provisions contracts, delivers board contracts.");
+                        return true;
+                    }
+                    boolean on = args[2].equalsIgnoreCase("on");
+                    String err = manager.setPlayerCompanyDirector(p, on);
+                    sender.sendMessage(err == null
+                            ? (on ? "§aCompany Director ON — it works your company's NPC roster on the daily beat. Your employees, your call: toggle it off any time and they stay as they are."
+                                  : "§aCompany Director OFF — from the next beat it takes no actions. Your employees stay as they are.")
+                            : "§c" + err);
+                    return true;
+                }
                 if (args.length < 3 || !(args[1].equalsIgnoreCase("hire") || args[1].equalsIgnoreCase("fire"))) {
-                    sender.sendMessage("Usage: /npc company hire <name> | /npc company fire <name> — employ an NPC by YOUR company, or release one back to your faction (§76).");
+                    sender.sendMessage("Usage: /npc company hire <name> | /npc company fire <name> | /npc company director on|off — employ an NPC by YOUR company, release one back to your faction, or toggle its Director (§76/§78).");
                     return true;
                 }
                 boolean hiring = args[1].equalsIgnoreCase("hire");
@@ -1165,6 +1179,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
         s.sendMessage("/npc baker <name> [on|off] — a baker's auto-find wheat toggle (§40; ON searches the town's storage, OFF = his assigned chest only)");
         s.sendMessage("/npc release <name> — release YOUR worker to YOUR faction as a citizen (§38; two-step confirm; PERMANENT, one-way)");
         s.sendMessage("/npc company hire|fire <name> — employ YOUR worker or YOUR faction's resident citizen by YOUR company, or release an employee back to your faction (§76; CEO only; two-step confirm)");
+        s.sendMessage("/npc company director on|off — let a Director auto-run YOUR company's NPC workforce on the daily beat (§78; CEO only; default off)");
         s.sendMessage("/npc cure <name> — cure an NPC who was turned into a zombie villager (§77; admin, owner, faction leader or company CEO)");
         s.sendMessage("/npc list — your NPCs at a glance (the GUI roster: yours, alive)");
         s.sendMessage("/npc payroll — daily wages, purses, totals (the Payroll panel as text)");
@@ -1307,7 +1322,8 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
             }
             return out;
         }
-        if (args.length == 2 && args[0].equalsIgnoreCase("company")) return List.of("hire", "fire");
+        if (args.length == 2 && args[0].equalsIgnoreCase("company")) return List.of("hire", "fire", "director");
+        if (args.length == 3 && args[0].equalsIgnoreCase("company") && args[1].equalsIgnoreCase("director")) return List.of("on", "off");
         if (args.length == 3 && args[0].equalsIgnoreCase("company") && sender instanceof Player p) {
             // §76: hire offers the CEO's pools (household workers, his faction's citizens);
             // fire offers his own company's employees.

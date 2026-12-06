@@ -3063,6 +3063,7 @@ public final class NpcManager implements Listener {
             }
         }
         runNpcCompanyDirectors();
+        runPlayerCompanyDirectors();
         build.dailyRoads();
         build.dailyRoutes();
         // v1.1 passes (SPEC §28): families, health & plague, prisoners, crime,
@@ -3935,6 +3936,173 @@ public final class NpcManager implements Listener {
                 }
             }
         }
+    }
+
+    // ------------------------------------------------------------ §78 player-company Director (1.5.38)
+
+    /** §78: the opt-in read — is this company's player-company Director on? */
+    public boolean playerCompanyDirectorOn(UUID companyId) {
+        var book = town.playerCompanyDirectors.get(companyId.toString());
+        return book != null && Boolean.TRUE.equals(book.get("enabled"));
+    }
+
+    /**
+     * §78 (1.5.38): the CEO's toggle for the player-company Director.
+     * CEO-only, player-founded companies only (the §76 door company —
+     * NPC and state companies run their own directors and are refused
+     * by the same gate). Default OFF: no book, no direction. The book
+     * lives in the town store beside the NPC-company books, keyed by
+     * company id, and persists across restarts; it governs THIS
+     * server's NPC employees of the company, because NPC records are
+     * per-server even though the company is not.
+     */
+    public String setPlayerCompanyDirector(Player p, boolean on) {
+        if (!companies.available()) return "ArgutusCompanies is not available — the company Director is off.";
+        var co = playerCompanyCeoOf(p);
+        if (co == null) return "You are not the CEO of a player-founded company — only its CEO directs it. (NPC and state companies run their own directors.)";
+        var book = town.playerCompanyDirectors.computeIfAbsent(co.id().toString(), k -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("company-id", k);
+            return m;
+        });
+        book.put("enabled", on);
+        save();
+        NpcEvents.emit(plugin, "company_director", co.name(), p.getName(),
+                "Company Director turned " + (on ? "ON" : "OFF") + " for " + co.name() + " by its CEO.");
+        return null;
+    }
+
+    /**
+     * §78 (1.5.38) THE PLAYER-COMPANY DIRECTOR'S DAILY BEAT — the
+     * NPC-company director's discipline on the §76 rails, for every
+     * opted-in player company: shed back to the payroll reserve
+     * (most-recently-hired first, by the Companies roster's hire
+     * stamps), post the provisions contract when stores run low,
+     * deliver from the expired player-first pool, and hire from the
+     * §76 pool (the CEO's household workers first, then his faction's
+     * resident citizens) while the reserve covers the would-be
+     * roster. Verdicts are PlayerCompanyDirectorMath's; every act is
+     * logged through NpcEvents, the channel the NPC-company
+     * director's own consequential acts use. The fences are
+     * structural: nothing here touches player members, claims,
+     * diplomacy, prices, or the CEO's faction Director — and with
+     * the Companies hook down the beat does not run at all.
+     */
+    private void runPlayerCompanyDirectors() {
+        if (!companies.available()) return;
+        int playerFirstHours = plugin.getConfig().getInt("npc-companies.player-first-window-hours", 12);
+        int cap = plugin.getConfig().getInt("caps.workers-per-company", 10);
+        int reserveDays = plugin.getConfig().getInt("npc-companies.hire-reserve-days", 7);
+        double adminFee = plugin.getConfig().getDouble("citizens.admin-fee-per-day", 1);
+        boolean dirty = false;
+        for (Map<String, Object> book : new ArrayList<>(town.playerCompanyDirectors.values())) {
+            if (!Boolean.TRUE.equals(book.get("enabled"))) continue;
+            UUID companyId = UUID.fromString(String.valueOf(book.get("company-id")));
+            var co = companies.byId(companyId);
+            if (co == null) {
+                book.put("enabled", false);
+                dirty = true;
+                NpcEvents.emit(plugin, "company_director", String.valueOf(book.get("company-id")), "-",
+                        "Company Director stood down — the company no longer exists.");
+                continue;
+            }
+            // Defensive: a book on an NPC/state company is not this Director's company (the toggle refuses them).
+            if (town.npcCompanies.containsKey(companyId.toString())) continue;
+            if (phase9.stateCompanies.stream().anyMatch(c -> companyId.toString().equals(String.valueOf(c.get("company-id"))))) continue;
+            UUID ceoId = co.ceo();
+            var ceoFaction = factions.available() ? factions.factionOf(ceoId) : null;
+            List<NpcRecord> employees = new ArrayList<>();
+            for (NpcRecord r : records.values()) {
+                if (r.ownerType() == OwnerType.COMPANY && r.ownerId().equals(companyId.toString())) employees.add(r);
+            }
+            double rosterCost = employees.stream().mapToDouble(r -> modifiersFor(r).dailyWage() + adminFee).sum();
+            // The §76 pool, in the door's order: the CEO's household workers, then his faction's resident citizens.
+            List<NpcRecord> pool = new ArrayList<>();
+            for (NpcRecord r : records.values()) {
+                if (r.ownerType() == OwnerType.PLAYER && r.ownerId().equals(ceoId.toString())
+                        && r.kind() == NpcKind.WORKER && r.state() == NpcState.ACTIVE) pool.add(r);
+            }
+            if (ceoFaction != null) {
+                for (NpcRecord r : records.values()) {
+                    if (r.ownerType() == OwnerType.FACTION && r.ownerId().equals(ceoFaction.id().toString())
+                            && r.kind() == NpcKind.CITIZEN && r.role() == NpcRole.RESIDENT && r.state() == NpcState.ACTIVE) pool.add(r);
+                }
+            }
+            double candidateCost = pool.stream().mapToDouble(r -> modifiersFor(r).dailyWage() + adminFee).min().orElse(0);
+            Map<String, Integer> storage = town.companyStorage.getOrDefault(companyId.toString(), Map.of());
+            int storageTotal = storage.values().stream().mapToInt(Integer::intValue).sum();
+            CompaniesHook.ContractInfo deliverable = null;
+            for (var ct : companies.openContracts()) {
+                if (!"DELIVERY".equals(ct.kind()) || ct.acceptorCompany() != null) continue;
+                if (companyId.equals(ct.posterId())) continue;
+                long ageHours = (System.currentTimeMillis() - ct.createdAt()) / 3_600_000L;
+                if (ageHours < playerFirstHours) continue;
+                if (storage.getOrDefault(ct.item(), 0) >= ct.amount()) { deliverable = ct; break; }
+            }
+            var snap = new com.argutus.npcs.logic.PlayerCompanyDirectorMath.Snapshot(co.treasury(), rosterCost, candidateCost,
+                    employees.size(), cap, pool.size(), reserveDays, storageTotal < 20, deliverable != null);
+            for (var action : com.argutus.npcs.logic.PlayerCompanyDirectorMath.decide(snap)) {
+                switch (action) {
+                    case SHED -> {
+                        if (ceoFaction == null) {
+                            NpcEvents.emit(plugin, "company_director", co.name(), "-",
+                                    co.name() + "'s Director would shed employees back to the reserve, but its CEO has no faction for them to land in — nobody was shed.");
+                            break;
+                        }
+                        // Most-recently-hired first: the roster's hire stamps, newest first (unstamped = longest-serving, shed last).
+                        List<NpcRecord> shedOrder = new ArrayList<>(employees);
+                        shedOrder.sort(java.util.Comparator.comparingLong((NpcRecord r) -> companies.employeeHiredAt(companyId, r.id())).reversed());
+                        for (NpcRecord w : shedOrder) {
+                            double costNow = employees.stream().mapToDouble(r -> modifiersFor(r).dailyWage() + adminFee).sum();
+                            if (employees.size() <= cap && !com.argutus.npcs.logic.PlayerCompanyDirectorMath.shedNeeded(co.treasury(), costNow, employees.size(), reserveDays)) break;
+                            releaseFromCompany(w, companyId, ceoFaction.id());
+                            employees.remove(w);
+                            dirty = true;
+                            NpcEvents.fired(plugin, w.name(), co.name(),
+                                    co.name() + "'s Director released " + w.name() + " back to " + ceoFaction.name() + " (payroll reserve).");
+                        }
+                    }
+                    case POST_BUY_CONTRACT -> {
+                        double reward = 60;
+                        if (companies.companyTreasuryWithdraw(companyId, reward)) {
+                            UUID ct = companies.postDeliveryContract("COMPANY", companyId, co.name(), null,
+                                    "BREAD", 16, "Provisions for " + co.name(), reward, 72);
+                            if (ct == null) companies.companyTreasuryDeposit(companyId, reward);
+                            else {
+                                dirty = true;
+                                NpcEvents.emit(plugin, "company_director", co.name(), "-",
+                                        co.name() + "'s Director posted a provisions contract: 16 BREAD for " + (long) reward + " (company treasury).");
+                            }
+                        }
+                    }
+                    case DELIVER -> {
+                        if (deliverable != null && companies.npcAcceptContract(deliverable.id(), companyId)) {
+                            Map<String, Integer> st = new LinkedHashMap<>(town.companyStorage.getOrDefault(companyId.toString(), Map.of()));
+                            st.merge(deliverable.item(), -deliverable.amount(), Integer::sum);
+                            town.companyStorage.put(companyId.toString(), st);
+                            companies.npcCompleteDelivery(deliverable.id(), companyId, deliverable.amount(), deliverable.reward());
+                            dirty = true;
+                            NpcEvents.emit(plugin, "company_director", co.name(), "-",
+                                    co.name() + "'s Director delivered " + deliverable.amount() + " " + deliverable.item() + " on a board contract for " + (long) deliverable.reward() + ".");
+                            deliverable = null;
+                        }
+                    }
+                    case HIRE -> {
+                        if (!pool.isEmpty()) {
+                            NpcRecord hire = pool.get(0);
+                            String source = hire.ownerType() == OwnerType.PLAYER ? "household" : "faction";
+                            hireIntoCompany(hire, companyId);
+                            employees.add(hire);
+                            pool.remove(0);
+                            dirty = true;
+                            NpcEvents.hired(plugin, hire.name(), co.name(),
+                                    co.name() + "'s Director hired " + hire.name() + " (" + hire.role().name().toLowerCase() + ") from the CEO's " + source + ".");
+                        }
+                    }
+                }
+            }
+        }
+        if (dirty) save();
     }
 
     // ============================================================ v1.1 (SPEC §28)

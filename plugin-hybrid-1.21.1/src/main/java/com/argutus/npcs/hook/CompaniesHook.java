@@ -329,6 +329,25 @@ public final class CompaniesHook implements RetryableHook {
         } catch (ReflectiveOperationException e) { return false; }
     }
 
+    /**
+     * §78 (1.5.38): when an NPC employee was hired into a company —
+     * the roster value {@link #addEmployee} stamps (epoch millis),
+     * or 0 when the roster holds no stamp for them. The player-company
+     * Director sheds most-recently-hired first and reads the order
+     * here; no other hook surface exposes the roster's stamps.
+     */
+    public long employeeHiredAt(UUID companyId, UUID npcId) {
+        if (!resolve()) return 0;
+        try {
+            Object co = byIdM.invoke(manager, companyId);
+            if (co == null) return 0;
+            @SuppressWarnings("unchecked")
+            Map<UUID, Long> employees = (Map<UUID, Long>) cEmployees.invoke(co);
+            Long at = employees.get(npcId);
+            return at == null ? 0L : at;
+        } catch (ReflectiveOperationException e) { return 0; }
+    }
+
     public boolean disband(UUID companyId, String how) {        if (!resolve()) return false;
         try {
             Object co = byIdM.invoke(manager, companyId);
