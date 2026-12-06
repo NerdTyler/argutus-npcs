@@ -1823,6 +1823,123 @@ public final class NpcManager implements Listener {
         r.setEntityRef("");
     }
 
+    // ------------------------------------------------------------ §77 zombie immunity & cure (1.5.38)
+
+    /**
+     * §77 (1.5.38) ZOMBIE IMMUNITY: a managed NPC's villager body can
+     * never be infected into a zombie villager. Vanilla conversion
+     * runs through EntityTransformEvent; the verdict (ZombieGuardMath)
+     * cancels any transform whose result is a zombie villager when the
+     * source entity is linked to a record — by the entity map, or by
+     * the record id stamped in the entity's persistent data (the stamp
+     * is the linkage that survives everything else). Unlinked villagers
+     * are vanilla's business and transform freely. The record side
+     * holds by construction: a conversion is not a death — onDeath
+     * keys off EntityDeathEvent, which a transform never fires — so
+     * no record is ever marked DEAD for turning.
+     */
+    @EventHandler
+    public void onInfectionTransform(org.bukkit.event.entity.EntityTransformEvent e) {
+        if (!(e.getEntity() instanceof Villager)) return;
+        boolean linked = entityToRecord.containsKey(e.getEntity().getUniqueId()) || recordIdOfEntity(e.getEntity()) != null;
+        if (com.argutus.npcs.logic.ZombieGuardMath.blocksTransform(linked, e.getTransformedEntity().getType().name())) {
+            e.setCancelled(true);
+        }
+    }
+
+    /** §77: the record id an entity carries in its persistent data, or null — the PDC linkage, read the way adopt() reads it. */
+    private UUID recordIdOfEntity(Entity e) {
+        if (pdcKey == null) return null;
+        String id = e.getPersistentDataContainer().get(pdcKey, PersistentDataType.STRING);
+        if (id == null) return null;
+        try {
+            UUID rid = UUID.fromString(id);
+            return records.containsKey(rid) ? rid : null;
+        } catch (IllegalArgumentException ignored) { return null; }
+    }
+
+    /**
+     * §77: find the zombie-villager body carrying a record's identity,
+     * or null. Three roads, in order: the record's currently linked
+     * entity (the adoption sweep maps a turned body on chunk load —
+     * vanilla conversion copies the entity's data, PDC included, into
+     * the zombie villager), the record's stored entity ref, and a scan
+     * of loaded zombie villagers by PDC stamp, falling back to the
+     * display name (conversion keeps the custom name). A zombie in an
+     * UNLOADED chunk is not findable — the same limit the whole entity
+     * model lives under (adoption happens on chunk load); the cure's
+     * refusal says so instead of pretending otherwise.
+     */
+    private Entity findZombieBody(NpcRecord r) {
+        Entity linked = entityOf(r);
+        if (linked instanceof org.bukkit.entity.ZombieVillager) return linked;
+        if (!r.entityRef().isBlank()) {
+            try {
+                Entity e = Bukkit.getEntity(UUID.fromString(r.entityRef()));
+                if (e instanceof org.bukkit.entity.ZombieVillager) return e;
+            } catch (IllegalArgumentException ignored) {}
+        }
+        for (org.bukkit.World w : Bukkit.getWorlds()) {
+            for (Entity e : w.getEntities()) {
+                if (!(e instanceof org.bukkit.entity.ZombieVillager)) continue;
+                if (r.id().equals(recordIdOfEntity(e))) return e;
+                String cn = e.getCustomName();
+                if (cn != null) {
+                    String head = org.bukkit.ChatColor.stripColor(cn).split(" — ")[0].trim();
+                    if (head.equals(r.name()) || head.startsWith(r.name() + " ")) return e;
+                }
+            }
+        }
+        return null;
+    }
+
+    /** §77: the cure gate — standing (admin, the NPC's owner, their faction's leader, their company's CEO) plus the body verdict. */
+    public String cureCheck(Player p, NpcRecord r) {
+        boolean standing = p.hasPermission("argutusnpcs.admin")
+                || (r.ownerType() == OwnerType.PLAYER && r.ownerId().equals(p.getUniqueId().toString()))
+                || (r.ownerType() == OwnerType.COMPANY && companies.available() && companies.byId(UUID.fromString(r.ownerId())) != null
+                        && p.getUniqueId().equals(companies.byId(UUID.fromString(r.ownerId())).ceo()))
+                || (r.ownerType() == OwnerType.FACTION && factions.available()
+                        && "LEADER".equals(factions.rankOf(UUID.fromString(r.ownerId()), p.getUniqueId())));
+        if (!standing) return "Only an admin, " + r.name() + "'s owner, their faction's leader or their company's CEO can cure them.";
+        String code = com.argutus.npcs.logic.ZombieGuardMath.cureCheck(r.state().name(), findZombieBody(r) != null);
+        if (code == null) return null;
+        return switch (code) {
+            case "gone" -> r.name() + " is gone — no zombie villager carries their name. One whose turned body was destroyed cannot be cured.";
+            case "not-found" -> "No zombie villager carrying " + r.name() + "'s identity is loaded. If they turned, the zombie stands in an unloaded chunk — go to where they were last seen and try again.";
+            default -> "Cure refused (" + code + ").";
+        };
+    }
+
+    /**
+     * §77 (1.5.38): cure a turned NPC. The zombie body is removed and
+     * the person is respawned through the ordinary spawn path — the
+     * record never stopped holding their role, owner, level, XP and
+     * purse, so the fresh villager materialises at their anchor
+     * exactly as they were, relinked (PDC stamp, entity map, entity
+     * ref) by spawn() itself. The record is restored to ACTIVE.
+     * Returns an error string, or null on success.
+     */
+    public String cureZombie(Player p, NpcRecord r) {
+        String err = cureCheck(p, r);
+        if (err != null) return err;
+        Entity zombie = findZombieBody(r);
+        if (zombie == null) return "No zombie villager carrying " + r.name() + "'s identity is loaded.";
+        entityToRecord.remove(zombie.getUniqueId());
+        entityToRecord.values().removeIf(rid -> rid.equals(r.id()));
+        zombie.remove();
+        r.setState(NpcState.ACTIVE);
+        spawn(r);
+        save();
+        return null;
+    }
+
+    /** §77: resolve any record by name (the cure judges standing itself, so no pool preference). */
+    public NpcRecord findByName(String name) {
+        for (NpcRecord r : records.values()) if (r.name().equalsIgnoreCase(name)) return r;
+        return null;
+    }
+
     // ------------------------------------------------------------ spawn safety (§36.7, 1.5.1)
 
     private int spawnSafetyRadius() {

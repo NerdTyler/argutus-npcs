@@ -144,6 +144,21 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                         ? (hiring ? "§a" + r.name() + " now works for your company." : "§a" + r.name() + " released — now a citizen of your faction.")
                         : "§c" + err);
             }
+            case "cure" -> {
+                // §77 (1.5.38): cure an NPC who was turned into a zombie villager before the
+                // immunity landed — the zombie body is removed and the person respawns at
+                // their anchor, ACTIVE, role/owner/purse intact. Admin, owner, faction
+                // leader or company CEO (the manager judges standing).
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
+                if (args.length < 2) { sender.sendMessage("Usage: /npc cure <name> — restore an NPC who was turned into a zombie villager (§77)."); return true; }
+                String name = String.join(" ", Arrays.copyOfRange(args, 1, args.length));
+                NpcRecord r = manager.findByName(name);
+                if (r == null) { sender.sendMessage("No NPC named " + name + "."); return true; }
+                String err = manager.cureZombie(p, r);
+                sender.sendMessage(err == null
+                        ? "§a" + r.name() + " is cured — back on their feet at their anchor, themselves again."
+                        : "§c" + err);
+            }
             case "baker" -> {
                 // §40: a baker's auto-find wheat toggle — query with no third arg, set with on|off.
                 if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
@@ -1150,6 +1165,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
         s.sendMessage("/npc baker <name> [on|off] — a baker's auto-find wheat toggle (§40; ON searches the town's storage, OFF = his assigned chest only)");
         s.sendMessage("/npc release <name> — release YOUR worker to YOUR faction as a citizen (§38; two-step confirm; PERMANENT, one-way)");
         s.sendMessage("/npc company hire|fire <name> — employ YOUR worker or YOUR faction's resident citizen by YOUR company, or release an employee back to your faction (§76; CEO only; two-step confirm)");
+        s.sendMessage("/npc cure <name> — cure an NPC who was turned into a zombie villager (§77; admin, owner, faction leader or company CEO)");
         s.sendMessage("/npc list — your NPCs at a glance (the GUI roster: yours, alive)");
         s.sendMessage("/npc payroll — daily wages, purses, totals (the Payroll panel as text)");
         s.sendMessage("/npc bed|zone|chest|recall|fire <name> — the NPC detail actions: bed/zone at your feet, chest you look at, recall to you, dismiss");
@@ -1184,7 +1200,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (args.length == 1) return List.of("help", "hire", "list", "release", "company", "baker", "road", "info", "daily", "gazette",
+        if (args.length == 1) return List.of("help", "hire", "list", "release", "company", "cure", "baker", "road", "info", "daily", "gazette",
                 "transport", "route", "prisoners", "family", "requests", "health", "season", "director", "factions", "toggle",
                 "standing", "payroll", "town", "store", "designate", "point", "bed", "zone", "chest", "recall", "fire",
                 "vote", "politics", "ideology", "spy", "merc",
@@ -1308,6 +1324,12 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                     if (own || citizen) out.add(r.name());
                 }
             }
+            return out;
+        }
+        if (args.length == 2 && args[0].equalsIgnoreCase("cure")) {
+            // §77: the cure resolves ANY record by name (standing is judged at the cure itself).
+            List<String> out = new ArrayList<>();
+            for (NpcRecord r : manager.records()) out.add(r.name());
             return out;
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("road")) return List.of("a", "b");
