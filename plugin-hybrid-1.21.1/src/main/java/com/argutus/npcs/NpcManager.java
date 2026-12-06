@@ -2071,7 +2071,12 @@ public final class NpcManager implements Listener {
         if (rid == null) return;
         NpcRecord r = records.get(rid);
         entityToRecord.remove(e.getEntity().getUniqueId());
-        if (r != null && r.state() != NpcState.QUIT) {
+        // 1.5.39 hotfix (2026-12-06): an already-DEAD record settles NOTHING twice.
+        // Duplicate bodies of one record existed in the world on 2026-12-06 (three
+        // distinct Faelar entities) and each body death re-ran the waterfall —
+        // one person, three funerals, three estate burns. The first death is the
+        // death; a later duplicate body is just removed from the map above.
+        if (r != null && r.state() != NpcState.QUIT && r.state() != NpcState.DEAD) {
             r.setState(NpcState.DEAD);
             e.getDrops().clear(); // no loot, ever: no purse/item farming incentive (Q3 addendum)
             Player killer = e.getEntity().getKiller();
