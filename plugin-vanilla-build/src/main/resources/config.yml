@@ -42,7 +42,7 @@ workers:
   level-max-rate-bonus-percent: 25
   away-work:                       # §37 self-running NPCs: simulated labor at the daily cycle (04:00)
     enabled: true                  # master switch — NPCs nobody watched still work, once a day, simulated
-    efficiency: 0.5                # simulated yield = base table x this x level bonus x trait rate
+    efficiency: 0.75               # simulated yield = base table x this x level bonus x trait rate (0.5 -> 0.75 in 1.5.38, Tyler's productivity raise 2026-12-06: an unwatched workday now yields three quarters of a watched one)
     builder-blocks-per-day: 200    # per-project daily cap for the remote build pass (NPC factions x0.7 cadence)
     baker-bread-per-day: 16        # §40 the baker: base daily conversion cap (loaves) before efficiency x level; wheat is drawn 3:1 from real stock
     yield-farmer: "WHEAT:8,CARROT:4,POTATO:4"   # base daily tables before scaling; blank = built-in table
@@ -549,7 +549,7 @@ director:
   # town's chests (food in full; materials up to the reserved-bills + surplus-buffer band), and
   # the sales beat sells the rest in tranches: DivinityEconomy live at its own sell valuation
   # (quantity registered — the market adjusts), or the §51 shadow export while Divinity is down.
-  industry-output-per-worker: 28   # units of output per staffed worker per daily cycle (§65, 1.5.23: was 8 — at ~0.55/unit a worker grossed ≈4.4/day against a 25/day wage; 28 is a full NPC workday, still far below a player's gathering rate; the §65 gov production multiplier rides on top)
+  industry-output-per-worker: 42   # units of output per staffed worker per daily cycle (§65, 1.5.23: was 8 — at ~0.55/unit a worker grossed ≈4.4/day against a 25/day wage; 28 grossed ≈15.4/day; 42 in 1.5.38, Tyler's productivity raise 2026-12-06: ≈23.1/day, close to covering the wage before the §65 gov production multiplier rides on top; still far below a player's gathering rate)
   sustainability-runway-days: 30   # §65 (1.5.23): when the treasury's runway (days of net citizen burn in hand, SustainabilityMath) falls below this, the Director defends the income base — food/housing/jobs/state companies run, recruitment/territory/institutions pause until the buffer rebuilds. 0 disables the gate
   industry-output:                 # the output item per industry (baker §40's wheat→bread chain is separate and unchanged)
     farmer: WHEAT
