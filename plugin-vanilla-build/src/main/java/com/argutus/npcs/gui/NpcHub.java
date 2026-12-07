@@ -4,6 +4,7 @@ import com.argutus.npcs.NpcManager;
 import com.argutus.npcs.build.BuildEngine;
 import com.argutus.npcs.logic.DreadMath;
 import com.argutus.npcs.logic.PopulationTiers;
+import com.argutus.npcs.logic.RosterOwnerMath;
 import com.argutus.npcs.model.NpcKind;
 import com.argutus.npcs.model.NpcRecord;
 import com.argutus.npcs.model.NpcRole;
@@ -75,6 +76,7 @@ public final class NpcHub implements Listener {
         switch (key) {
             case "roster-workers" -> openList(p, NpcKind.WORKER);
             case "roster-citizens" -> openList(p, NpcKind.CITIZEN);
+            case "company-staff" -> openCompanyStaff(p);
             case "payroll" -> openPayroll(p);
             case "standing-outlaws" -> openStanding(p);
             case "town-approvals" -> openTown(p);
@@ -169,6 +171,16 @@ public final class NpcHub implements Listener {
         // door — it was the one subsystem reachable only by guessing /property board.
         i.setItem(47, item(Material.RED_BED, "§eProperty & Investments", "§7The housing board: homes for sale, your own units,",
                 "§7investments and escrows (§52/§56)", "§7Also /property board"));
+        // §86 (1.5.47): the Company Staff door — rendered ONLY for a
+        // viewer who personally CEOs at least one company (the same
+        // lookup the window's membership reads); hidden otherwise.
+        // (NAME_TAG: Material.BRIEFCASE exists in neither Paper API
+        // this plugin builds against — checked 1.21.1 and 26.3.)
+        if (!manager.playerCompaniesCeoOf(p).isEmpty()) {
+            i.setItem(48, item(Material.NAME_TAG, "§eCompany Staff",
+                    "§7Your companies' NPC employees — zones, work, management (§86)",
+                    "§7Also /npc company staff"));
+        }
         // §67 (1.5.25, V-30): the /npc info counts, on the hub.
         i.setItem(46, item(Material.PAPER, "§eServer counts",
                 "§7Records: §f" + manager.records().size() + " §7· NPC companies: §f" + manager.town().npcCompanies.size(),
@@ -196,34 +208,99 @@ public final class NpcHub implements Listener {
         return out;
     }
 
+    /**
+     * The roster row lore — shared by openList and the §86 staff
+     * window so the doors can never drift: identity lines, the §85
+     * owner line (after the wage/purse lines, before the injury
+     * line), the §66 injury line, and — on staff rows — the §86
+     * work-behavior lines. The ClickIdentity line rides last.
+     */
+    private List<String> rosterLore(Player p, NpcRecord r, boolean staff) {
+        var mods = manager.modifiersFor(r);
+        List<String> lore = new ArrayList<>(List.of(
+                "§7" + r.race() + " · " + r.role().name() + " · " + r.trait(),
+                "§7Level " + r.level() + " · state " + r.state().name(),
+                "§7Wage/day " + (long) mods.dailyWage() + " · rate " + (int) (mods.rateFraction() * 100) + "% of player",
+                "§7Purse " + (long) r.purseBalance() + " · unpaid " + r.unpaidDays() + "d"));
+        // §85 (1.5.47): ONE owner line on every row — whose payroll this
+        // person is on, named through the owning hook when it can be.
+        lore.add(RosterOwnerMath.ownerLine(r.ownerType(), manager.ownerDisplayName(r)));
+        String inj = com.argutus.npcs.HealingManager.injuryLine(r); // §66 (1.5.24): injury state + count, same line as /npc list
+        if (!inj.isBlank()) lore.add(r.injured() ? "§c" + inj : "§7" + inj);
+        if (staff) {
+            // §86 (1.5.47): the work-behavior lines — where this employee
+            // works from, and the work facts of the record.
+            lore.add(RosterOwnerMath.zoneLine(r.zoneRef()));
+            lore.add(RosterOwnerMath.workLine(r.role().name(), r.state().name()));
+        }
+        lore.add("§aClick to manage");
+        // §67 addendum 5 (1.5.30, GUI-flow L-2): the row carries the record's
+        // IDENTITY — names come from a pool and repeat, so the click resolves
+        // by this id, never by the display name (ClickIdentity).
+        lore.add(com.argutus.npcs.logic.ClickIdentity.npcLore(r.id()));
+        return lore;
+    }
+
     private void openList(Player p, NpcKind kind) {
         Inventory i = inv(kind == NpcKind.WORKER ? "My Workers" : "Citizens", 54);
         // 1.5.27 (PD-3): the roster pages — the text twin (/npc list) is uncapped.
         List<NpcRecord> rows = new ArrayList<>();
         for (NpcRecord r : visibleTo(p)) if (r.kind() == kind) rows.add(r);
+        // §85 (1.5.47): the rows group into owner bands (own, company,
+        // faction, rest) BEFORE the page is cut — pagination applies
+        // to the grouped list, and the band order is stable within.
+        rows = RosterOwnerMath.grouped(rows, NpcRecord::ownerType);
         int page = paginate(i, p, kind == NpcKind.WORKER ? "roster-workers" : "roster-citizens", rows.size(), 45, 45, 46);
         int slot = 0;
         for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(page, 45); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(page, 45, rows.size()); idx++) {
             NpcRecord r = rows.get(idx);
-            var mods = manager.modifiersFor(r);
-            List<String> lore = new ArrayList<>(List.of(
-                    "§7" + r.race() + " · " + r.role().name() + " · " + r.trait(),
-                    "§7Level " + r.level() + " · state " + r.state().name(),
-                    "§7Wage/day " + (long) mods.dailyWage() + " · rate " + (int) (mods.rateFraction() * 100) + "% of player",
-                    "§7Purse " + (long) r.purseBalance() + " · unpaid " + r.unpaidDays() + "d"));
-            String inj = com.argutus.npcs.HealingManager.injuryLine(r); // §66 (1.5.24): injury state + count, same line as /npc list
-            if (!inj.isBlank()) lore.add(r.injured() ? "§c" + inj : "§7" + inj);
-            lore.add("§aClick to manage");
-            // §67 addendum 5 (1.5.30, GUI-flow L-2): the row carries the record's
-            // IDENTITY — names come from a pool and repeat, so the click resolves
-            // by this id, never by the display name (ClickIdentity).
-            lore.add(com.argutus.npcs.logic.ClickIdentity.npcLore(r.id()));
-            i.setItem(slot++, item(Material.PLAYER_HEAD, "§e" + r.name(), lore.toArray(new String[0])));
+            i.setItem(slot++, item(Material.PLAYER_HEAD, "§e" + r.name(), rosterLore(p, r, false).toArray(new String[0])));
         }
         // §67 addendum 5 (1.5.30, GUI-flow S-10): an empty roster explains itself.
         if (rows.isEmpty()) i.setItem(22, item(Material.PAPER,
                 kind == NpcKind.WORKER ? "§7No workers yet" : "§7No citizens yet",
                 "§7Bring one in from the Hire panel — they will appear here."));
+        i.setItem(49, item(Material.ARROW, "§7Back"));
+        p.openInventory(i);
+    }
+
+    /**
+     * §86 (1.5.47): the Company Staff window — ONLY the COMPANY-owned
+     * NPCs of the companies the viewer personally CEOs (§85's owner
+     * line names the firm on every row, so a CEO of several sees his
+     * staff grouped by company, in hook order), each row carrying the
+     * work-behavior lines (zone, work) beyond the standard roster
+     * lore. Clicking a row opens the ordinary NPC detail panel —
+     * bed, zone, chest, recall and the §76 employ/release door all
+     * live there already; this window is the CEO's index into it.
+     * Membership is RosterOwnerMath.isStaff over the §86 CEO lookup —
+     * another CEO's employees are never here.
+     */
+    public void openCompanyStaff(Player p) {
+        var cos = manager.playerCompaniesCeoOf(p);
+        Map<String, Integer> band = new HashMap<>();
+        Set<String> ids = new HashSet<>();
+        for (int k = 0; k < cos.size(); k++) {
+            band.put(cos.get(k).id().toString(), k);
+            ids.add(cos.get(k).id().toString());
+        }
+        List<NpcRecord> rows = new ArrayList<>();
+        for (NpcRecord r : manager.records()) {
+            if (r.state().name().equals("DEAD") || r.state().name().equals("QUIT")) continue;
+            if (RosterOwnerMath.isStaff(r.ownerType(), r.ownerId(), ids)) rows.add(r);
+        }
+        // Group by company: the sort is stable, so each firm's staff
+        // keep their roster order inside the group.
+        rows.sort(Comparator.comparingInt(r -> band.getOrDefault(r.ownerId(), Integer.MAX_VALUE)));
+        Inventory i = inv("Company Staff", 54);
+        int page = paginate(i, p, "company-staff", rows.size(), 45, 45, 46);
+        int slot = 0;
+        for (int idx = com.argutus.npcs.logic.GuiSteps.pageStart(page, 45); idx < com.argutus.npcs.logic.GuiSteps.pageEnd(page, 45, rows.size()); idx++) {
+            NpcRecord r = rows.get(idx);
+            i.setItem(slot++, item(Material.PLAYER_HEAD, "§e" + r.name(), rosterLore(p, r, true).toArray(new String[0])));
+        }
+        if (rows.isEmpty()) i.setItem(22, item(Material.PAPER, "§7No company staff yet",
+                "§7Employ an NPC by your company — they will appear here."));
         i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
     }
@@ -656,6 +733,7 @@ public final class NpcHub implements Listener {
             else if (name.contains("Backup Market")) { if (backupHub != null) backupHub.openMarket(p); return; }
             else if (name.contains("Unions")) { if (unionHub != null) unionHub.openUnions(p); return; }
             else if (name.contains("Property & Investments")) { if (housingBoard != null) housingBoard.openBoard(p); return; }
+            else if (name.contains("Company Staff")) openCompanyStaff(p);
             else if (name.contains("Server counts")) {
                 p.sendMessage("ArgutusNpcs " + manager.plugin().getDescription().getVersion()
                         + " — records: " + manager.records().size()
@@ -1117,10 +1195,12 @@ public final class NpcHub implements Listener {
             else if (name.contains("Gazette prev")) { gazettePage.merge(p.getUniqueId(), -1, (a, b) -> Math.max(0, a + b)); openGazette(p); }
             return;
         }
-        if (title.endsWith("My Workers") || title.endsWith("Citizens")) {
+        if (title.endsWith("My Workers") || title.endsWith("Citizens") || title.endsWith("Company Staff")) {
             // §67 addendum 5 (1.5.30, GUI-flow L-2): resolve by the id stamped in
             // the row's lore — with duplicate names, the clicked record is the
             // opened record (Fire/release act on the detail's record, by id).
+            // §86 (1.5.47): the Company Staff rows resolve the same way, into
+            // the same detail panel.
             UUID rid = com.argutus.npcs.logic.ClickIdentity.parseId(
                     clicked.getItemMeta().getLore(), com.argutus.npcs.logic.ClickIdentity.NPC_PREFIX);
             if (rid != null) {

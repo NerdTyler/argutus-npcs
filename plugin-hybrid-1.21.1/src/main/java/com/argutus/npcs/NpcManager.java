@@ -1732,6 +1732,48 @@ public final class NpcManager implements Listener {
         return co;
     }
 
+    /**
+     * §86 (1.5.47): EVERY player-founded company the viewer personally
+     * CEOs — the §76 exclusions above (NPC/state books are never a
+     * player's staff window) applied over the hook's full company
+     * list, so a CEO of several companies gets them all. Empty when
+     * the hook is down or the viewer CEOs nothing. The Company Staff
+     * window's membership and the hub door's visibility both read this.
+     */
+    public List<CompaniesHook.CompanyInfo> playerCompaniesCeoOf(Player player) {
+        List<CompaniesHook.CompanyInfo> out = new ArrayList<>();
+        if (!companies.available()) return out;
+        for (var co : companies.allCompanies()) {
+            if (!player.getUniqueId().equals(co.ceo())) continue;
+            if (town.npcCompanies.containsKey(co.id().toString())) continue;
+            if (phase9.stateCompanies.stream().anyMatch(c -> co.id().toString().equals(String.valueOf(c.get("company-id"))))) continue;
+            out.add(co);
+        }
+        return out;
+    }
+
+    /**
+     * §85 (1.5.47): the display name of a record's owner — the company
+     * name or the faction name when the owning hook can resolve it,
+     * else null. Callers (the roster's owner line, the /npc list
+     * owner segment) render their class fallback on null: a down
+     * hook or an unresolvable id degrades the label, never the row.
+     */
+    public String ownerDisplayName(NpcRecord r) {
+        if (r == null) return null;
+        try {
+            if (r.ownerType() == OwnerType.COMPANY && companies.available()) {
+                var co = companies.byId(UUID.fromString(r.ownerId()));
+                return co == null ? null : co.name();
+            }
+            if (r.ownerType() == OwnerType.FACTION && factions.available()) {
+                var f = factions.byId(UUID.fromString(r.ownerId()));
+                return f == null ? null : f.name();
+            }
+        } catch (RuntimeException ignored) {}
+        return null;
+    }
+
     /** §76: re-apply the entity's display name after an ownership flip that keeps the role (the name carries the owner suffix). */
     private void refreshOwnerName(NpcRecord r) {
         Entity e = entityOf(r);

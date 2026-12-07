@@ -77,10 +77,15 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                 if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
                 // §67 (1.5.25, V-02): the SAME roster the GUI shows — the viewer's
                 // own/faction/company records, DEAD/QUIT excluded (visibleTo).
-                for (NpcRecord r : hub.visibleTo(p)) {
+                // §85 (1.5.47): the same owner-band grouping as the GUI roster,
+                // and the owner segment names the company/faction where the
+                // owning hook can resolve it.
+                for (NpcRecord r : com.argutus.npcs.logic.RosterOwnerMath.grouped(hub.visibleTo(p), NpcRecord::ownerType)) {
                     String inj = com.argutus.npcs.HealingManager.injuryLine(r); // §66 (1.5.24): injury state + the mark, same line as the GUI
+                    String ownerName = manager.ownerDisplayName(r);
                     sender.sendMessage(r.name() + " — " + r.kind() + " " + r.role() + " · " + r.state()
                             + " · purse " + (long) r.purseBalance() + " · owner " + r.ownerType()
+                            + (ownerName == null ? "" : " " + ownerName)
                             // §41 (1.5.6): donor provenance, on gifted citizens only.
                             + (r.giftedByName().isBlank() ? "" : " · gifted by " + r.giftedByName())
                             + (inj.isBlank() ? "" : " · " + inj));
@@ -113,6 +118,17 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                 // faction's people into YOUR company; fire returns an employee to your faction with
                 // their trade intact. CEO only, two-step confirm like §38. Text twin of the hub's Employ button.
                 if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
+                if (args.length >= 2 && args[1].equalsIgnoreCase("staff")) {
+                    // §86 (1.5.47): the Company Staff window as a command — the
+                    // hub door's text twin. CEOs only; a non-CEO is refused
+                    // cleanly, never shown an empty window.
+                    if (manager.playerCompaniesCeoOf(p).isEmpty()) {
+                        sender.sendMessage("§cYou are not the CEO of a company — the Company Staff window is for company CEOs (§86).");
+                        return true;
+                    }
+                    hub.openCompanyStaff(p);
+                    return true;
+                }
                 if (args.length >= 2 && args[1].equalsIgnoreCase("director")) {
                     // §78 (1.5.38): the player-company Director toggle — CEO only, default OFF.
                     if (args.length < 3 || !(args[2].equalsIgnoreCase("on") || args[2].equalsIgnoreCase("off"))) {
@@ -137,7 +153,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                     return true;
                 }
                 if (args.length < 3 || !(args[1].equalsIgnoreCase("hire") || args[1].equalsIgnoreCase("fire"))) {
-                    sender.sendMessage("Usage: /npc company hire <name> | /npc company fire <name> | /npc company director on|off | /npc company sitebuild [office] — employ an NPC by YOUR company, release one back to your faction, toggle its Director (§76/§78), or order its industry site (§80).");
+                    sender.sendMessage("Usage: /npc company hire <name> | /npc company fire <name> | /npc company director on|off | /npc company sitebuild [office] | /npc company staff — employ an NPC by YOUR company, release one back to your faction, toggle its Director (§76/§78), order its industry site (§80), or open the Company Staff window (§86).");
                     return true;
                 }
                 boolean hiring = args[1].equalsIgnoreCase("hire");
@@ -1192,6 +1208,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
         s.sendMessage("/npc cure <name> — cure an NPC who was turned into a zombie villager (§77; admin, owner, faction leader or company CEO)");
         s.sendMessage("/npc list — your NPCs at a glance (the GUI roster: yours, alive)");
         s.sendMessage("/npc company sitebuild [office] — (§80) a company CEO orders the company's industry site, or its corporate office");
+        s.sendMessage("/npc company staff — (§86) open the Company Staff window: your companies' NPC employees, their zones and work (CEO only)");
         s.sendMessage("/npc payroll — daily wages, purses, totals (the Payroll panel as text)");
         s.sendMessage("/npc bed|zone|chest|recall|fire <name> — the NPC detail actions: bed/zone at your feet, chest you look at, recall to you, dismiss");
         s.sendMessage("/npc town [cancelproject|approvecompany <industry>|memorials|departures] — the Town & Roads panel as text");
@@ -1230,7 +1247,7 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                 "standing", "payroll", "town", "store", "designate", "point", "bed", "zone", "chest", "recall", "fire",
                 "vote", "politics", "ideology", "spy", "merc", "company",
                 "marry", "heir", "ambassador", "transfers", "propose", "accept", "divorce", "dynasty", "foster", "heraldry", "project", "building");
-        if (args.length == 2 && args[0].equalsIgnoreCase("company")) return List.of("hire", "fire", "director", "sitebuild");
+        if (args.length == 2 && args[0].equalsIgnoreCase("company")) return List.of("hire", "fire", "director", "sitebuild", "staff");
         if (args.length == 3 && args[0].equalsIgnoreCase("company") && args[1].equalsIgnoreCase("sitebuild")) return List.of("office");
         if (args.length == 2 && args[0].equalsIgnoreCase("spy")) return List.of("plant", "recall", "mission", "reports", "report", "sweep", "status");
         if (args.length == 4 && args[0].equalsIgnoreCase("spy") && args[1].equalsIgnoreCase("mission")) return List.of("observe", "steal-funds", "steal-documents", "sabotage", "boost");
