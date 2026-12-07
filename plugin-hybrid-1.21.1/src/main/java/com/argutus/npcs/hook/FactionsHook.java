@@ -52,6 +52,14 @@ public final class FactionsHook implements RetryableHook {
     // Factions PLUGIN (not the manager). Absent (pre-1.6.12 Factions) => the judge
     // refuses every gated act: refuse-don't-guess.
     private Method unitaryFreshMethod, unitaryClaimMethod;
+    // §82 (1.5.46): the treasury unitary seam — plugin.unitary() ->
+    // UnitaryService.freshApply / writeThrough, resolved separately and
+    // OPTIONAL: absent (pre-1.6.12 Factions) the treasury keeps the pure
+    // local path, which is Factions' own migration posture (no shared
+    // record -> the local copy is all there is).
+    private Method unitaryServiceMethod, unitaryFreshApplyMethod, unitaryWriteThroughMethod;
+    private java.lang.reflect.Field sharedTreasuryField;
+    private boolean unitaryTreasuryResolved;
     private Plugin factionsPlugin;
     private java.lang.reflect.Field claimOwnerField;
     private Method fId, fName, fGov, fDoctrine, fLeader, fClaims, fTreasury, fHasHome, fHomeWorld, fHomeX, fHomeY, fHomeZ;
@@ -826,13 +834,116 @@ public final class FactionsHook implements RetryableHook {
         } catch (ReflectiveOperationException | RuntimeException e) { return List.of(); }
     }
 
+    /**
+     * §82 (1.5.46): resolve the treasury unitary seam — the plugin's
+     * unitary() service and its freshApply / writeThrough pair.
+     * Resolved lazily and separately (the §71/§80 seam pattern in
+     * CompaniesHook): a Factions without the methods is not an
+     * error, it is the pre-unitary world, and the treasury path
+     * below degrades to the local ledger exactly as before.
+     */
+    private boolean resolveUnitaryTreasury() {
+        if (unitaryTreasuryResolved) return unitaryServiceMethod != null;
+        if (!resolve() || factionsPlugin == null) return false;
+        try {
+            unitaryServiceMethod = factionsPlugin.getClass().getMethod("unitary");
+            Object service = unitaryServiceMethod.invoke(factionsPlugin);
+            if (service == null) { unitaryTreasuryResolved = true; return false; }
+            Class<?> factionClass = Class.forName("com.argutus.factions.model.Faction");
+            Class<?> managerClass = Class.forName("com.argutus.factions.FactionManager");
+            unitaryFreshApplyMethod = service.getClass().getMethod("freshApply", factionClass, managerClass);
+            unitaryWriteThroughMethod = service.getClass().getMethod("writeThrough", factionClass, managerClass);
+            unitaryTreasuryResolved = true;
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            // No unitary() at all (pre-1.6.12) is the expected absence;
+            // a service without the pair is the same world. Either way:
+            // local path, judged once, not retried per call.
+            unitaryTreasuryResolved = true;
+            unitaryServiceMethod = null;
+            return false;
+        }
+    }
+
+    /** §82: the unitary service instance, or null when the seam is absent. */
+    private Object unitaryService() {
+        if (!resolveUnitaryTreasury()) return null;
+        try {
+            return unitaryServiceMethod.invoke(factionsPlugin);
+        } catch (ReflectiveOperationException | RuntimeException e) { return null; }
+    }
+
+    /**
+     * §82: fresh-apply the shared record over the live faction
+     * BEFORE judging or moving its money — Factions' own §5 judging
+     * read. Returns false only when the seam is present but the
+     * apply itself failed; the treasury callers treat that as
+     * refuse-don't-guess (a half-applied record is never mutated
+     * blind). No seam -> true (the local copy is all there is).
+     */
+    private boolean freshApplyTreasury(Object faction) {
+        Object service = unitaryService();
+        if (service == null) return true;
+        try {
+            unitaryFreshApplyMethod.invoke(service, faction, manager);
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            logger.warning("ArgutusFactions unitary fresh-apply failed (" + e.getMessage()
+                    + ") - treasury movement refused rather than judged against a stale ledger.");
+            return false;
+        }
+    }
+
+    /**
+     * §82: write the mutated faction back through the unitary
+     * merge after a treasury movement, so NPC money lands on the
+     * SHARED record the same moment it leaves the local ledger.
+     * Best-effort by design: Factions' own save path runs the same
+     * writeThrough, so a failure here is healed by Factions' next
+     * save — but it is logged, never silent.
+     */
+    private void writeThroughTreasury(Object faction) {
+        Object service = unitaryService();
+        if (service == null) return;
+        try {
+            unitaryWriteThroughMethod.invoke(service, faction, manager);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            logger.warning("ArgutusFactions unitary write-through failed (" + e.getMessage()
+                    + ") - the movement stands locally; Factions' save path will write it through.");
+        }
+    }
+
+    /**
+     * §82: the treasury balance as the SHARED record states it —
+     * the wage day's judging read. Falls back to the local ledger
+     * whenever the seam cannot speak (no unitary method, unitary
+     * disabled, no shared record yet): in that world the local
+     * copy is all there is, which is Factions' own doctrine.
+     */
+    public double treasuryBalanceFresh(UUID factionId) {
+        if (!resolve()) return 0;
+        if (unitaryFreshMethod != null && factionsPlugin != null) {
+            try {
+                Object rec = unitaryFreshMethod.invoke(factionsPlugin, factionId);
+                if (rec != null) {
+                    if (sharedTreasuryField == null) sharedTreasuryField = rec.getClass().getField("treasury");
+                    return sharedTreasuryField.getDouble(rec);
+                }
+            } catch (ReflectiveOperationException | RuntimeException ignored) { /* fall through to the local read */ }
+        }
+        FactionInfo f = byId(factionId);
+        return f == null ? 0 : f.treasuryBalance();
+    }
+
     public boolean treasuryDeposit(UUID factionId, double amount) {
         if (!resolve() || amount <= 0) return false;
         try {
             Object faction = byIdMethod.invoke(manager, factionId);
             if (faction == null || !resolveTreasury(faction)) return false;
+            if (!freshApplyTreasury(faction)) return false;
             Object t = fTreasury.invoke(faction);
             tDeposit.invoke(t, amount);
+            writeThroughTreasury(faction);
             return true;
         } catch (ReflectiveOperationException e) { return false; }
     }
@@ -842,11 +953,17 @@ public final class FactionsHook implements RetryableHook {
         try {
             Object faction = byIdMethod.invoke(manager, factionId);
             if (faction == null || !resolveTreasury(faction)) return false;
+            // §82: judge the withdrawal against the FRESH shared
+            // balance — fresh-apply first, then the balance check
+            // below reads the ledger the shared record just set.
+            if (!freshApplyTreasury(faction)) return false;
             Object t = fTreasury.invoke(faction);
             double bal = ((Number) tBalance.invoke(t)).doubleValue();
             if (bal < amount) return false;
             Object result = tWithdraw.invoke(t, amount);
-            return !(result instanceof Boolean b) || b;
+            boolean done = !(result instanceof Boolean b) || b;
+            if (done) writeThroughTreasury(faction);
+            return done;
         } catch (ReflectiveOperationException e) { return false; }
     }
 }

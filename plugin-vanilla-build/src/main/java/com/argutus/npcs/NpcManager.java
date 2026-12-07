@@ -122,6 +122,7 @@ public final class NpcManager implements Listener {
     private final Random random = new Random();
     // v1.1 state
     private int arrivalsToday = 0;      // caravan/migrant arrivals (plague vectors), consumed by runDaily
+    private boolean suppressDirectorFoodStep = false; // §82: set only around runDaily's directorDaily() — the food step already ran in the morning pre-pass
     private String festivalToday = "";  // set by the festivals pass, shown in the hub/gazette
 
     public NpcManager(JavaPlugin plugin, FactionsHook factions, CompaniesHook companies, FaithHook faith) {
@@ -1573,6 +1574,21 @@ public final class NpcManager implements Listener {
      * state-company books excluded by name — those companies hire
      * through their own directors, never through this door.
      */
+    /**
+     * §84 (1.5.46): the CEO cap exemption — a player whose UUID is
+     * listed in caps.unlimited-ceos hires without the
+     * caps.workers-per-company cap binding their company, through
+     * the §76 door and the §78 Director alike. The list is the
+     * whole law: empty (the default) exempts nobody.
+     */
+    private boolean capExemptCeo(UUID playerId) {
+        if (playerId == null) return false;
+        for (String s : plugin.getConfig().getStringList("caps.unlimited-ceos")) {
+            if (s != null && s.trim().equalsIgnoreCase(playerId.toString())) return true;
+        }
+        return false;
+    }
+
     public String companyHireCheck(Player player, NpcRecord r) {
         var co = companies.available() ? companies.companyOf(player.getUniqueId()) : null;
         boolean isCeo = co != null && player.getUniqueId().equals(co.ceo());
@@ -1586,7 +1602,8 @@ public final class NpcManager implements Listener {
                 f != null && r.ownerType() == OwnerType.FACTION && r.ownerId().equals(f.id().toString()),
                 r.kind().name(), r.role().name(), r.state().name(),
                 co == null ? 0 : companyWorkerCount(co.id()),
-                plugin.getConfig().getInt("caps.workers-per-company", 10));
+                plugin.getConfig().getInt("caps.workers-per-company", 10),
+                isCeo && capExemptCeo(player.getUniqueId()));
         if (code == null) return null;
         return switch (code) {
             case "companies-off" -> "ArgutusCompanies is not available — company employment is off.";
@@ -1821,6 +1838,11 @@ public final class NpcManager implements Listener {
     }
 
     public void spawn(NpcRecord r) {
+        // §83 (1.5.46): a zombie existence is NEVER re-bodied as a
+        // living villager by any spawn road (chunk-load respawn,
+        // recall, relocation). Its zombie body is its body; the
+        // only road back to a villager is the deliberate cure.
+        if (r.zombie()) return;
         Location loc = BuildEngine.parseLoc(r.anchorRef());
         if (loc == null || loc.getWorld() == null) return;
         if (entityOf(r) != null) return;
@@ -1831,8 +1853,8 @@ public final class NpcManager implements Listener {
         // over it. The identity scan sees every loaded body in the anchor's
         // world on any identity road (UUID or display name); any match
         // blocks the spawn and hands the record to reconciliation instead
-        // (which links a villager, or auto-cures a zombie-only match —
-        // its respawn re-enters here with no body standing and proceeds).
+        // (which links a villager — or, §83, marks a zombie-only match as
+        // a zombie existence whose zombie body stands as linked).
         if (com.argutus.npcs.logic.BodyReconcileMath.spawnBlocked(
                 bodyFacts(r, identityBodies(r, loc.getWorld().getEntities())))) {
             reconcileBodies(r, loc.getWorld().getEntities());
@@ -1908,9 +1930,75 @@ public final class NpcManager implements Listener {
         // §51.10 (1.5.45): name road included — a pre-§77 orphan zombie
         // whose linkage is only its name is sun-shielded like any turned
         // body, never treated as a wild zombie villager again.
+        // §83 (1.5.46): a zombie EXISTENCE stands under the same shield —
+        // Tyler's standing ruling is that the turned do not burn; flesh
+        // governs the starvation counter, never the sunlight.
         boolean linked = identityLinked(e.getEntity());
         if (com.argutus.npcs.logic.ZombieGuardMath.blocksSunCombustion(linked, true, true)) {
             e.setCancelled(true);
+        }
+    }
+
+    /** §83 (1.5.46): the record an entity belongs to, on any identity road — null for wild mobs and players. */
+    private NpcRecord recordOfEntity(Entity e) {
+        UUID rid = entityToRecord.get(e.getUniqueId());
+        if (rid == null) rid = recordIdOfEntity(e);
+        if (rid != null) {
+            NpcRecord r = records.get(rid);
+            if (r != null) return r;
+        }
+        for (NpcRecord r : records.values()) {
+            if (!r.entityRef().isBlank() && r.entityRef().equals(e.getUniqueId().toString())) return r;
+        }
+        return nameLinkedRecord(e);
+    }
+
+    /**
+     * §83 (1.5.46, Tyler's ruling 2026-12-06: zombie NPCs "shouldnt
+     * attack their fellow npcs"): mutual non-aggression between
+     * record-linked bodies. A record-linked zombie villager never
+     * targets a fellow NPC record's body, and no record-linked NPC
+     * ever targets a record-linked zombie — ZombieGuardMath judges
+     * the pair, this handler only gathers the facts (either side
+     * unlinked = vanilla behaviour, untouched).
+     */
+    @org.bukkit.event.EventHandler
+    public void onNpcTargeting(org.bukkit.event.entity.EntityTargetLivingEntityEvent e) {
+        Entity attacker = e.getEntity();
+        Entity target = e.getTarget();
+        if (target == null) return;
+        if (!(attacker instanceof Villager) && !(attacker instanceof org.bukkit.entity.ZombieVillager)) return;
+        if (!(target instanceof Villager) && !(target instanceof org.bukkit.entity.ZombieVillager)) return;
+        NpcRecord attackerRec = recordOfEntity(attacker);
+        NpcRecord targetRec = recordOfEntity(target);
+        if (com.argutus.npcs.logic.ZombieGuardMath.blocksTargeting(
+                attackerRec != null, attacker instanceof org.bukkit.entity.ZombieVillager,
+                targetRec != null, target instanceof org.bukkit.entity.ZombieVillager)) {
+            e.setCancelled(true);
+            e.setTarget(null);
+        }
+    }
+
+    /**
+     * §83 (1.5.46): the zombie existence's daily beat — flesh, or
+     * the count toward a true death. One rotten flesh from the
+     * owner's food stores resets the counter; each fleshless day
+     * advances it; at zombie.starve-days (default 3) consecutive
+     * fleshless days the existence ends in a TRUE death through
+     * the ordinary settlement (dieNaturally: memorial + estate
+     * waterfall), never a silent removal.
+     */
+    private void zombieDailyBeat(NpcRecord r) {
+        boolean fed = drawRottenFlesh(r);
+        int days = com.argutus.npcs.logic.ZombieGuardMath.fleshlessDaysAfter(fed, r.zombieFleshlessDays());
+        r.setZombieFleshlessDays(days);
+        int starveDays = Math.max(1, plugin.getConfig().getInt("zombie.starve-days", 3));
+        if (com.argutus.npcs.logic.ZombieGuardMath.starved(days, starveDays)) {
+            r.setZombie(false);
+            r.setZombieFleshlessDays(0);
+            plugin.getLogger().info("ArgutusNpcs: " + r.name() + "'s zombie existence starved — "
+                    + days + " days without rotten flesh. True death follows (§83).");
+            dieNaturally(r, "starved — a zombie existence that found no flesh");
         }
     }
 
@@ -2053,14 +2141,15 @@ public final class NpcManager implements Listener {
 
     /**
      * §51.10: reconcile ONE record against the bodies in scope. Exactly
-     * one body survives (BodyReconcileMath.plan): the healthy villager.
-     * A zombie-only record is auto-cured — the §77 cure applied
-     * retroactively to pre-§77 orphans: zombie removed, villager
-     * respawned at the anchor, record ACTIVE. A DEAD record's bodies
-     * are duplicate-bug residue: all removed silently, the death (and
-     * its memorial) stands — the sweep never resurrects on its own;
-     * §77's cure remains the deliberate road back. QUIT / DISABLED
-     * records are left entirely alone.
+     * one body survives (BodyReconcileMath.plan): the healthy villager
+     * when one stands. §83 (1.5.46, Tyler's ruling 2026-12-06): a
+     * zombie-only record is NO LONGER auto-cured — the zombie villager
+     * stands as the record's body in a zombie existence (the record's
+     * zombie flag is set; §83's beat, targeting and cure rules apply).
+     * A DEAD record's bodies are duplicate-bug residue: all removed
+     * silently, the death (and its memorial) stands — the sweep never
+     * resurrects on its own; §83's cure remains the deliberate road
+     * back. QUIT / DISABLED records are left entirely alone.
      */
     private void reconcileBodies(NpcRecord r, java.util.Collection<Entity> scope) {
         if (r.state() == NpcState.QUIT || r.state() == NpcState.DISABLED) return;
@@ -2083,16 +2172,23 @@ public final class NpcManager implements Listener {
             Entity e = byId.get(rem.entityId());
             if (e != null) removeBodySilently(r, e, rem.reason());
         }
-        if (plan.autoCure()) {
-            entityToRecord.values().removeIf(rid -> rid.equals(r.id()));
-            if (r.state() == NpcState.ACTIVE || r.state() == NpcState.UNPAID_WARNING) {
-                r.setState(NpcState.ACTIVE);
-                spawn(r);
+        if (plan.zombieStands()) {
+            // §83 (1.5.46): the zombie body IS the record's body now —
+            // linked like any survivor, and the record's zombie flag
+            // marks the existence. No cure, no respawn: the existence
+            // persists until a deliberate /npc cure or starvation.
+            Entity s = plan.survivor() != null ? byId.get(plan.survivor()) : null;
+            if (s != null) {
+                entityToRecord.put(s.getUniqueId(), r.id());
+                r.setEntityRef(s.getUniqueId().toString());
+            }
+            if (!r.zombie()) {
+                r.setZombie(true);
+                r.setZombieFleshlessDays(0);
+                plugin.getLogger().info("ArgutusNpcs body reconciliation: " + r.name()
+                        + "'s only body is a turned zombie villager — it stands as a zombie existence (§83):"
+                        + " it will eat rotten flesh, keep out of the sun's harm, and answer only to a cure.");
                 save();
-            } else {
-                plugin.getLogger().info("ArgutusNpcs body reconciliation: removed the turned body of "
-                        + r.name() + " (state " + r.state() + ") — no auto-respawn for that state; "
-                        + "the ordinary missing-body roads re-body the record under its own rules.");
             }
         } else if (plan.survivor() != null) {
             Entity s = byId.get(plan.survivor());
@@ -2100,6 +2196,8 @@ public final class NpcManager implements Listener {
                 entityToRecord.put(s.getUniqueId(), r.id());
                 r.setEntityRef(s.getUniqueId().toString());
             }
+            // A living body stands: any zombie flag is stale residue.
+            if (r.zombie()) { r.setZombie(false); r.setZombieFleshlessDays(0); }
         }
     }
 
@@ -2191,6 +2289,18 @@ public final class NpcManager implements Listener {
             return null;
         }
         if (zombies.isEmpty()) {
+            // §83 (1.5.46): a zombie EXISTENCE whose body is gone
+            // entirely (killed by hand, lost to a cleanup) is still
+            // curable — the cure clears the mark and re-bodies the
+            // record as the living villager it was.
+            if (r.zombie() && living == null) {
+                r.setZombie(false);
+                r.setZombieFleshlessDays(0);
+                r.setState(NpcState.ACTIVE);
+                spawn(r);
+                save();
+                return null;
+            }
             String code = com.argutus.npcs.logic.ZombieGuardMath.cureCheck(r.state().name(), false);
             return switch (code) {
                 case "gone" -> r.name() + " is gone — no zombie villager carries their name. One whose turned body was destroyed cannot be cured.";
@@ -2199,10 +2309,14 @@ public final class NpcManager implements Listener {
             };
         }
         // The ordinary §77 road: every turned body is removed and the
-        // person respawns through the ordinary spawn path.
+        // person respawns through the ordinary spawn path. §83: the
+        // existence's mark is cleared FIRST — spawn() refuses a
+        // zombie-flagged record by design.
         for (Entity z : zombies) entityToRecord.remove(z.getUniqueId());
         entityToRecord.values().removeIf(rid -> rid.equals(r.id()));
         for (Entity z : zombies) z.remove();
+        r.setZombie(false);
+        r.setZombieFleshlessDays(0);
         r.setState(NpcState.ACTIVE);
         spawn(r);
         save();
@@ -3140,12 +3254,23 @@ public final class NpcManager implements Listener {
         arrivalsToday = 0;
         dailyStandingMaintenance();
         processMigrationArrivals();
+        // §82 (1.5.46): the Director's food-security step runs BEFORE
+        // the wage loop (its contract money is judged like everyone
+        // else's, in the open, before wages), and the whole wage day
+        // is JUDGED before a single coin moves — WageDayMath settles
+        // the roster on paper against the fresh shared treasuries
+        // and the real chests, and the loop below executes the plan.
+        directorFoodPrePass();
+        var wageDay = judgeWageDay();
         Map<UUID, double[]> factionQualifying = new HashMap<>(); // factionId -> [weighted qualifying citizens]
         // 1) Wages, food, spending per NPC.
         for (NpcRecord r : new ArrayList<>(records.values())) {
             if (r.state() == NpcState.DEAD || r.state() == NpcState.QUIT || r.state() == NpcState.DISABLED) continue;
             // Band soldiers run on the mercenary cycle (§29): the band is their employer and paymaster.
             if (r.ownerType() == OwnerType.BAND) continue;
+            // §83 (1.5.46): a zombie existence runs the flesh beat — no
+            // wage, no bread, no aging, no strikes. It eats, or it counts.
+            if (r.zombie()) { zombieDailyBeat(r); continue; }
             var mods = modifiersFor(r);
             // v1.1 aging: everyone ages a day; past life expectancy the reaper rolls daily.
             r.setAgeDays(r.ageDays() + 1);
@@ -3213,7 +3338,8 @@ public final class NpcManager implements Listener {
                     ownerDeposit(r.ownerType(), r.ownerId(), iownerRails);
                     if (iroute.goodsToFactionTreasury() > 0) factions.treasuryDeposit(ispendFaction.id(), iroute.goodsToFactionTreasury());
                 }
-                if (r.kind() == NpcKind.CITIZEN) {
+                // §82: the admin fee rides a PAID day only — an unstipended injury day pays no fee.
+                if (r.kind() == NpcKind.CITIZEN && stipended) {
                     ownerWithdraw(r, plugin.getConfig().getDouble("citizens.admin-fee-per-day", 1));
                 }
                 if (r.ownerType() == OwnerType.FACTION && !r.bedRef().isBlank() && fed && stipended) {
@@ -3232,7 +3358,8 @@ public final class NpcManager implements Listener {
             if (r.touring()) {
                 double twage = Math.round(mods.dailyWage() * 100.0) / 100.0;
                 twage = unionWageFloor(r, twage);
-                if (ownerWithdraw(r, twage)) {
+                boolean tPaid = ownerWithdraw(r, twage);
+                if (tPaid) {
                     r.setPurseBalance(r.purseBalance() + twage);
                     r.setUnpaidDays(0);
                     unionWageBeat(r, twage, true);
@@ -3240,15 +3367,25 @@ public final class NpcManager implements Listener {
                 } else {
                     unionWageBeat(r, twage, false);
                 }
-                if (r.kind() == NpcKind.CITIZEN) {
+                // §82: the admin fee rides a PAID day only.
+                if (r.kind() == NpcKind.CITIZEN && tPaid) {
                     ownerWithdraw(r, plugin.getConfig().getDouble("citizens.admin-fee-per-day", 1));
                 }
                 continue;
             }
             double wage = Math.round(mods.dailyWage() * 100.0) / 100.0;
             wage = unionWageFloor(r, wage); // §57 (1.5.18): the fascist syndicate's standing wage floor (base × 1.10, no local)
-            boolean paid = ownerWithdraw(r, wage);
-            boolean fed = drawFood(r, mods);
+            // §82 (1.5.46): ATOMIC SETTLEMENT under the morning's
+            // judgement. A SHORT verdict touches nothing — no wage
+            // withdrawn, no food eaten, no fee taken. A SETTLED
+            // verdict withdraws and draws as one act; a draw that
+            // still fails refunds the wage on the spot (settleWage).
+            // The pre-1.5.46 beat withdrew first and judged after,
+            // and a paid-but-unfed wage simply vanished.
+            boolean settled = wageDay.verdict(r.id().toString()) == com.argutus.npcs.logic.WageDayMath.Verdict.SETTLED
+                    && settleWage(r, wage, mods);
+            boolean paid = settled;
+            boolean fed = settled;
             if (paid && fed) {
                 r.setPurseBalance(r.purseBalance() + wage);
                 r.setUnpaidDays(0);
@@ -3302,7 +3439,11 @@ public final class NpcManager implements Listener {
                 }
             }
             // Admin fee sink for citizens (money loop's standing sink).
-            if (r.kind() == NpcKind.CITIZEN) {
+            // §82 (1.5.46): the fee was judged inside the morning's
+            // precompute and is taken ONLY on a settled day — a
+            // failed-wage day pays no fee (pre-1.5.46 it was drawn
+            // unconditionally, its result ignored, win or lose).
+            if (r.kind() == NpcKind.CITIZEN && settled) {
                 ownerWithdraw(r, plugin.getConfig().getDouble("citizens.admin-fee-per-day", 1));
             }
         }
@@ -3317,6 +3458,7 @@ public final class NpcManager implements Listener {
             town.lastWeeklyTaxDate = today;
             for (NpcRecord r : records.values()) {
                 if (r.state() == NpcState.DEAD || r.state() == NpcState.QUIT) continue;
+                if (r.zombie()) continue; // §83: a zombie existence's purse sits untouched — no tax on the dead-walking
                 var f = factionContext(r);
                 if (f == null) continue;
                 var mods = modifiersFor(r);
@@ -3366,7 +3508,11 @@ public final class NpcManager implements Listener {
         festivalsDaily(today);
         caravansDaily();
         priceBackupDaily(); // §50 (1.5.15): the daily DivinityEconomy snapshot, beside the Director beat it feeds
-        directorDaily();
+        // §82: the food-security step already ran this morning (the
+        // pre-pass before the wage loop) — the full Director cycle
+        // below does not post a second food contract for the day.
+        suppressDirectorFoodStep = true;
+        try { directorDaily(); } finally { suppressDirectorFoodStep = false; }
         propertyDaily(); // §52 (1.5.15): listings, rent, position payouts, dissolution sweep
         industryDaily(); // §56/§57 (1.5.18): unions, industry production + feeding, revenue/dividend settlement
         towns.dailyTowns(); // §36: town seats, elections, exploration arrivals, town builds, NPC-faction founding
@@ -3380,6 +3526,141 @@ public final class NpcManager implements Listener {
         mercenary.mercenaryDaily();
         citizenInvestingDaily();
         save();
+    }
+
+    // ------------------------------------------------------------ §82 wage day (1.5.46)
+
+    /**
+     * §82 (1.5.46): judge the wage day BEFORE any money moves. The
+     * roster is every record the wage loop's main path will settle
+     * (the same classification the loop applies: no dead/quit/
+     * disabled, no bands, no prisoners, no children, elders,
+     * injured or touring citizens — those paths keep their own
+     * rules — and no §83 zombie existences). Each due carries the
+     * wage the loop will compute (same modifiers, same union
+     * floor), the citizens' admin fee, and the food draw in items.
+     * Owners are judged against the FRESH shared treasury
+     * (FactionsHook.treasuryBalanceFresh for factions) and the
+     * edible count of the owner's food chest. The judgement is
+     * logged where it bites: an owner whose chest cannot feed its
+     * roster gets a line NAMING the citizens who will go unfed —
+     * the morning the shortfall starts, not three days later.
+     */
+    private com.argutus.npcs.logic.WageDayMath.Judgement judgeWageDay() {
+        List<com.argutus.npcs.logic.WageDayMath.Due> dues = new ArrayList<>();
+        Map<String, Double> treasury = new LinkedHashMap<>();
+        Map<String, Integer> food = new LinkedHashMap<>();
+        double adminFee = plugin.getConfig().getDouble("citizens.admin-fee-per-day", 1);
+        for (NpcRecord r : records.values()) {
+            if (r.state() == NpcState.DEAD || r.state() == NpcState.QUIT || r.state() == NpcState.DISABLED) continue;
+            if (r.ownerType() == OwnerType.BAND) continue;
+            if (r.zombie()) continue;
+            if (r.state() == NpcState.PRISONER) continue;
+            if (isChild(r) || isElder(r) || r.injured() || r.touring()) continue;
+            var mods = modifiersFor(r);
+            double wage = Math.round(mods.dailyWage() * 100.0) / 100.0;
+            wage = unionWageFloor(r, wage);
+            String key = ownerKeyOf(r);
+            dues.add(new com.argutus.npcs.logic.WageDayMath.Due(r.id().toString(), r.name(), key, wage,
+                    r.kind() == NpcKind.CITIZEN ? adminFee : 0, foodItemsFor(r, mods)));
+            treasury.computeIfAbsent(key, k -> judgeBalanceOf(r));
+            food.computeIfAbsent(key, k -> {
+                Map<String, String> store = town.storeFor(k);
+                return countEdible(BuildEngine.chestInventoryAt(store.getOrDefault("food", "")));
+            });
+        }
+        var judgement = com.argutus.npcs.logic.WageDayMath.judge(dues, treasury, food);
+        // The shortfall lines: who goes unfed (the chest), who goes
+        // unpaid (the treasury) — named, the morning it starts.
+        Map<String, List<String>> unpaidByOwner = new LinkedHashMap<>();
+        for (var d : dues) {
+            if (judgement.verdict(d.recordId()) == com.argutus.npcs.logic.WageDayMath.Verdict.SHORT
+                    && !judgement.unfed(d.ownerKey()).contains(d.name())) {
+                unpaidByOwner.computeIfAbsent(d.ownerKey(), k -> new ArrayList<>()).add(d.name());
+            }
+        }
+        for (var e : judgement.unfedByOwner().entrySet()) {
+            plugin.getLogger().info("ArgutusNpcs wage day: the food chest of " + e.getKey()
+                    + " cannot feed its whole roster today — " + String.join(", ", e.getValue())
+                    + " will go unfed (atomic settlement: their wages are NOT withdrawn — §82).");
+        }
+        for (var e : unpaidByOwner.entrySet()) {
+            plugin.getLogger().info("ArgutusNpcs wage day: the treasury of " + e.getKey()
+                    + " cannot cover today's payroll — " + String.join(", ", e.getValue())
+                    + " go unpaid today (nothing withdrawn — §82).");
+        }
+        return judgement;
+    }
+
+    /** §82: the balance the wage day judges an owner by — the FRESH shared balance for factions, the standing read for everyone else. */
+    private double judgeBalanceOf(NpcRecord r) {
+        if (r.ownerType() == OwnerType.FACTION && factions.available()) {
+            try { return factions.treasuryBalanceFresh(UUID.fromString(r.ownerId())); }
+            catch (IllegalArgumentException ignored) { return 0; }
+        }
+        return ownerBalance(r.ownerType(), r.ownerId());
+    }
+
+    /**
+     * §82: execute one SETTLED verdict as a single act — withdraw,
+     * then draw. A draw that fails against the judged chest
+     * refunds the wage in full on the spot: under no path does a
+     * paid-but-unfed wage disappear.
+     */
+    private boolean settleWage(NpcRecord r, double wage, ModifierStack.Result mods) {
+        if (!ownerWithdraw(r, wage)) return false;
+        if (drawFood(r, mods)) return true;
+        ownerDeposit(r.ownerType(), r.ownerId(), wage);
+        plugin.getLogger().warning("ArgutusNpcs wage day: " + r.name()
+                + " was judged settled but the food draw failed — the wage was refunded in full (§82).");
+        return false;
+    }
+
+    /**
+     * §82 (1.5.46): the Director's food-security step, run BEFORE
+     * the wage loop. Exactly the SECURE_FOOD step of the two
+     * Director runners — same dashboards, same reserve targets,
+     * same capital-AI and mandate gates — evaluated at the top of
+     * runDaily, so a food contract's money leaves the treasury
+     * BEFORE the wage day is judged (the diagnosis found the old
+     * order twice-cursed: the contract withdrew invisibly from a
+     * stale local ledger AFTER wages, and a short chest was
+     * discovered by the tail of the roster going hungry). The
+     * full Director cycle later in runDaily runs with the step
+     * suppressed (suppressDirectorFoodStep) — one food contract
+     * per faction per day from this beat; the §55 decision passes
+     * are untouched and judge the step as they always have.
+     */
+    private void directorFoodPrePass() {
+        if (!factions.available()) return;
+        // NPC factions (full-auto directors).
+        for (var entry : new ArrayList<>(phase9.npcFactions.values())) {
+            UUID fid;
+            try { fid = UUID.fromString(entry.factionId); } catch (IllegalArgumentException e) { continue; }
+            var f = factions.byId(fid);
+            if (f == null) continue;
+            if (entry.spentDay != town.dayIndex) { entry.spentDay = town.dayIndex; entry.spentToday = 0; }
+            var dash = dashboardFor(f, true);
+            int reserveDays = plugin.getConfig().getInt("npc-faction.food-reserve-days", 5);
+            boolean capitalAi = FactionDirectorMath.aiDecides(towns.capitalAiEnabled(f.id()), FactionDirectorMath.Mandate.VICEROY);
+            if (capitalAi && dash.foodDays() < reserveDays) directorSecureFood(f, dash, null, entry);
+        }
+        // Player factions with a mandate (the mirror).
+        for (var f : factions.allFactions()) {
+            if (phase9.isNpcFaction(f.id().toString())) continue;
+            var entry = phase9.directorIfPresent(f.id().toString());
+            if (entry == null || entry.mandate == FactionDirectorMath.Mandate.OFF) continue;
+            if (!npcsEnabled(factionKey(f.id()))) continue;
+            if (entry.spentDay != town.dayIndex) { entry.spentDay = town.dayIndex; entry.spentToday = 0; }
+            var mandate = FactionDirectorMath.Mandate.valueOf(entry.mandate.name());
+            if (mandate.ordinal() > FactionDirectorMath.mandateCap(f.governmentId()).ordinal()) mandate = FactionDirectorMath.mandateCap(f.governmentId());
+            var dash = dashboardFor(f, false);
+            int reserveDays = plugin.getConfig().getInt("director.food-reserve-days", 5);
+            boolean capitalAi = FactionDirectorMath.aiDecides(towns.capitalAiEnabled(f.id()), mandate);
+            if (capitalAi && mandate != FactionDirectorMath.Mandate.ADVISOR && dash.foodDays() < reserveDays) {
+                directorSecureFood(f, dash, entry, null);
+            }
+        }
     }
 
     // ------------------------------------------------------------ §37 away-work (self-running NPCs)
@@ -3494,6 +3775,7 @@ public final class NpcManager implements Listener {
         for (NpcRecord r : records.values()) if (r.touring()) inTransit.add(r.id().toString());
         // §66 (1.5.24): the injured do no simulated labor either — they are abed, wherever their care is.
         for (NpcRecord r : records.values()) if (r.injured()) inTransit.add(r.id().toString());
+        for (NpcRecord r : records.values()) if (r.zombie()) inTransit.add(r.id().toString()); // §83: a zombie existence does no away work
         boolean masterOn = plugin.getConfig().getBoolean("workers.away-work.enabled", true);
         Map<String, AwayLog> logs = new LinkedHashMap<>();
         List<NpcRecord> starvedBakers = new ArrayList<>(); // §40: eligible bakers who found no wheat in a foodless town
@@ -3654,16 +3936,42 @@ public final class NpcManager implements Listener {
         liveSteppedProjects.clear();
     }
 
-    private boolean drawFood(NpcRecord r, ModifierStack.Result mods) {
+    /** §82 (1.5.46): the food draw of one record, in items — the same figure drawFood takes and the wage day's precompute judges. */
+    private int foodItemsFor(NpcRecord r, ModifierStack.Result mods) {
         double units = (r.kind() == NpcKind.WORKER
                 ? plugin.getConfig().getDouble("workers.food-units-per-day", 2)
                 : plugin.getConfig().getDouble("citizens.food-units-per-day", 2)) * mods.foodMult();
         if (isChild(r)) units *= plugin.getConfig().getDouble("generations.child-food-fraction", 0.5);
-        int items = (int) Math.ceil(units);
+        return (int) Math.ceil(units);
+    }
+
+    /** §82: the chest a record eats from — its owner's store food chest, else its own assigned chest. */
+    private Inventory foodInventoryFor(NpcRecord r) {
         Map<String, String> store = town.storeFor(ownerKeyOf(r));
         Inventory inv = BuildEngine.chestInventoryAt(store.getOrDefault("food", ""));
         if (inv == null) inv = BuildEngine.chestInventoryAt(r.chestRef());
-        if (inv == null) return false;
+        return inv;
+    }
+
+    /** §82: edible items in a chest, counted without touching a single stack (the foodUnitsOf accounting). */
+    private static int countEdible(Inventory inv) {
+        if (inv == null) return 0;
+        int units = 0;
+        for (ItemStack it : inv.getContents()) if (it != null && it.getType().isEdible()) units += it.getAmount();
+        return units;
+    }
+
+    /**
+     * §82 (1.5.46): the food draw is now COUNT-THEN-TAKE. The old
+     * draw ate slot by slot and reported failure only after the
+     * partial meal was already gone — a failed draw destroyed
+     * food exactly as a paid-but-unfed wage destroyed money. Now
+     * the chest is counted first: short means NOTHING is taken.
+     */
+    private boolean drawFood(NpcRecord r, ModifierStack.Result mods) {
+        int items = foodItemsFor(r, mods);
+        Inventory inv = foodInventoryFor(r);
+        if (inv == null || countEdible(inv) < items) return false;
         int found = 0;
         for (int i = 0; i < inv.getSize() && found < items; i++) {
             ItemStack it = inv.getItem(i);
@@ -3674,6 +3982,27 @@ public final class NpcManager implements Listener {
             found += take;
         }
         return found >= items;
+    }
+
+    /**
+     * §83 (1.5.46): a zombie existence eats ROTTEN FLESH — one
+     * piece a day from the same chest its living self ate bread
+     * from (the owner's store food chest, else its own). Flesh is
+     * not food for the living count: drawFood never takes it
+     * preferentially and countEdible counts it as the edible it
+     * is — the zombie simply eats first what the living leave.
+     */
+    private boolean drawRottenFlesh(NpcRecord r) {
+        Inventory inv = foodInventoryFor(r);
+        if (inv == null) return false;
+        for (int i = 0; i < inv.getSize(); i++) {
+            ItemStack it = inv.getItem(i);
+            if (it == null || it.getType() != Material.ROTTEN_FLESH || it.getAmount() <= 0) continue;
+            it.setAmount(it.getAmount() - 1);
+            if (it.getAmount() <= 0) inv.setItem(i, null);
+            return true;
+        }
+        return false;
     }
 
     /** Daily standing upkeep: infamy decay watermarks, reparation-debt collection, Dread decay (-1 stack/day). */
@@ -3716,6 +4045,7 @@ public final class NpcManager implements Listener {
         Map<String, List<NpcRecord>> byOwner = new HashMap<>();
         for (NpcRecord r : records.values()) {
             if (r.state() == NpcState.DEAD || r.state() == NpcState.QUIT || r.state() == NpcState.DISABLED) continue;
+            if (r.zombie()) continue; // §83: a zombie existence feels no dread and never migrates — it stands where it turned
             byOwner.computeIfAbsent(ownerKeyOf(r), k -> new ArrayList<>()).add(r);
         }
         for (var e : byOwner.entrySet()) {
@@ -4342,6 +4672,12 @@ public final class NpcManager implements Listener {
             if (town.npcCompanies.containsKey(companyId.toString())) continue;
             if (phase9.stateCompanies.stream().anyMatch(c -> companyId.toString().equals(String.valueOf(c.get("company-id"))))) continue;
             UUID ceoId = co.ceo();
+            // §84 (1.5.46): a listed CEO's company is cap-exempt — the
+            // effective cap feeds both the Director's hiring judgement
+            // and its shed-to-cap loop (the reserve judgement inside
+            // shedNeeded is untouched: an exempt company still sheds
+            // when it cannot afford its roster).
+            int coCap = com.argutus.npcs.logic.PlayerCompanyDirectorMath.effectiveCap(cap, capExemptCeo(ceoId));
             var ceoFaction = factions.available() ? factions.factionOf(ceoId) : null;
             List<NpcRecord> employees = new ArrayList<>();
             for (NpcRecord r : records.values()) {
@@ -4375,7 +4711,7 @@ public final class NpcManager implements Listener {
                 if (storage.getOrDefault(ct.item(), 0) >= ct.amount()) { deliverable = ct; break; }
             }
             var snap = new com.argutus.npcs.logic.PlayerCompanyDirectorMath.Snapshot(co.treasury(), rosterCost, candidateCost,
-                    employees.size(), cap, pool.size(), reserveDays, storageTotal < 20, deliverable != null);
+                    employees.size(), coCap, pool.size(), reserveDays, storageTotal < 20, deliverable != null);
             for (var action : com.argutus.npcs.logic.PlayerCompanyDirectorMath.decide(snap)) {
                 switch (action) {
                     case SHED -> {
@@ -4389,7 +4725,7 @@ public final class NpcManager implements Listener {
                         shedOrder.sort(java.util.Comparator.comparingLong((NpcRecord r) -> companies.employeeHiredAt(companyId, r.id())).reversed());
                         for (NpcRecord w : shedOrder) {
                             double costNow = employees.stream().mapToDouble(r -> modifiersFor(r).dailyWage() + adminFee).sum();
-                            if (employees.size() <= cap && !com.argutus.npcs.logic.PlayerCompanyDirectorMath.shedNeeded(co.treasury(), costNow, employees.size(), reserveDays)) break;
+                            if (employees.size() <= coCap && !com.argutus.npcs.logic.PlayerCompanyDirectorMath.shedNeeded(co.treasury(), costNow, employees.size(), reserveDays)) break;
                             releaseFromCompany(w, companyId, ceoFaction.id());
                             employees.remove(w);
                             dirty = true;
@@ -5831,7 +6167,7 @@ public final class NpcManager implements Listener {
         // it runs the jobs step before any founding; Warband keeps a guard share posted.
         for (GrowthLoopMath.Step step : plan.steps()) {
             switch (step) {
-                case SECURE_FOOD -> { if (capitalAi) directorSecureFood(f, dash, null, entry); }
+                case SECURE_FOOD -> { if (capitalAi && !suppressDirectorFoodStep) directorSecureFood(f, dash, null, entry); }
                 case SECURE_HOUSING -> { if (capitalAi) directorSecureHousing(f, dash, null, entry, true); }
                 case GROW_POPULATION -> {
                     if (capitalAi && dash.citizens() < h.citizenCap() && random.nextDouble() < h.buildCadenceMult() * pBuild) {
@@ -5916,7 +6252,7 @@ public final class NpcManager implements Listener {
         boolean capitalAi = FactionDirectorMath.aiDecides(towns.capitalAiEnabled(f.id()), mandate);
         for (GrowthLoopMath.Step step : plan.steps()) {
             switch (step) {
-                case SECURE_FOOD -> { if (capitalAi && mandate != FactionDirectorMath.Mandate.ADVISOR) directorSecureFood(f, dash, entry, null); }
+                case SECURE_FOOD -> { if (capitalAi && mandate != FactionDirectorMath.Mandate.ADVISOR && !suppressDirectorFoodStep) directorSecureFood(f, dash, entry, null); }
                 case SECURE_HOUSING -> { if (capitalAi && mandate != FactionDirectorMath.Mandate.ADVISOR) directorSecureHousing(f, dash, entry, null, false); }
                 case GROW_POPULATION -> {
                     if (!capitalAi) break;

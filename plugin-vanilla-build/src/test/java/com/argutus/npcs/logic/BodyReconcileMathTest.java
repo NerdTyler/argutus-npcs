@@ -20,7 +20,7 @@ class BodyReconcileMathTest {
     @Test void villagerPlusZombieKeepsVillagerRemovesOrphan(){
         Plan p = BodyReconcileMath.plan(List.of(villager(V1, true), zombie(Z1, false)));
         assertEquals(V1, p.survivor());
-        assertFalse(p.autoCure());
+        assertFalse(p.zombieStands());
         assertEquals(1, p.removals().size());
         assertEquals(Z1, p.removals().get(0).entityId());
         assertEquals(RemovalReason.ORPHAN_ZOMBIE, p.removals().get(0).reason());
@@ -39,33 +39,41 @@ class BodyReconcileMathTest {
         assertEquals(2, p.removals().size());
     }
 
-    // §51.10 required case 2: zombie-only record — auto-cure: every zombie
-    // removed, no survivor, the manager respawns the villager ACTIVE.
-    @Test void zombieOnlyAutoCures(){
+    // §83 (1.5.46) required case: zombie-only record — NO auto-cure. The
+    // zombie STANDS as the record's body (survivor = the zombie,
+    // zombieStands true, nothing removed): no villager respawn, no cure.
+    // Tyler's ruling 2026-12-06 supersedes the §51.10 auto-cure.
+    @Test void zombieOnlyStandsAsZombieExistence(){
         Plan p = BodyReconcileMath.plan(List.of(zombie(Z1, false)));
-        assertNull(p.survivor());
-        assertTrue(p.autoCure());
-        assertEquals(1, p.removals().size());
-        assertEquals(RemovalReason.ORPHAN_ZOMBIE, p.removals().get(0).reason());
+        assertEquals(Z1, p.survivor());
+        assertTrue(p.zombieStands());
+        assertTrue(p.removals().isEmpty());
     }
-    @Test void twoZombiesBothRemovedAutoCure(){
+    @Test void twoZombiesFirstStandsSecondIsDuplicate(){
         Plan p = BodyReconcileMath.plan(List.of(zombie(Z1, true), zombie(Z2, false)));
-        assertNull(p.survivor());
-        assertTrue(p.autoCure());
-        assertEquals(2, p.removals().size());
+        assertEquals(Z1, p.survivor());
+        assertTrue(p.zombieStands());
+        assertEquals(1, p.removals().size());
+        assertEquals(Z2, p.removals().get(0).entityId());
+        assertEquals(RemovalReason.DUPLICATE, p.removals().get(0).reason());
     }
 
     // §51.10 required case 5: idempotence — the plan over its own result
-    // (the survivor alone, or nothing after an auto-cure) is empty.
+    // (the survivor alone) is empty, for a living body and for a §83
+    // standing zombie alike.
     @Test void sweepIsIdempotent(){
         Plan again = BodyReconcileMath.plan(List.of(villager(V1, true)));
         assertEquals(V1, again.survivor());
         assertTrue(again.removals().isEmpty());
-        assertFalse(again.autoCure());
+        assertFalse(again.zombieStands());
         Plan empty = BodyReconcileMath.plan(List.of());
         assertNull(empty.survivor());
         assertTrue(empty.removals().isEmpty());
-        assertFalse(empty.autoCure());
+        assertFalse(empty.zombieStands());
+        Plan zombieAgain = BodyReconcileMath.plan(List.of(zombie(Z1, true)));
+        assertEquals(Z1, zombieAgain.survivor());
+        assertTrue(zombieAgain.zombieStands());
+        assertTrue(zombieAgain.removals().isEmpty());
     }
 
     // §51.10 required case 4: the spawn path refuses a second body when an

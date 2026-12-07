@@ -52,6 +52,16 @@ public final class NpcRecord {
     // for the whole stay: kind "" (unlodged — the trip is byte-identical to
     // shipped §63) / HOTEL / BNB, plus the house's id (project id / unit id).
     private String tourLodgeKind; private String tourLodgeId;
+    // §83 (1.5.46): the ZOMBIE EXISTENCE. A flag, not a state: the record's
+    // living state (ACTIVE, UNPAID_WARNING…) is its own business and the cure
+    // restores it untouched; the flag says the record's one body is a zombie
+    // villager that STANDS (§51.10 as amended by §83) — it draws no wage,
+    // eats rotten flesh instead of bread, never fights its fellows, and
+    // starves to a true death after zombie.starve-days fleshless days
+    // (zombieFleshlessDays is that running count). Set by the reconciliation
+    // sweep when a zombie-only body set is found; cleared by the cure, by a
+    // villager body standing again, and at death.
+    private boolean zombie; private int zombieFleshlessDays;
 
     public NpcRecord(UUID id, NpcKind kind, NpcRole role, OwnerType ownerType, String ownerId, String name){
         this.id=id; this.kind=kind; this.role=role; this.ownerType=ownerType; this.ownerId=ownerId; this.name=name;
@@ -68,6 +78,7 @@ public final class NpcRecord {
         this.tourDraw=""; this.tourCooldownUntil=-1; this.tourReport=""; this.tourReportUntil=-1;
         this.injCount=0; this.injDays=0; this.injSeverity=""; this.injCare=""; this.injCareTown=""; this.injStation="";
         this.tourLodgeKind=""; this.tourLodgeId="";
+        this.zombie=false; this.zombieFleshlessDays=0;
     }
     public Map<String,Object> toMap(){
         Map<String,Object> m=new LinkedHashMap<>();
@@ -87,7 +98,8 @@ public final class NpcRecord {
         m.put("tour-phase-day",tourPhaseDay); m.put("tour-travel-days",tourTravelDays); m.put("tour-stay-days",tourStayDays); m.put("tour-spent",tourSpent);
         m.put("tour-draw",tourDraw); m.put("tour-cooldown-until",tourCooldownUntil); m.put("tour-report",tourReport); m.put("tour-report-until",tourReportUntil);
         m.put("inj-count",injCount); m.put("inj-days",injDays); m.put("inj-severity",injSeverity); m.put("inj-care",injCare); m.put("inj-care-town",injCareTown); m.put("inj-station",injStation);
-        m.put("tour-lodge-kind",tourLodgeKind); m.put("tour-lodge-id",tourLodgeId); return m;
+        m.put("tour-lodge-kind",tourLodgeKind); m.put("tour-lodge-id",tourLodgeId);
+        m.put("zombie",zombie); m.put("zombie-fleshless-days",zombieFleshlessDays); return m;
     }
     public static NpcRecord fromMap(Map<String,Object> m){
         NpcRecord r=new NpcRecord(UUID.fromString((String)m.get("id")),
@@ -118,7 +130,9 @@ public final class NpcRecord {
         // §66: pre-1.5.24 records carry no injury keys — absent reads as "never injured", never an error.
         r.injCount=m.get("inj-count") instanceof Number ic?ic.intValue():0; r.injDays=m.get("inj-days") instanceof Number idy?idy.intValue():0; r.injSeverity=(String)m.getOrDefault("inj-severity",""); r.injCare=(String)m.getOrDefault("inj-care",""); r.injCareTown=(String)m.getOrDefault("inj-care-town",""); r.injStation=(String)m.getOrDefault("inj-station","");
         // §69: pre-1.5.34 records carry no lodging keys — absent reads as unlodged, never an error.
-        r.tourLodgeKind=(String)m.getOrDefault("tour-lodge-kind",""); r.tourLodgeId=(String)m.getOrDefault("tour-lodge-id",""); return r;
+        r.tourLodgeKind=(String)m.getOrDefault("tour-lodge-kind",""); r.tourLodgeId=(String)m.getOrDefault("tour-lodge-id","");
+        // §83: pre-1.5.46 records carry no zombie keys — absent reads as a living existence, never an error.
+        r.zombie=Boolean.TRUE.equals(m.get("zombie")); r.zombieFleshlessDays=m.get("zombie-fleshless-days") instanceof Number zn?zn.intValue():0; return r;
     }
     public UUID id(){return id;} public NpcKind kind(){return kind;} public NpcRole role(){return role;}
     public void setKind(NpcKind v){kind=v;} public void setRole(NpcRole v){role=v;}
@@ -196,4 +210,6 @@ public final class NpcRecord {
     public String tourLodgeId(){return tourLodgeId;} public void setTourLodgeId(String v){tourLodgeId=v==null?"":v;}
     /** §69: this trip holds a lodging room (assigned at arrival, held for the whole stay). */
     public boolean lodged(){return !tourLodgeKind.isBlank();}
+    public boolean zombie(){return zombie;} public void setZombie(boolean v){zombie=v;}
+    public int zombieFleshlessDays(){return zombieFleshlessDays;} public void setZombieFleshlessDays(int v){zombieFleshlessDays=Math.max(0,v);}
 }

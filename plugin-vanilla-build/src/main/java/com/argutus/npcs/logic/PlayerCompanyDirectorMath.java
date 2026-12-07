@@ -65,6 +65,18 @@ public final class PlayerCompanyDirectorMath {
                            int employees, int workerCap, int eligiblePool, int hireReserveDays,
                            boolean inputsLow, boolean deliverableReady) {}
 
+    /**
+     * §84 (1.5.46): the cap as it binds THIS company. A CEO on
+     * caps.unlimited-ceos is exempt: the cap binds neither his
+     * Director's hires nor its shed-to-cap — the effective cap is
+     * unbounded, and only the payroll-reserve shed (shedNeeded,
+     * untouched) still prunes his roster. Everyone else reads the
+     * configured cap unchanged.
+     */
+    public static int effectiveCap(int cap, boolean capExempt) {
+        return capExempt ? Integer.MAX_VALUE : cap;
+    }
+
     /** The shed verdict for one roster state: employees exist and the treasury no longer holds the reserve for them. */
     public static boolean shedNeeded(double treasury, double rosterDailyCost, int employees, int hireReserveDays) {
         return employees > 0 && rosterDailyCost > 0 && treasury < rosterDailyCost * hireReserveDays;

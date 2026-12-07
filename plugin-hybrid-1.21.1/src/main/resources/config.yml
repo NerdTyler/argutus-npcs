@@ -25,6 +25,10 @@ caps:
   citizens-per-company: 10
   npcs-per-server: 80              # hard entity budget for the ThinkPad (SPEC: Performance)
   npcs-per-chunk: 8
+  unlimited-ceos: []               # §84 (1.5.46): player UUIDs whose companies ignore workers-per-company (both the §76 hire door and the §78 Company Director); empty = nobody exempt
+
+zombie:                            # §83 (1.5.46): zombie existences — a turned body the §51.10 sweep finds stands as its record's body
+  starve-days: 3                   # consecutive days without a rotten flesh from the owner's food stores = true death (memorial + waterfall)
 
 workers:
   rate-fraction-of-player: 0.28    # workers work at 28% of a player's rate - never equal

@@ -83,4 +83,42 @@ public final class ZombieGuardMath {
         if ("DEAD".equals(state) || "QUIT".equals(state)) return "gone";
         return "not-found";
     }
+
+    /**
+     * §83 (1.5.46) MUTUAL NON-AGGRESSION — Tyler's ruling
+     * 2026-12-06: zombie NPCs "shouldnt attack their fellow npcs".
+     * A zombie citizen exists among its people; it does not hunt
+     * them, and they do not hunt it. The verdict judges a targeting
+     * event between two bodies: the non-aggression is AMONG
+     * RECORDS — both sides must be record-linked, and a zombie
+     * body on either side settles it. Wild zombie villagers
+     * (unlinked) are vanilla's business in both directions, and a
+     * linked zombie may still target the unlinked (players
+     * included) exactly as vanilla intends — the law covers
+     * fellow NPCs only.
+     *
+     * @param attackerLinked     the attacking entity carries an NPC record's identity
+     * @param attackerZombieBody the attacking entity is a zombie-villager body
+     * @param targetLinked       the targeted entity carries an NPC record's identity
+     * @param targetZombieBody   the targeted entity is a zombie-villager body
+     * @return true when the targeting must be cancelled
+     */
+    public static boolean blocksTargeting(boolean attackerLinked, boolean attackerZombieBody,
+                                          boolean targetLinked, boolean targetZombieBody) {
+        return attackerLinked && targetLinked && (attackerZombieBody || targetZombieBody);
+    }
+
+    /**
+     * §83 (1.5.46): the flesh ledger. A zombie existence eats
+     * rotten flesh, not bread: one flesh a day from its owner's
+     * food stores resets the count; a fleshless day increments it.
+     */
+    public static int fleshlessDaysAfter(boolean fed, int currentDays) {
+        return fed ? 0 : Math.max(0, currentDays) + 1;
+    }
+
+    /** §83: the starvation verdict — this many consecutive fleshless days is a true death. */
+    public static boolean starved(int fleshlessDays, int starveDays) {
+        return fleshlessDays >= Math.max(1, starveDays);
+    }
 }

@@ -74,6 +74,22 @@ public final class CompanyEmploymentMath {
     public static String hireCheck(boolean companiesAvailable, boolean isCeo, boolean npcCompany, boolean stateCompany,
                                    String ownerType, boolean ownerIsCeo, boolean ownerIsCeoFaction,
                                    String kind, String role, String state, int companyWorkers, int cap) {
+        return hireCheck(companiesAvailable, isCeo, npcCompany, stateCompany,
+                ownerType, ownerIsCeo, ownerIsCeoFaction, kind, role, state, companyWorkers, cap, false);
+    }
+
+    /**
+     * The §84 form (1.5.46): the cap gate takes the CEO exemption.
+     * When the hiring company's CEO is on caps.unlimited-ceos, the
+     * worker cap does not bind this door for his company — every
+     * other gate is judged exactly as before, in the same order.
+     *
+     * @param capExempt          the hiring CEO is on caps.unlimited-ceos (§84)
+     */
+    public static String hireCheck(boolean companiesAvailable, boolean isCeo, boolean npcCompany, boolean stateCompany,
+                                   String ownerType, boolean ownerIsCeo, boolean ownerIsCeoFaction,
+                                   String kind, String role, String state, int companyWorkers, int cap,
+                                   boolean capExempt) {
         if (!companiesAvailable) return "companies-off";
         if (!isCeo) return "not-ceo";
         if (npcCompany) return "npc-company";
@@ -88,7 +104,7 @@ public final class CompanyEmploymentMath {
             return "not-eligible";
         }
         if (!"ACTIVE".equals(state) && !"UNPAID_WARNING".equals(state)) return "not-active";
-        if (companyWorkers >= cap) return "company-cap";
+        if (!capExempt && companyWorkers >= cap) return "company-cap";
         return null;
     }
 

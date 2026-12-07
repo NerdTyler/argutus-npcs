@@ -42,11 +42,18 @@ import java.util.UUID;
  *     as ORPHAN_ZOMBIE. Removals are silent by construction in
  *     the manager (Entity.remove() fires no death pipeline: no
  *     memorial, no estate waterfall, no drops, no died line).
- *   - Zombie-only: no villager to keep. Every zombie is
- *     removed as ORPHAN_ZOMBIE and the plan says AUTO-CURE —
- *     the manager respawns the villager at the record's anchor
- *     with the record ACTIVE, which is §77's cure applied
- *     retroactively to pre-§77 orphans.
+ *   - Zombie-only: no villager to keep. (§83, 1.5.46 — this
+ *     verdict REPLACES 1.5.45's auto-cure.) The FIRST zombie in
+ *     preference order STANDS as the record's one body: the
+ *     plan's survivor is the zombie and zombieStands is set —
+ *     the manager links it and marks the record a zombie
+ *     existence (§83: it persists, eats rotten flesh, and never
+ *     fights its fellows). Every FURTHER zombie is an extra
+ *     body and is removed as DUPLICATE. Tyler's ruling
+ *     2026-12-06: "let the zombies exist off rotten flesh" —
+ *     a turned body the sweep finds is a citizen in a bad way,
+ *     not an error to delete; §77's cure remains the deliberate
+ *     road back, and §77's immunity means no NEW turns arise.
  *   - No bodies: empty plan — and the spawn path reads the same
  *     verdict in reverse: any matching body at all BLOCKS a
  *     spawn, so a second body can never be minted over an
@@ -67,8 +74,8 @@ public final class BodyReconcileMath {
 
     public record Removal(UUID entityId, RemovalReason reason) {}
 
-    /** survivor = the one body that stays (null when none does); autoCure = respawn the villager after removing a zombie-only set. */
-    public record Plan(UUID survivor, List<Removal> removals, boolean autoCure) {}
+    /** survivor = the one body that stays (null when none does); zombieStands = the survivor is a zombie villager standing as a §83 zombie existence. */
+    public record Plan(UUID survivor, List<Removal> removals, boolean zombieStands) {}
 
     /**
      * The reconciliation plan for one record's loaded bodies,
@@ -82,13 +89,19 @@ public final class BodyReconcileMath {
         for (Body b : bodies) {
             if (b.kind() == BodyKind.VILLAGER) { survivor = b; break; }
         }
+        boolean zombieStands = false;
+        if (survivor == null) {
+            // §83: zombie-only — the first zombie STANDS as the body.
+            survivor = bodies.get(0);
+            zombieStands = true;
+        }
         List<Removal> removals = new ArrayList<>();
         for (Body b : bodies) {
-            if (survivor != null && b.entityId().equals(survivor.entityId())) continue;
+            if (b.entityId().equals(survivor.entityId())) continue;
             removals.add(new Removal(b.entityId(),
-                    b.kind() == BodyKind.ZOMBIE_VILLAGER ? RemovalReason.ORPHAN_ZOMBIE : RemovalReason.DUPLICATE));
+                    b.kind() == BodyKind.ZOMBIE_VILLAGER && !zombieStands ? RemovalReason.ORPHAN_ZOMBIE : RemovalReason.DUPLICATE));
         }
-        return new Plan(survivor == null ? null : survivor.entityId(), List.copyOf(removals), survivor == null);
+        return new Plan(survivor.entityId(), List.copyOf(removals), zombieStands);
     }
 
     /** The spawn-path verdict: any loaded body carrying the record's identity — villager or zombie, linked or name-only — blocks minting another. */
