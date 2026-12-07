@@ -22,6 +22,13 @@ class CompanyEmploymentMathTest {
     @Test void capRefusedAtLimit(){ assertEquals("company-cap", CompanyEmploymentMath.hireCheck(true,true,false,false,"PLAYER",true,false,"WORKER","FARMER","ACTIVE",10,10)); }
     @Test void capAllowsOneBelow(){ assertNull(CompanyEmploymentMath.hireCheck(true,true,false,false,"PLAYER",true,false,"WORKER","FARMER","ACTIVE",9,10)); }
     @Test void stateJudgedBeforeCap(){ assertEquals("not-active", CompanyEmploymentMath.hireCheck(true,true,false,false,"PLAYER",true,false,"WORKER","FARMER","DISABLED",10,10)); }
+    // §84 (1.5.46): a cap-exempt CEO hires at and past the cap; the
+    // exemption lifts ONLY the cap — every other gate still binds,
+    // and a non-exempt CEO at the cap is still refused.
+    @Test void exemptCeoHiresAtCap(){ assertNull(CompanyEmploymentMath.hireCheck(true,true,false,false,"PLAYER",true,false,"WORKER","FARMER","ACTIVE",10,10,true)); }
+    @Test void exemptCeoHiresPastCap(){ assertNull(CompanyEmploymentMath.hireCheck(true,true,false,false,"PLAYER",true,false,"WORKER","FARMER","ACTIVE",25,10,true)); }
+    @Test void exemptCeoStillBoundByOtherGates(){ assertEquals("not-active", CompanyEmploymentMath.hireCheck(true,true,false,false,"PLAYER",true,false,"WORKER","FARMER","ON_STRIKE",25,10,true)); assertEquals("not-ceo", CompanyEmploymentMath.hireCheck(true,false,false,false,"PLAYER",true,false,"WORKER","FARMER","ACTIVE",25,10,true)); }
+    @Test void nonExemptCeoStillRefusedAtCap(){ assertEquals("company-cap", CompanyEmploymentMath.hireCheck(true,true,false,false,"PLAYER",true,false,"WORKER","FARMER","ACTIVE",10,10,false)); }
     // Fire: the CEO releases his own company's employee back to his faction.
     @Test void fireAllowed(){ assertNull(CompanyEmploymentMath.fireCheck(true,true,false,false,"COMPANY",true,true,"ACTIVE")); }
     @Test void fireHookDownRefusesFirst(){ assertEquals("companies-off", CompanyEmploymentMath.fireCheck(false,false,false,false,"PLAYER",false,false,"ACTIVE")); }

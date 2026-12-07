@@ -20,4 +20,17 @@ class PlayerCompanyDirectorMathTest {
     @Test void deliversWhenReady(){ assertTrue(PlayerCompanyDirectorMath.decide(snap(1000, 30, 12, 3, 0, false, true)).contains(PlayerCompanyDirectorMath.Action.DELIVER)); }
     @Test void quietDayDecidesNothing(){ assertEquals(List.of(), PlayerCompanyDirectorMath.decide(snap(1000, 30, 12, 3, 0, false, false))); }
     @Test void shedComesFirst(){ var a = PlayerCompanyDirectorMath.decide(snap(100, 30, 12, 3, 0, true, true)); assertEquals(PlayerCompanyDirectorMath.Action.SHED, a.get(0)); }
+    // §84 (1.5.46): the effective cap — an exempt CEO's company is
+    // judged against no cap at all; everyone else keeps theirs.
+    @Test void effectiveCapExemptIsUnbounded(){ assertEquals(Integer.MAX_VALUE, PlayerCompanyDirectorMath.effectiveCap(10, true)); }
+    @Test void effectiveCapNonExemptUnchanged(){ assertEquals(10, PlayerCompanyDirectorMath.effectiveCap(10, false)); }
+    @Test void exemptDirectorHiresPastTheConfiguredCap(){
+        var s = new PlayerCompanyDirectorMath.Snapshot(100000, 30, 12, 15, PlayerCompanyDirectorMath.effectiveCap(10, true), 2, 7, false, false);
+        assertTrue(PlayerCompanyDirectorMath.decide(s).contains(PlayerCompanyDirectorMath.Action.HIRE));
+        assertFalse(PlayerCompanyDirectorMath.decide(s).contains(PlayerCompanyDirectorMath.Action.SHED));
+    }
+    @Test void nonExemptDirectorAtCapStillBlocked(){
+        var s = new PlayerCompanyDirectorMath.Snapshot(100000, 30, 12, 10, PlayerCompanyDirectorMath.effectiveCap(10, false), 2, 7, false, false);
+        assertFalse(PlayerCompanyDirectorMath.decide(s).contains(PlayerCompanyDirectorMath.Action.HIRE));
+    }
 }
