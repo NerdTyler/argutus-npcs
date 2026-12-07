@@ -10,6 +10,9 @@ import java.io.File;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.IntSupplier;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 import java.util.logging.Logger;
 
 /**
@@ -37,38 +40,121 @@ import java.util.logging.Logger;
  * AND enabled. While it is down this hook serves nothing and
  * the price backup takes over — absence is the fallback's
  * normal state, never a hard failure.
+ *
+ * §51.9 (1.5.44) — THE MAINTAINED-FILE FALLBACK. The doctrine
+ * above governs a plugin that is PRESENT (enabled or disabled).
+ * A plugin that is ABSENT — removed outright, as in the
+ * ArgutusMarket standalone migration — is a different world:
+ * ArgutusMarket maintains a Divinity-format export at this
+ * hook's own file path (materials.yml, refreshed on its
+ * snapshot cadence), so the table on disk is LIVE data with no
+ * DivinityEconomy behind it. When the plugin is absent and
+ * the file's mtime is fresh (within
+ * `market-price.maintained-file-fresh-minutes`, default 10),
+ * the file's table is served exactly as the Divinity-live
+ * table is. When the file goes stale — nothing is maintaining
+ * it — the hook reverts to serving nothing and §50's snapshot
+ * book carries prices, exactly as before. The source state
+ * (divinity / maintained-file / none) is logged once per
+ * transition at INFO.
  */
 public final class MarketPriceHook implements RetryableHook {
 
     /** One material's live market state, straight from DivinityEconomy's table. */
     public record MarketEntry(double price, double quantity, double elasticity) {}
 
+    /** §51.9: DivinityEconomy's presence, in the three states the source machine distinguishes. */
+    enum DivinityPresence { ABSENT, DISABLED, ENABLED }
+
+    /** §51.9: where the live table comes from right now. The label is the logged form. */
+    enum TableSource {
+        DIVINITY("divinity"), MAINTAINED_FILE("maintained-file"), NONE("none");
+        private final String label;
+        TableSource(String label) { this.label = label; }
+        String label() { return label; }
+    }
+
     private final Logger logger;
     private final File marketFile;
     private final File configFile;
+    private final Supplier<DivinityPresence> presence;
+    private final IntSupplier freshMinutes;
+    private final LongSupplier clock;
     private Map<String, MarketEntry> entries = Map.of();
     private long marketMtime = -1;
     private long configMtime = -1;
     private boolean parsedOnce;
     private double buyScale = 1.0;
     private double sellScale = 1.0;
+    private TableSource loggedSource;
 
     public MarketPriceHook(JavaPlugin host) {
-        this.logger = host.getLogger();
-        File dir = new File(host.getDataFolder().getParentFile(), "DivinityEconomy");
-        this.marketFile = new File(dir, "materials.yml");
-        this.configFile = new File(dir, "config.yml");
+        this(host.getLogger(),
+                new File(new File(host.getDataFolder().getParentFile(), "DivinityEconomy"), "materials.yml"),
+                new File(new File(host.getDataFolder().getParentFile(), "DivinityEconomy"), "config.yml"),
+                MarketPriceHook::presenceNow,
+                () -> host.getConfig().getInt("market-price.maintained-file-fresh-minutes", 10),
+                System::currentTimeMillis);
+    }
+
+    /** Seam constructor (tests): every live input injected, no Bukkit statics touched. */
+    MarketPriceHook(Logger logger, File marketFile, File configFile,
+                    Supplier<DivinityPresence> presence, IntSupplier freshMinutes, LongSupplier clock) {
+        this.logger = logger;
+        this.marketFile = marketFile;
+        this.configFile = configFile;
+        this.presence = presence;
+        this.freshMinutes = freshMinutes;
+        this.clock = clock;
     }
 
     // ------------------------------------------------------------ liveness
 
-    /** The §50/§51 availability signal: DivinityEconomy present AND enabled. */
+    /**
+     * The §50/§51 availability signal: a live market table exists —
+     * DivinityEconomy present AND enabled (§50 as always), or, with
+     * the plugin ABSENT, a maintained materials.yml still fresh
+     * (§51.9). A present-but-disabled plugin is never live.
+     */
     public boolean marketLive() {
-        Plugin p = divinityPlugin();
-        return p != null && p.isEnabled();
+        return tableSource() != TableSource.NONE;
     }
 
-    private Plugin divinityPlugin() {
+    /**
+     * The current table source, logging each transition once at INFO
+     * ("market table source: divinity / maintained-file / none").
+     */
+    TableSource tableSource() {
+        DivinityPresence p = presence.get();
+        TableSource s;
+        if (p == DivinityPresence.ENABLED) {
+            s = TableSource.DIVINITY;
+        } else if (p == DivinityPresence.ABSENT && maintainedFileFresh()) {
+            s = TableSource.MAINTAINED_FILE;
+        } else {
+            s = TableSource.NONE;
+        }
+        if (s != loggedSource) {
+            loggedSource = s;
+            logger.info("ArgutusNpcs market table source: " + s.label());
+        }
+        return s;
+    }
+
+    /** §51.9 freshness: the table file exists and was written within the configured window. */
+    private boolean maintainedFileFresh() {
+        if (!marketFile.isFile()) return false;
+        long windowMs = Math.max(0, freshMinutes.getAsInt()) * 60_000L;
+        return clock.getAsLong() - marketFile.lastModified() <= windowMs;
+    }
+
+    private static DivinityPresence presenceNow() {
+        Plugin p = divinityPlugin();
+        if (p == null) return DivinityPresence.ABSENT;
+        return p.isEnabled() ? DivinityPresence.ENABLED : DivinityPresence.DISABLED;
+    }
+
+    private static Plugin divinityPlugin() {
         Plugin p = Bukkit.getPluginManager().getPlugin("DivinityEconomy");
         if (p != null) return p;
         for (Plugin q : Bukkit.getPluginManager().getPlugins()) {

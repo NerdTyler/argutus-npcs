@@ -457,6 +457,9 @@ price-backup:                      # §51.7 (1.5.38) — the modded-item referen
 backup-market:                     # §51.8 (1.5.43) — the player-facing backup market's master switch
   enabled: true                    # true = §51/§51.7 exactly as always. false STANDS THE MARKET DOWN (the Argutus Market switchover): /backupmarket trades and the hub panel refuse with the closed text and no trade executes — while recorded ledger balances stay on the books, stay readable (/backupmarket balance), and still settle when DivinityEconomy returns, and the §50 price book keeps maintaining untouched.
 
+market-price:                      # §51.9 (1.5.44) — the MarketPriceHook's maintained-file fallback (SPEC §51.9)
+  maintained-file-fresh-minutes: 10  # when the DivinityEconomy PLUGIN is absent (removed outright — a present-but-disabled plugin never qualifies), a materials.yml whose mtime is fresher than this many minutes counts as a LIVE market table: after the ArgutusMarket standalone migration, Argutus keeps exactly that file fresh with its Divinity-format export, so NPC-internal prices keep moving once Divinity's jar is gone. A stale file (nothing maintaining it) reverts to the §50 snapshot book, exactly as before.
+
 director:
   reserve-ratio: 0.25              # player-faction Director reserve floor = max(flat floor, treasury x this)
   reserve-floor: 100               # flat reserve floor component
