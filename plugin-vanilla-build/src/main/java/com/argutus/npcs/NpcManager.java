@@ -291,6 +291,10 @@ public final class NpcManager implements Listener {
         for (World w : Bukkit.getWorlds()) {
             for (Entity e : w.getEntities()) adopt(e);
         }
+        // §51.10 (1.5.45): the identity reconciliation sweep runs at enable
+        // too — duplicate bodies and pre-§77 orphan zombies left over from
+        // before the fix are cleaned up on the first boot that carries it.
+        reconcileAllBodies();
         Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 20L, 20L);
         Bukkit.getScheduler().runTaskTimer(plugin, this::minuteTick, 1200L, 1200L);
         Bukkit.getScheduler().runTaskLater(plugin, this::seedNpcFactionsIfNeeded, 200L);
@@ -1767,6 +1771,32 @@ public final class NpcManager implements Listener {
     @EventHandler
     public void onChunkLoad(org.bukkit.event.world.ChunkLoadEvent e) {
         for (Entity ent : e.getChunk().getEntities()) adopt(ent);
+        // §51.10 (1.5.45): reconcile every record this chunk touches —
+        // a body in it carrying their identity, or their anchor in it —
+        // BEFORE the respawn pass below judges anyone missing. A record
+        // whose body stands in this chunk (or any loaded chunk of this
+        // world) is not missing, however it got there.
+        {
+            java.util.Set<UUID> touched = new java.util.HashSet<>();
+            for (Entity ent : e.getChunk().getEntities()) {
+                if (!(ent instanceof Villager) && !(ent instanceof org.bukkit.entity.ZombieVillager)) continue;
+                UUID rid = entityToRecord.get(ent.getUniqueId());
+                if (rid == null) rid = recordIdOfEntity(ent);
+                if (rid == null) { NpcRecord byName = nameLinkedRecord(ent); if (byName != null) rid = byName.id(); }
+                if (rid != null) touched.add(rid);
+            }
+            for (NpcRecord r : records.values()) {
+                Location anchor = BuildEngine.parseLoc(r.anchorRef());
+                if (anchor != null && anchor.getWorld() != null && anchor.getWorld().equals(e.getWorld())
+                        && (anchor.getBlockX() >> 4) == e.getChunk().getX() && (anchor.getBlockZ() >> 4) == e.getChunk().getZ()) {
+                    touched.add(r.id());
+                }
+            }
+            for (UUID rid : touched) {
+                NpcRecord r = records.get(rid);
+                if (r != null) reconcileBodies(r, e.getWorld().getEntities());
+            }
+        }
         // Respawn records anchored in this chunk whose entity is missing.
         for (NpcRecord r : records.values()) {
             if (r.state() == NpcState.QUIT || r.state() == NpcState.DEAD || r.state() == NpcState.DISABLED) continue;
@@ -1794,6 +1824,20 @@ public final class NpcManager implements Listener {
         Location loc = BuildEngine.parseLoc(r.anchorRef());
         if (loc == null || loc.getWorld() == null) return;
         if (entityOf(r) != null) return;
+        // §51.10 (1.5.45): NEVER mint a second body. The entity map only
+        // indexes loaded, linked bodies — a record whose body stands in a
+        // loaded chunk without linkage (a pre-§77 orphan, a body the map
+        // lost) is invisible to entityOf, and the old guard happily spawned
+        // over it. The identity scan sees every loaded body in the anchor's
+        // world on any identity road (UUID or display name); any match
+        // blocks the spawn and hands the record to reconciliation instead
+        // (which links a villager, or auto-cures a zombie-only match —
+        // its respawn re-enters here with no body standing and proceeds).
+        if (com.argutus.npcs.logic.BodyReconcileMath.spawnBlocked(
+                bodyFacts(r, identityBodies(r, loc.getWorld().getEntities())))) {
+            reconcileBodies(r, loc.getWorld().getEntities());
+            return;
+        }
         // §36.7 (1.5.1): EVERY NPC materialises through here (hire, chunk-load respawn,
         // migration/exploration arrival, births, seeding, recall, capture/release, band
         // musters, town relocation) — resolve a safe standing cell first, never a wall.
@@ -1841,7 +1885,10 @@ public final class NpcManager implements Listener {
     @EventHandler
     public void onInfectionTransform(org.bukkit.event.entity.EntityTransformEvent e) {
         if (!(e.getEntity() instanceof Villager)) return;
-        boolean linked = entityToRecord.containsKey(e.getEntity().getUniqueId()) || recordIdOfEntity(e.getEntity()) != null;
+        // §51.10 (1.5.45): the name road joins the map and the PDC stamp —
+        // a body whose only surviving identity is its display name is a
+        // managed NPC here too, and the match re-links it on the spot.
+        boolean linked = identityLinked(e.getEntity());
         if (com.argutus.npcs.logic.ZombieGuardMath.blocksTransform(linked, e.getTransformedEntity().getType().name())) {
             e.setCancelled(true);
         }
@@ -1858,10 +1905,39 @@ public final class NpcManager implements Listener {
     public void onSunCombustion(org.bukkit.event.entity.EntityCombustEvent e) {
         if (e.getClass() != org.bukkit.event.entity.EntityCombustEvent.class) return;
         if (!(e.getEntity() instanceof org.bukkit.entity.ZombieVillager)) return;
-        boolean linked = entityToRecord.containsKey(e.getEntity().getUniqueId()) || recordIdOfEntity(e.getEntity()) != null;
+        // §51.10 (1.5.45): name road included — a pre-§77 orphan zombie
+        // whose linkage is only its name is sun-shielded like any turned
+        // body, never treated as a wild zombie villager again.
+        boolean linked = identityLinked(e.getEntity());
         if (com.argutus.npcs.logic.ZombieGuardMath.blocksSunCombustion(linked, true, true)) {
             e.setCancelled(true);
         }
+    }
+
+    /**
+     * §51.10 (1.5.45): is this entity a managed NPC on ANY identity road —
+     * the entity map, the PDC stamp, or the display name? A name-road
+     * match also RE-LINKS the entity into the map on the spot (self-healing
+     * linkage: the next check, cure or sweep finds it by UUID again).
+     */
+    private boolean identityLinked(Entity e) {
+        boolean mapHit = entityToRecord.containsKey(e.getUniqueId());
+        boolean pdcHit = recordIdOfEntity(e) != null;
+        NpcRecord byName = (mapHit || pdcHit) ? null : nameLinkedRecord(e);
+        if (byName != null) entityToRecord.put(e.getUniqueId(), byName.id());
+        return com.argutus.npcs.logic.BodyReconcileMath.identityLinked(mapHit, pdcHit, byName != null);
+    }
+
+    /** §51.10: the record whose display name an entity carries (the name road), or null. Only villager-kind bodies are judged — the plugin's name format is a villager's. */
+    private NpcRecord nameLinkedRecord(Entity e) {
+        if (!(e instanceof Villager) && !(e instanceof org.bukkit.entity.ZombieVillager)) return null;
+        String cn = e.getCustomName();
+        if (cn == null) return null;
+        String stripped = org.bukkit.ChatColor.stripColor(cn);
+        for (NpcRecord r : records.values()) {
+            if (com.argutus.npcs.logic.BodyReconcileMath.nameMatches(stripped, r.name())) return r;
+        }
+        return null;
     }
 
     /** §77: the record id an entity carries in its persistent data, or null — the PDC linkage, read the way adopt() reads it. */
@@ -1910,15 +1986,167 @@ public final class NpcManager implements Listener {
         return null;
     }
 
-    /** §77: the cure gate — standing (admin, the NPC's owner, their faction's leader, their company's CEO) plus the body verdict. */
-    public String cureCheck(Player p, NpcRecord r) {
+    // ------------------------------------------------------------ §51.10 identity reconciliation (1.5.45)
+
+    /** §51.10: the UUID roads — entity map, PDC stamp, the record's stored entity ref. */
+    private boolean uuidLinked(Entity e, NpcRecord r) {
+        if (r.id().equals(entityToRecord.get(e.getUniqueId()))) return true;
+        if (r.id().equals(recordIdOfEntity(e))) return true;
+        return !r.entityRef().isBlank() && r.entityRef().equals(e.getUniqueId().toString());
+    }
+
+    /** §51.10: any identity road — the UUID roads, or the display name (the name road, BodyReconcileMath's strict format rule). */
+    private boolean carriesIdentity(Entity e, NpcRecord r) {
+        if (uuidLinked(e, r)) return true;
+        String cn = e.getCustomName();
+        return cn != null && com.argutus.npcs.logic.BodyReconcileMath.nameMatches(
+                org.bukkit.ChatColor.stripColor(cn), r.name());
+    }
+
+    /**
+     * §51.10: every body in scope carrying the record's identity, in the
+     * plan's preference order (villagers before zombies, UUID-linked
+     * before name-only, then UUID order for determinism).
+     */
+    private List<Entity> identityBodies(NpcRecord r, java.util.Collection<Entity> scope) {
+        List<Entity> out = new ArrayList<>();
+        for (Entity e : scope) {
+            if (!(e instanceof Villager) && !(e instanceof org.bukkit.entity.ZombieVillager)) continue;
+            if (carriesIdentity(e, r)) out.add(e);
+        }
+        out.sort((a, b) -> {
+            int ka = a instanceof Villager ? 0 : 1, kb = b instanceof Villager ? 0 : 1;
+            if (ka != kb) return Integer.compare(ka, kb);
+            boolean la = uuidLinked(a, r), lb = uuidLinked(b, r);
+            if (la != lb) return la ? -1 : 1;
+            return a.getUniqueId().toString().compareTo(b.getUniqueId().toString());
+        });
+        return out;
+    }
+
+    /** §51.10: the manager's gathered bodies as the math's pure facts (kind + whether a UUID road linked them). */
+    private List<com.argutus.npcs.logic.BodyReconcileMath.Body> bodyFacts(NpcRecord r, List<Entity> bodies) {
+        List<com.argutus.npcs.logic.BodyReconcileMath.Body> facts = new ArrayList<>();
+        for (Entity e : bodies) {
+            facts.add(new com.argutus.npcs.logic.BodyReconcileMath.Body(e.getUniqueId(),
+                    e instanceof Villager ? com.argutus.npcs.logic.BodyReconcileMath.BodyKind.VILLAGER
+                            : com.argutus.npcs.logic.BodyReconcileMath.BodyKind.ZOMBIE_VILLAGER,
+                    uuidLinked(e, r)));
+        }
+        return facts;
+    }
+
+    /**
+     * §51.10: remove a body WITHOUT death semantics. Entity.remove()
+     * fires no EntityDeathEvent, so the death pipeline never sees it:
+     * no memorial, no estate waterfall, no drops, no NPC_EVENT died
+     * line. One INFO line per removal is the whole paper trail.
+     */
+    private void removeBodySilently(NpcRecord r, Entity e, com.argutus.npcs.logic.BodyReconcileMath.RemovalReason reason) {
+        entityToRecord.remove(e.getUniqueId());
+        plugin.getLogger().info("ArgutusNpcs body reconciliation: removed " + e.getType().name() + " "
+                + e.getUniqueId() + " carrying " + r.name() + "'s identity — reason "
+                + (reason == com.argutus.npcs.logic.BodyReconcileMath.RemovalReason.ORPHAN_ZOMBIE ? "orphan-zombie" : "duplicate")
+                + " (no death settled).");
+        e.remove();
+    }
+
+    /**
+     * §51.10: reconcile ONE record against the bodies in scope. Exactly
+     * one body survives (BodyReconcileMath.plan): the healthy villager.
+     * A zombie-only record is auto-cured — the §77 cure applied
+     * retroactively to pre-§77 orphans: zombie removed, villager
+     * respawned at the anchor, record ACTIVE. A DEAD record's bodies
+     * are duplicate-bug residue: all removed silently, the death (and
+     * its memorial) stands — the sweep never resurrects on its own;
+     * §77's cure remains the deliberate road back. QUIT / DISABLED
+     * records are left entirely alone.
+     */
+    private void reconcileBodies(NpcRecord r, java.util.Collection<Entity> scope) {
+        if (r.state() == NpcState.QUIT || r.state() == NpcState.DISABLED) return;
+        List<Entity> bodies = identityBodies(r, scope);
+        if (bodies.isEmpty()) return;
+        if (r.state() == NpcState.DEAD) {
+            for (Entity e : bodies) {
+                removeBodySilently(r, e, e instanceof org.bukkit.entity.ZombieVillager
+                        ? com.argutus.npcs.logic.BodyReconcileMath.RemovalReason.ORPHAN_ZOMBIE
+                        : com.argutus.npcs.logic.BodyReconcileMath.RemovalReason.DUPLICATE);
+            }
+            r.setEntityRef("");
+            return;
+        }
+        List<com.argutus.npcs.logic.BodyReconcileMath.Body> facts = bodyFacts(r, bodies);
+        java.util.Map<UUID, Entity> byId = new java.util.HashMap<>();
+        for (Entity e : bodies) byId.put(e.getUniqueId(), e);
+        com.argutus.npcs.logic.BodyReconcileMath.Plan plan = com.argutus.npcs.logic.BodyReconcileMath.plan(facts);
+        for (com.argutus.npcs.logic.BodyReconcileMath.Removal rem : plan.removals()) {
+            Entity e = byId.get(rem.entityId());
+            if (e != null) removeBodySilently(r, e, rem.reason());
+        }
+        if (plan.autoCure()) {
+            entityToRecord.values().removeIf(rid -> rid.equals(r.id()));
+            if (r.state() == NpcState.ACTIVE || r.state() == NpcState.UNPAID_WARNING) {
+                r.setState(NpcState.ACTIVE);
+                spawn(r);
+                save();
+            } else {
+                plugin.getLogger().info("ArgutusNpcs body reconciliation: removed the turned body of "
+                        + r.name() + " (state " + r.state() + ") — no auto-respawn for that state; "
+                        + "the ordinary missing-body roads re-body the record under its own rules.");
+            }
+        } else if (plan.survivor() != null) {
+            Entity s = byId.get(plan.survivor());
+            if (s != null) {
+                entityToRecord.put(s.getUniqueId(), r.id());
+                r.setEntityRef(s.getUniqueId().toString());
+            }
+        }
+    }
+
+    /**
+     * §51.10: the full sweep — every loaded body in every world is
+     * identity-resolved ONCE (map, PDC, stored ref, name — in that
+     * order), grouped by record, and each touched record reconciled.
+     * Runs at enable, and on the minute beat. Idempotent: a second
+     * run over a reconciled world removes nothing.
+     */
+    private void reconcileAllBodies() {
+        List<Entity> all = new ArrayList<>();
+        for (org.bukkit.World w : Bukkit.getWorlds()) all.addAll(w.getEntities());
+        java.util.Map<UUID, List<Entity>> byRecord = new java.util.HashMap<>();
+        for (Entity e : all) {
+            if (!(e instanceof Villager) && !(e instanceof org.bukkit.entity.ZombieVillager)) continue;
+            UUID rid = entityToRecord.get(e.getUniqueId());
+            if (rid == null) rid = recordIdOfEntity(e);
+            if (rid == null) {
+                for (NpcRecord r : records.values()) {
+                    if (!r.entityRef().isBlank() && r.entityRef().equals(e.getUniqueId().toString())) { rid = r.id(); break; }
+                }
+            }
+            if (rid == null) { NpcRecord byName = nameLinkedRecord(e); if (byName != null) rid = byName.id(); }
+            if (rid != null && records.containsKey(rid)) byRecord.computeIfAbsent(rid, k -> new ArrayList<>()).add(e);
+        }
+        for (var entry : byRecord.entrySet()) {
+            NpcRecord r = records.get(entry.getKey());
+            if (r != null) reconcileBodies(r, entry.getValue());
+        }
+    }
+
+    /** §77 + §51.10: the cure's standing gate alone (admin, the NPC's owner, their faction's leader, their company's CEO), or null. */
+    private String cureStanding(Player p, NpcRecord r) {
         boolean standing = p.hasPermission("argutusnpcs.admin")
                 || (r.ownerType() == OwnerType.PLAYER && r.ownerId().equals(p.getUniqueId().toString()))
                 || (r.ownerType() == OwnerType.COMPANY && companies.available() && companies.byId(UUID.fromString(r.ownerId())) != null
                         && p.getUniqueId().equals(companies.byId(UUID.fromString(r.ownerId())).ceo()))
                 || (r.ownerType() == OwnerType.FACTION && factions.available()
                         && "LEADER".equals(factions.rankOf(UUID.fromString(r.ownerId()), p.getUniqueId())));
-        if (!standing) return "Only an admin, " + r.name() + "'s owner, their faction's leader or their company's CEO can cure them.";
+        return standing ? null : "Only an admin, " + r.name() + "'s owner, their faction's leader or their company's CEO can cure them.";
+    }
+
+    /** §77: the cure gate — standing (admin, the NPC's owner, their faction's leader, their company's CEO) plus the body verdict. */
+    public String cureCheck(Player p, NpcRecord r) {
+        String standingErr = cureStanding(p, r);
+        if (standingErr != null) return standingErr;
         String code = com.argutus.npcs.logic.ZombieGuardMath.cureCheck(r.state().name(), findZombieBody(r) != null);
         if (code == null) return null;
         return switch (code) {
@@ -1938,13 +2166,43 @@ public final class NpcManager implements Listener {
      * Returns an error string, or null on success.
      */
     public String cureZombie(Player p, NpcRecord r) {
-        String err = cureCheck(p, r);
-        if (err != null) return err;
-        Entity zombie = findZombieBody(r);
-        if (zombie == null) return "No zombie villager carrying " + r.name() + "'s identity is loaded.";
-        entityToRecord.remove(zombie.getUniqueId());
+        String standingErr = cureStanding(p, r);
+        if (standingErr != null) return standingErr;
+        // §51.10 (1.5.45): gather EVERY loaded body carrying the record's
+        // identity first — the cure's shape depends on the whole set.
+        List<Entity> zombies = new ArrayList<>();
+        Entity living = null;
+        for (org.bukkit.World w : Bukkit.getWorlds()) {
+            for (Entity e : identityBodies(r, w.getEntities())) {
+                if (e instanceof org.bukkit.entity.ZombieVillager) zombies.add(e);
+                else if (living == null) living = e;
+            }
+        }
+        if (com.argutus.npcs.logic.BodyReconcileMath.cureIsOrphanRemoval(living != null, !zombies.isEmpty())) {
+            // §51.10: the person is alive and well in their villager body —
+            // the turned body is a duplicate ORPHAN. Remove every orphan
+            // silently. The living body is NOT unlinked and nobody
+            // respawns (the pre-1.5.45 cure unlinked the living body and
+            // minted yet another one — a duplicate generator of its own).
+            for (Entity z : zombies) {
+                removeBodySilently(r, z, com.argutus.npcs.logic.BodyReconcileMath.RemovalReason.ORPHAN_ZOMBIE);
+            }
+            save();
+            return null;
+        }
+        if (zombies.isEmpty()) {
+            String code = com.argutus.npcs.logic.ZombieGuardMath.cureCheck(r.state().name(), false);
+            return switch (code) {
+                case "gone" -> r.name() + " is gone — no zombie villager carries their name. One whose turned body was destroyed cannot be cured.";
+                case "not-found" -> "No zombie villager carrying " + r.name() + "'s identity is loaded. If they turned, the zombie stands in an unloaded chunk — go to where they were last seen and try again.";
+                default -> "Cure refused (" + code + ").";
+            };
+        }
+        // The ordinary §77 road: every turned body is removed and the
+        // person respawns through the ordinary spawn path.
+        for (Entity z : zombies) entityToRecord.remove(z.getUniqueId());
         entityToRecord.values().removeIf(rid -> rid.equals(r.id()));
-        zombie.remove();
+        for (Entity z : zombies) z.remove();
         r.setState(NpcState.ACTIVE);
         spawn(r);
         save();
@@ -2690,6 +2948,16 @@ public final class NpcManager implements Listener {
     // ------------------------------------------------------------ daily processing
 
     private void minuteTick() {
+        // §51.10 (1.5.45): the slow identity-reconciliation beat — any
+        // duplicate body or orphan zombie that came into loaded chunks
+        // since the last pass is reconciled within the minute. Guarded
+        // so a sweep failure can never take the daily cycle down with it.
+        try {
+            reconcileAllBodies();
+        } catch (RuntimeException e) {
+            plugin.getLogger().log(java.util.logging.Level.WARNING,
+                    "ArgutusNpcs body reconciliation sweep failed; will retry next minute.", e);
+        }
         ZoneId tz = ZoneId.of(plugin.getConfig().getString("timezone", "America/Detroit"));
         ZonedDateTime now = ZonedDateTime.now(tz);
         String today = LocalDate.now(tz).toString();
