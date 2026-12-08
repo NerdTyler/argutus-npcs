@@ -668,12 +668,19 @@ public final class NpcHub implements Listener {
     }
 
     private void openStores(Player p) {
+        // §87 (1.5.49, audit B2): the chest buttons say WHICH stores they designate —
+        // the click writes the designator's own store AND his faction's (see the
+        // "Stores" click handler); the lore names both so the panel cannot repeat
+        // the silent faction-only trap the bare "Designated." hid.
+        var sf = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+        String chestTarget = sf != null ? "§7Designates YOUR chest + your FACTION's" : "§7Designates YOUR chest";
+        String singleTarget = sf != null ? "§7Your FACTION's" : "§7YOUR";
         Inventory i = inv("Stores", 27);
-        i.setItem(10, item(Material.CHEST, "§eMaterial chest", "§7Look at a chest and click — building + worker output"));
-        i.setItem(12, item(Material.BREAD, "§eFood chest", "§7Look at a chest and click — daily food draw"));
-        i.setItem(14, item(Material.GRASS_BLOCK, "§eMark build plot here", "§7Town projects start at your position"));
-        i.setItem(16, item(Material.LEVER, "§eToggle cancel mode", "§7stay = cancelled projects remain; dismantle = blocks removed"));
-        i.setItem(18, item(Material.IRON_BARS, "§ePrison point here", "§7Captured prisoners are held at your position (stockade)"));
+        i.setItem(10, item(Material.CHEST, "§eMaterial chest", "§7Look at a chest and click — building + worker output", chestTarget));
+        i.setItem(12, item(Material.BREAD, "§eFood chest", "§7Look at a chest and click — daily food draw", chestTarget));
+        i.setItem(14, item(Material.GRASS_BLOCK, "§eMark build plot here", "§7Town projects start at your position", singleTarget + " plot"));
+        i.setItem(16, item(Material.LEVER, "§eToggle cancel mode", "§7stay = cancelled projects remain; dismantle = blocks removed", singleTarget + " stores"));
+        i.setItem(18, item(Material.IRON_BARS, "§ePrison point here", "§7Captured prisoners are held at your position (stockade)", singleTarget + " point"));
         i.setItem(22, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
     }
@@ -1633,26 +1640,34 @@ public final class NpcHub implements Listener {
             return;
         }
         if (title.endsWith("Stores")) {
+            // §87 (1.5.49, audit B2): same law as /npc store — chest designations write the
+            // designator's own PLAYER store AND his FACTION store (the old write resolved
+            // faction-if-in-faction only, starving his personal workers); plot/prison/
+            // cancelMode keep the single-store resolution their readers use.
             var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
-            String key = f != null ? NpcManager.factionKey(f.id()) : NpcManager.playerKey(p.getUniqueId());
-            var store = manager.town().storeFor(key);
+            String playerKey = NpcManager.playerKey(p.getUniqueId());
+            String factionKey = f != null ? NpcManager.factionKey(f.id()) : null;
+            var store = manager.town().storeFor(com.argutus.npcs.logic.StoreDesignation.singleTarget(playerKey, factionKey));
             if (name.contains("Material chest") || name.contains("Food chest")) {
                 Block target = p.getTargetBlockExact(6);
                 if (target != null && target.getState() instanceof org.bukkit.block.Chest) {
-                    store.put(name.contains("Material") ? "material" : "food", BuildEngine.locRef(target.getLocation()));
-                    p.sendMessage("§aDesignated.");
+                    String field = name.contains("Material") ? "material" : "food";
+                    String ref = BuildEngine.locRef(target.getLocation());
+                    for (String k : com.argutus.npcs.logic.StoreDesignation.chestTargets(playerKey, factionKey))
+                        manager.town().storeFor(k).put(field, ref);
+                    p.sendMessage("§aDesignated as " + com.argutus.npcs.logic.StoreDesignation.chestName(field, factionKey != null) + ".");
                 } else p.sendMessage("§cLook at a chest first.");
             } else if (name.contains("Mark build plot")) {
                 store.put("plot", BuildEngine.locRef(p.getLocation()));
-                p.sendMessage("§aBuild plot marked here. Projects auto-start when tier + materials allow.");
+                p.sendMessage("§aBuild plot marked here (" + com.argutus.npcs.logic.StoreDesignation.possessive(factionKey != null) + "). Projects auto-start when tier + materials allow.");
                 if (f != null) { var cits = manager.citizensOf(f.id()); manager.build().checkAutoStart(f, manager.tierOf(f.id()), manager.industriesOfFaction(f.id()), cits.size(), manager.housedOf(cits)); }
             } else if (name.contains("Prison point")) {
                 store.put("prison", BuildEngine.locRef(p.getLocation()));
-                p.sendMessage("§aPrison point set — captives will be held here.");
+                p.sendMessage("§aPrison point set (" + com.argutus.npcs.logic.StoreDesignation.possessive(factionKey != null) + ") — captives will be held here.");
             } else if (name.contains("Toggle cancel mode")) {
                 String cur = store.getOrDefault("cancelMode", "stay");
                 store.put("cancelMode", cur.equals("stay") ? "dismantle" : "stay");
-                p.sendMessage("§eCancel mode: " + store.get("cancelMode"));
+                p.sendMessage("§eCancel mode (" + com.argutus.npcs.logic.StoreDesignation.possessive(factionKey != null) + " stores): " + store.get("cancelMode"));
             } else return;
             manager.save();
             openStores(p);

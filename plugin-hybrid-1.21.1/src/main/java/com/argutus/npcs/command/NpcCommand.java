@@ -283,14 +283,31 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
             }
             case "store" -> {
                 // §67 (1.5.25, V-07): the Stores panel as text — same owner-key store, same writes the panel makes.
+                // §87 (1.5.49, audit B2): chest designations (material/food) write EVERY store the
+                // designator feeds — his own PLAYER store (his personal workers eat there: drawFood,
+                // the baker and the output chest all read storeFor(ownerKeyOf(record))) AND his
+                // FACTION store when he has one (the write the old code made; faction behaviour
+                // unchanged). Pre-§87 a faction member's designation landed ONLY in the faction
+                // store, so his own workers starved on a faithfully designated chest. plot/prison/
+                // cancelMode keep the single-store resolution their readers use (logic/StoreDesignation).
                 if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
                 var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
-                String key = f != null ? NpcManager.factionKey(f.id()) : NpcManager.playerKey(p.getUniqueId());
-                var store = manager.town().storeFor(key);
+                String playerKey = NpcManager.playerKey(p.getUniqueId());
+                String factionKey = f != null ? NpcManager.factionKey(f.id()) : null;
+                var store = manager.town().storeFor(com.argutus.npcs.logic.StoreDesignation.singleTarget(playerKey, factionKey));
                 if (args.length < 2) {
-                    sender.sendMessage("§eStores — material §f" + store.getOrDefault("material", "—") + " §7· food §f" + store.getOrDefault("food", "—")
-                            + " §7· plot §f" + store.getOrDefault("plot", "—") + " §7· prison §f" + store.getOrDefault("prison", "—")
-                            + " §7· cancel mode §f" + store.getOrDefault("cancelMode", "stay"));
+                    if (f == null) {
+                        sender.sendMessage("§eStores — material §f" + store.getOrDefault("material", "—") + " §7· food §f" + store.getOrDefault("food", "—")
+                                + " §7· plot §f" + store.getOrDefault("plot", "—") + " §7· prison §f" + store.getOrDefault("prison", "—")
+                                + " §7· cancel mode §f" + store.getOrDefault("cancelMode", "stay"));
+                    } else {
+                        var own = manager.town().storeFor(playerKey);
+                        sender.sendMessage("§eYOUR stores — material §f" + own.getOrDefault("material", "—") + " §7· food §f" + own.getOrDefault("food", "—")
+                                + " §7(your own workers eat and deliver here)");
+                        sender.sendMessage("§eYour FACTION's stores — material §f" + store.getOrDefault("material", "—") + " §7· food §f" + store.getOrDefault("food", "—")
+                                + " §7· plot §f" + store.getOrDefault("plot", "—") + " §7· prison §f" + store.getOrDefault("prison", "—")
+                                + " §7· cancel mode §f" + store.getOrDefault("cancelMode", "stay"));
+                    }
                     sender.sendMessage("§7Set: /npc store material|food (look at a chest) · plot|prison (stand at the point) · cancelmode");
                     return true;
                 }
@@ -298,27 +315,30 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                     case "material", "food" -> {
                         var target = p.getTargetBlockExact(6);
                         if (target != null && target.getState() instanceof org.bukkit.block.Chest) {
-                            store.put(args[1].toLowerCase(), com.argutus.npcs.build.BuildEngine.locRef(target.getLocation()));
+                            String field = args[1].toLowerCase();
+                            String ref = com.argutus.npcs.build.BuildEngine.locRef(target.getLocation());
+                            for (String k : com.argutus.npcs.logic.StoreDesignation.chestTargets(playerKey, factionKey))
+                                manager.town().storeFor(k).put(field, ref);
                             manager.save();
-                            sender.sendMessage("§aDesignated.");
+                            sender.sendMessage("§aDesignated as " + com.argutus.npcs.logic.StoreDesignation.chestName(field, factionKey != null) + ".");
                         } else sender.sendMessage("§cLook at a chest first.");
                     }
                     case "plot" -> {
                         store.put("plot", com.argutus.npcs.build.BuildEngine.locRef(p.getLocation()));
                         manager.save();
-                        sender.sendMessage("§aBuild plot marked here. Projects auto-start when tier + materials allow.");
+                        sender.sendMessage("§aBuild plot marked here (" + com.argutus.npcs.logic.StoreDesignation.possessive(factionKey != null) + "). Projects auto-start when tier + materials allow.");
                         if (f != null) { var cits = manager.citizensOf(f.id()); manager.build().checkAutoStart(f, manager.tierOf(f.id()), manager.industriesOfFaction(f.id()), cits.size(), manager.housedOf(cits)); }
                     }
                     case "prison" -> {
                         store.put("prison", com.argutus.npcs.build.BuildEngine.locRef(p.getLocation()));
                         manager.save();
-                        sender.sendMessage("§aPrison point set — captives will be held here.");
+                        sender.sendMessage("§aPrison point set (" + com.argutus.npcs.logic.StoreDesignation.possessive(factionKey != null) + ") — captives will be held here.");
                     }
                     case "cancelmode" -> {
                         String cur = store.getOrDefault("cancelMode", "stay");
                         store.put("cancelMode", cur.equals("stay") ? "dismantle" : "stay");
                         manager.save();
-                        sender.sendMessage("§eCancel mode: " + store.get("cancelMode"));
+                        sender.sendMessage("§eCancel mode (" + com.argutus.npcs.logic.StoreDesignation.possessive(factionKey != null) + " stores): " + store.get("cancelMode"));
                     }
                     default -> sender.sendMessage("Usage: /npc store [material|food|plot|prison|cancelmode]");
                 }
