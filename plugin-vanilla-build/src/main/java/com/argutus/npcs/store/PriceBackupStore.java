@@ -196,17 +196,29 @@ public final class PriceBackupStore {
     /**
      * §51.11 (1.5.48): what a player BUY of qty units settles for — the
      * integral of the item's own anchored curve over the shadow travel
-     * the buy causes (current shadow → shadowAfterImport), with
-     * Divinity's buy scale applied to the integrated total exactly as
-     * it was applied to the flat unit before. This is the production
-     * settlement path BackupMarketCommands.buy runs; the shadow itself
-     * still moves via shadowImport after payment, exactly as before.
+     * the buy causes, with Divinity's buy scale applied to the
+     * integrated total exactly as it was applied to the flat unit
+     * before. This is the production settlement path
+     * BackupMarketCommands.buy runs; the shadow itself still moves
+     * via shadowImport after payment, exactly as before.
+     *
+     * The settlement travel is UN-floored (shadow − qty, possibly
+     * ≤ 0): a book-draining buy prices its FULL quantity — the
+     * integral runs below the shadow floor (finite and exact for
+     * e&lt;1; PriceMath clamps the lower bound for e≥1), exactly as
+     * Market §M23. Only the settlement sees the full travel; the
+     * shadow STATE still floors at PriceMath.SHADOW_FLOOR when
+     * shadowImport moves it. (Pricing the floored travel instead
+     * would leak at the boundary: at the reference seed the buy
+     * would price 99 of its 100 units of travel — 1,800, not
+     * 2,000 — while the sell-back, starting from the floored
+     * shadow, prices all 100 — 1,809.98 back, +9.98 minted.)
      * 0 when the backup knows no curve for the key or qty ≤ 0.
      */
     public double buyTotal(String canonicalItem, int qty, double buyScale) {
         Curve c = curve(canonicalItem);
         if (c == null || qty <= 0) return 0;
-        double shadowTo = PriceMath.shadowAfterImport(c.shadowQty(), qty);
+        double shadowTo = c.shadowQty() - Math.max(0, qty);
         return PriceMath.integratedTotal(c.anchorPrice(), c.anchorQty(), c.shadowQty(), shadowTo, c.elasticity())
                 * Math.max(0, buyScale);
     }

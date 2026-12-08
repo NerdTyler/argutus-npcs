@@ -17,9 +17,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * §M23). Settlement integrates the item's own anchored curve over the
  * shadow travel the trade causes, so the backup CONSERVES money across
  * trade cycles: a round trip over the same shadow interval costs
- * exactly what it pays at 1.0 scales, and the only sink in a pure
- * player↔backup cycle is a declared spread (sell scale below buy
- * scale) plus double rounding. Tolerance is declared here once:
+ * exactly what it pays at 1.0 scales, and the only sinks in a pure
+ * player↔backup cycle are a declared spread (sell scale below buy
+ * scale), the sub-floor travel a book-draining buy prices and never
+ * recovers, and double rounding. Tolerance is declared here once:
  * EPS = 1e-6 absolute — pure double-arithmetic rounding on totals in
  * the thousands; the pre-fix loop profited 4,047.31 per 640-unit
  * cycle on the audited book, six orders of magnitude above it.
@@ -229,17 +230,41 @@ class BackupMintFixConservationTest {
     void fullStockBuyThenSellBackNetsNonPositive() {
         PriceBackupStore s = snapshotBook();
         UUID p = UUID.randomUUID();
-        // Buying the ENTIRE stock (100 of a 100-shadow book) floors the shadow at 1:
-        // the buy prices the integral over [1,100] = 1,800. The sell-back runs as the
-        // command runs it — at the floored shadow the flat quote is 100/unit, so the
-        // §51 daily cap slices the sale to 4 units — and its settled credit (the
+        // Buying the ENTIRE stock (100 of a 100-shadow book) floors the shadow
+        // STATE at 1, but the buy's settlement travel is un-floored: it prices
+        // the integral over [0,100] = 2,000 (Market §M23 semantics — a draining
+        // buy prices its full quantity). The sell-back runs as the command runs
+        // it — at the floored shadow the flat quote is 100/unit, so the §51
+        // daily cap slices the sale to 4 units — and its settled credit (the
         // integral over [1,5] ≈ 247.21) never approaches the buy's cost.
         double[] purchase = buy(s, TESTIUM, 100, 1.0);
         assertEquals(100, purchase[0], EPS);
         assertEquals(1.0, s.shadowQty(TESTIUM), EPS);           // SHADOW_FLOOR
-        assertEquals(1800.0, purchase[1], EPS);
+        assertEquals(2000.0, purchase[1], EPS);
         double[] back = sell(s, p, TESTIUM, 100, 1.0, true);
         assertEquals(4, back[0], EPS);
         assertTrue(back[1] - purchase[1] <= 0, "a full-stock round trip must not profit, net was " + (back[1] - purchase[1]));
+    }
+
+    @Test
+    void fullDrainRoundTripLosesTheSubFloorTravel() {
+        PriceBackupStore s = snapshotBook();
+        // The complete drain, settled end to end: the buy pays the integral
+        // over [0,100] = 2,000 (un-floored settlement travel). The sell-back
+        // runs through sellTotal directly — the §51 daily cap is a pacing
+        // limit on the door, not part of settlement math, and across days a
+        // full sell-back completes — starting from the floored shadow state
+        // (1) and settling the integral over [1,101] ≈ 1,809.98. The round
+        // trip LOSES ≈190.02: the sub-floor travel the buy priced is never
+        // paid back (Market §M23's drain result on the same curve). With the
+        // floored settlement travel the buy cost 1,800 and this sell-back
+        // minted +9.98 — that leak is what the un-floored travel closes.
+        double[] purchase = buy(s, TESTIUM, 100, 1.0);
+        assertEquals(2000.0, purchase[1], EPS);
+        assertEquals(1.0, s.shadowQty(TESTIUM), EPS);
+        double back = s.sellTotal(TESTIUM, 100, 1.0);
+        assertEquals(1809.98, back, 1e-2);
+        assertEquals(-190.02, back - purchase[1], 1e-2);
+        assertTrue(back - purchase[1] <= 0, "a full drain round trip must not profit, net was " + (back - purchase[1]));
     }
 }

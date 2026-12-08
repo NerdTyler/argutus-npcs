@@ -3,9 +3,10 @@
 Branch `gord/npcs-mint-fix` from `a987601` (NPCs 1.5.47, `gord/industry-sites`). Not pushed, not
 deployed, no live-server contact. House recipe: Maven 3.9.11 offline, JDK 25 (vanilla tree) /
 JDK 21 (hybrid tree), Maven run inside each tree.
-**Tests: 1235/1235 in BOTH trees** (1220 baseline + 5 new `PriceMathTest` integral tests + 10 new
+**Tests: 1236/1236 in BOTH trees** (1220 baseline + 5 new `PriceMathTest` integral tests + 11 new
 `BackupMintFixConservationTest` acceptance tests; NO pre-existing assertions changed — see
-"Suite changes" below). The four touched logic/store/command files (plus the two test files) are
+"Suite changes" below). Final counts independently rerun by the coordinator (Gord) after the
+boundary correction described below. The four touched logic/store/command files (plus the two test files) are
 byte-identical across the two trees (verified by `diff` after the mirror); `diff -rq` over the
 full src trees shows only plugin.yml's version line differing, as always.
 
@@ -57,9 +58,18 @@ Seams:
   REFERENCE_SEED_QTY + REFERENCE_ELASTICITY + reference shadow for modded keys), null exactly
   when `mimicPrice(key)` is null.
 - `store/PriceBackupStore.buyTotal(key, qty, buyScale)` / `sellTotal(key, qty, sellScale)` —
-  shadowTo via `PriceMath.shadowAfterImport/shadowAfterExport` from the curve's current shadow,
-  total = integratedTotal(...) × scale. These helpers ARE the production settlement path and
+  total = integratedTotal(...) × scale over the trade's shadow travel. For sells the travel is
+  shadow → `shadowAfterExport` (never floored). For buys the settlement travel is UN-floored
+  (shadow − qty, possibly ≤ 0): a book-draining buy prices its full quantity, the integral
+  running below the shadow floor exactly as Market §M23 (the shadow STATE still floors when
+  `shadowImport` moves it after payment). These helpers ARE the production settlement path and
   what the conservation tests exercise — no test-only re-implementation.
+  *Boundary correction (coordinator's verification pass):* the first cut priced the buy's
+  travel through the floored `shadowAfterImport`, which leaked at the floor boundary — at the
+  reference seed the buy priced 99 of its 100 units of travel (1,800, not 2,000) while a
+  complete sell-back from the floored shadow priced all 100 (1,809.98), minting +9.98 per full
+  drain. The cap slices any single day's sell-back, but across days the sell-back completes and
+  the +9.98 materializes. The un-floored travel closes it; see the drain acceptance below.
 - `BackupMarketCommands.buy`: quantity bounding unchanged (`buyQtyBounded` vs shadow stock,
   maxQty config). Flat cost replaced with `store.buyTotal(...)`; affordability (Vault withdraw /
   ledgerDebit) and the trade log use the integrated cost; the log's unitPrice is now the settled
@@ -109,10 +119,17 @@ Declared tolerance: 1e-6 absolute on totals in the thousands — double rounding
 - A sliced sale settles UNDER the cap (366.43… < 400 on the snapshot book) and the sold-today
   counter is fed the settled credit, not the flat estimate.
 - Under sellScale 0.9 (buy scale 1.0) the round-trip loss equals the spread on the sell leg
-  (loss = settled sell credit / 9) — the spread is the only sink.
-- Full-stock buy (100 of a 100-shadow book, shadow floors at 1, cost = the [1,100] integral =
-  1,800) then sell-back nets ≤ 0: at the floored shadow the flat quote is 100/unit, so the §51
-  cap slices the sell-back to 4 units and its settled credit (≈247.21) never approaches the cost.
+  (loss = settled sell credit / 9) — the spread is the only sink in a non-draining cycle.
+- Full-stock buy (100 of a 100-shadow book; the shadow STATE floors at 1, the settlement
+  prices the [0,100] integral = 2,000) then the command-faithful sell-back nets ≤ 0: at the
+  floored shadow the flat quote is 100/unit, so the §51 cap slices the sell-back to 4 units
+  and its settled credit (≈247.21) never approaches the cost.
+- Full DRAIN round trip (`fullDrainRoundTripLosesTheSubFloorTravel`): the same buy (2,000)
+  followed by a COMPLETE sell-back through `sellTotal` — the cap is a pacing limit on the
+  door, not part of settlement math, and across days a full sell-back completes — settles the
+  [1,101] integral ≈ 1,809.98, so the round trip LOSES ≈190.02: the sub-floor travel the buy
+  priced is never paid back. This is Market §M23's drain result on the same curve, and it is
+  the assertion that closes the +9.98 boundary leak above.
 - The integral itself is triple-checked in `PriceMathTest`: analytic form, a Simpson's-rule
   numeric probe (e=0.5 and the e=1 log form), and the audit interval [100,740] reproducing
   3,440.588204; plus e=0 flat, degenerate anchors, additivity, and the finite-to-zero case.
@@ -122,8 +139,8 @@ Declared tolerance: 1e-6 absolute on totals in the thousands — double rounding
 None. No pre-existing assertion encoded the old flat §51 settlement (the command layer has no
 unit-test surface; `BackupMarketMathTest`'s playerBuyUnit/playerSellUnit and sellQtyUnderCap
 assertions remain valid — those helpers are not settlement anymore but remain for display and
-cap slicing, purposes intact). New tests: +5 in `PriceMathTest` (integral unit checks), +10 in
-the new `BackupMintFixConservationTest` — 15 per tree.
+cap slicing, purposes intact). New tests: +5 in `PriceMathTest` (integral unit checks), +11 in
+the new `BackupMintFixConservationTest` — 16 per tree.
 
 ## Version
 
