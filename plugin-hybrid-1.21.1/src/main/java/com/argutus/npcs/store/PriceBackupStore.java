@@ -165,6 +165,70 @@ public final class PriceBackupStore {
         return PriceMath.mimicPrice(p.price(), p.quantity(), q, p.elasticity());
     }
 
+    /**
+     * §51.11 (1.5.48): one item's anchored curve — the identical anchors
+     * {@link #mimicPrice} evaluates (snapshot entry for vanilla keys;
+     * reference basis + REFERENCE_SEED_QTY + REFERENCE_ELASTICITY for
+     * modded keys) plus the item's CURRENT shadow quantity.
+     */
+    public record Curve(double anchorPrice, double anchorQty, double elasticity, double shadowQty) {}
+
+    /**
+     * §51.11 (1.5.48): the curve {@link #mimicPrice} prices off, for one
+     * item key — null exactly when mimicPrice(key) is null.
+     */
+    public Curve curve(String canonicalItem) {
+        if (com.argutus.npcs.logic.ItemKeys.isModdedKey(canonicalItem)) {
+            Double basis = referenceBasis(canonicalItem);
+            if (basis == null) return null;
+            double q = referenceShadow.getOrDefault(canonicalItem, REFERENCE_SEED_QTY);
+            return new Curve(basis, REFERENCE_SEED_QTY, REFERENCE_ELASTICITY, q);
+        }
+        Snapshot s = latest();
+        if (s == null) return null;
+        PricePoint p = s.entries().get(canonicalItem);
+        if (p == null) return null;
+        ensureShadowSeeded();
+        double q = shadow.getOrDefault(canonicalItem, p.quantity());
+        return new Curve(p.price(), p.quantity(), p.elasticity(), q);
+    }
+
+    /**
+     * §51.11 (1.5.48): what a player BUY of qty units settles for — the
+     * integral of the item's own anchored curve over the shadow travel
+     * the buy causes (current shadow → shadowAfterImport), with
+     * Divinity's buy scale applied to the integrated total exactly as
+     * it was applied to the flat unit before. This is the production
+     * settlement path BackupMarketCommands.buy runs; the shadow itself
+     * still moves via shadowImport after payment, exactly as before.
+     * 0 when the backup knows no curve for the key or qty ≤ 0.
+     */
+    public double buyTotal(String canonicalItem, int qty, double buyScale) {
+        Curve c = curve(canonicalItem);
+        if (c == null || qty <= 0) return 0;
+        double shadowTo = PriceMath.shadowAfterImport(c.shadowQty(), qty);
+        return PriceMath.integratedTotal(c.anchorPrice(), c.anchorQty(), c.shadowQty(), shadowTo, c.elasticity())
+                * Math.max(0, buyScale);
+    }
+
+    /**
+     * §51.11 (1.5.48): what a player SELL of qty units settles for — the
+     * mirror of {@link #buyTotal} over the export travel (current shadow
+     * → shadowAfterExport), with Divinity's sell scale applied to the
+     * integrated total. The production settlement path
+     * BackupMarketCommands.sell runs (and, by construction, the §51.7
+     * real-Vault leg for modded items while Divinity is live — it rides
+     * these same two methods). 0 when the backup knows no curve for
+     * the key or qty ≤ 0.
+     */
+    public double sellTotal(String canonicalItem, int qty, double sellScale) {
+        Curve c = curve(canonicalItem);
+        if (c == null || qty <= 0) return 0;
+        double shadowTo = PriceMath.shadowAfterExport(c.shadowQty(), qty);
+        return PriceMath.integratedTotal(c.anchorPrice(), c.anchorQty(), c.shadowQty(), shadowTo, c.elasticity())
+                * Math.max(0, sellScale);
+    }
+
     /** Shadow stock on hand for one item key (0 when unknown) — §51 buys are bounded by it. Modded keys read the reference shadow (seeded until traded). */
     public double shadowQty(String canonicalItem) {
         if (com.argutus.npcs.logic.ItemKeys.isModdedKey(canonicalItem)) {

@@ -60,6 +60,18 @@ import java.util.Locale;
  * ledger balances stay readable (/backupmarket balance) and
  * still settle via NpcManager.settleBackupMarket, and the §50
  * price book keeps maintaining — neither is a trade.
+ *
+ * §51.11 (1.5.48) SETTLEMENT INTEGRATES THE CURVE: buy/sell no
+ * longer settle the whole quantity at the pre-trade quote (the
+ * sell→buyback money-printer Argutus Market's §M23 fixed in its
+ * own book). Settlement runs through the store's buyTotal /
+ * sellTotal — the integral of the item's anchored curve over
+ * the shadow travel the trade causes — so a round trip over the
+ * same interval nets exactly 0 at 1.0 scales. The §51.7 Vault
+ * leg rides the same two methods and is covered by construction.
+ * Cap slicing, quantity bounding, the curve, its anchors and
+ * the shadow's movement are all unchanged; info() still shows
+ * the flat marginal quotes (display, not settlement).
  */
 public final class BackupMarketCommands implements CommandExecutor, TabCompleter {
 
@@ -189,8 +201,11 @@ public final class BackupMarketCommands implements CommandExecutor, TabCompleter
         int maxQty = manager.plugin().getConfig().getInt("director.backup-market-max-qty", 640);
         int qty = BackupMarketMath.buyQtyBounded(Math.min(want, maxQty), store.shadowQty(key));
         if (qty <= 0) { p.sendMessage("§cThe backup holds no " + key + " stock right now."); return; }
-        double unit = BackupMarketMath.playerBuyUnit(quote, manager.marketPrices().buyScale());
-        double cost = qty * unit;
+        // §51.11 (1.5.48): settlement integrates the item's curve over the shadow travel
+        // this buy causes (store.buyTotal) — NOT qty × the pre-trade quote, which was
+        // the sell→buyback mint. The trade log's unit price is the settled average.
+        double cost = store.buyTotal(key, qty, manager.marketPrices().buyScale());
+        double unit = qty > 0 ? cost / qty : 0;
         boolean vault = vaultLeg(key);
         if (vault) {
             // §51.7: real-money leg — withdraw first; a failed withdrawal moves nothing.
@@ -260,7 +275,13 @@ public final class BackupMarketCommands implements CommandExecutor, TabCompleter
         var eco = vault ? manager.economy() : null;
         if (vault && eco == null) { p.sendMessage("§cNo economy is available right now — the trade cannot settle."); return; }
         if (!BuildEngine.consume(p.getInventory(), mat, qty)) { p.sendMessage("§cCould not take the items — sale cancelled."); return; }
-        double credit = qty * unit;
+        // §51.11 (1.5.48): settlement integrates the curve over the shadow travel this
+        // sale causes (store.sellTotal) — NOT qty × the pre-trade quote. The cap slicing
+        // above still ran on the flat quote, so the settled credit lands ≤ the flat
+        // estimate and the cap still binds as a maximum; addSoldToday below is fed
+        // this SETTLED credit, and the log's unit price is the settled average.
+        double credit = store.sellTotal(key, qty, manager.marketPrices().sellScale());
+        double settledUnit = qty > 0 ? credit / qty : 0;
         if (vault) {
             var res = eco.depositPlayer(p, credit);
             if (res == null || !res.transactionSuccess()) {
@@ -276,7 +297,7 @@ public final class BackupMarketCommands implements CommandExecutor, TabCompleter
         store.shadowExport(key, qty);
         double balanceAfter = vault ? eco.getBalance(p) : store.ledgerBalance(p.getUniqueId());
         store.logTrade(new PriceBackupStore.TradeLogEntry(manager.town().dayIndex, p.getName(),
-                p.getUniqueId().toString(), key, qty, unit, credit, balanceAfter));
+                p.getUniqueId().toString(), key, qty, settledUnit, credit, balanceAfter));
         store.save();
         p.sendMessage("§aSold " + qty + "× " + key + " for " + fmt(credit) + (vault ? ". Balance: " : " backup credit. Balance: ")
                 + fmt(balanceAfter) + ".");
