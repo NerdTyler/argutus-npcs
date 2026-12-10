@@ -14395,3 +14395,124 @@ workers or inflates their education. Player founding costs
 ### 91.5 Config + tests
 All defaults under `institutions:` in config.yml (documented inline;
 listed in the 1.5.54 checkpoint). No locked numbers changed.
+
+## 92. Institutions wave 3 — FINAL (NPCs 1.5.55 / 1.5.55-hybrid1, 2026-12-10 — Tyler: "start it all")
+
+Design §§19–21, closing §§13–21. Pure math: `ShareholderMath`,
+`TariffMath`, `WhistleblowerMath` (tested). Books (additive, TownStore):
+`shareholder-votes`, `tariff-policies`, `whistleblowers`. Daily beats
+`shareholdersDaily`/`tariffsDaily`/`whistleblowersDaily` run inside
+`institutionsDaily`. Customs inspectors and large NPC investors are
+private officials in `/bribe officials` (§9 rails; new favours
+`shareholder-vote` 650, `tariff-exemption` 600, `silence-whistleblower`
+800). Politics panel (`influenceLines`) carries shareholder, tariff and
+whistleblower lines. GUI + text parity: `/npc shares|tariff|whistle` +
+BribeHub Shareholders/Tariffs/Whistleblowers panels. Reflective
+cross-plugin hooks only; shareholder acts use the Companies 1.3.21
+governance seam (Companies SPEC §23) resolved separately — a pre-1.3.21
+Companies jar keeps citizen investing and reads holdings, acts refuse.
+
+### 92.1 Shareholder power (§19)
+Shares already existed (Companies §19 market); governance activates.
+Holdings/outstanding/payout read reflectively from the registry
+(freshListing). Shareholder votes (`ceo-removal`, `merger`, `charter`,
+`dividend`) weigh free shares: quorum `shareholder-quorum-share` of
+outstanding, passage needs majority of cast plus a kind threshold of
+outstanding (merger/charter half, CEO-removal/dividend quarter).
+Proposal thresholds by stake (merger 20%, CEO-removal/charter 10%,
+dividend 5%). NPC holders vote their interest daily (scandal-driven CEO
+removal, citizen dividend hunger, anti-raider charter); a paid
+`shareholder-vote` bribe votes yes. Player holders vote/propose via
+`/npc shares` personally or through their company. Player companies are
+fully exposed — same rails, no privilege. Outcomes act through
+Companies §23: CEO removal installs the appointee
+(`governanceInstallCeo`, old CEO to employees), merger parents the
+target to the acquirer (subsidiary keeps claims/crew,
+`shareholder-merger-treasury-share` of treasury moves), charter adopts
+the poison-pill clause where law allows (Republic/Oligarchy/Monarchy/
+Feudal/Technocracy/Theocracy; not Collective/Fascist/Junta/Warband/
+Anarchist), dividend sets the payout ratio. Hostile takeover: a rich
+NPC company (named CEO, treasury over
+`shareholder-raid-treasury-threshold`) accumulates toward control
+through `companyBuy` at a government pace (Oligarchy raiders' market
+fastest, Republic disclosure slowest); players raid with
+`/npc shares raid`. Republic/Technocracy disclosure announces stake-band
+crossings (5/10/25/50%) with a legitimacy tick for working law. An
+adopted poison pill triggers at 20% raider stake: pool shares issue
+pro-rata ex-raider (`poisonPillDilute`, dilution not confiscation,
+cooldown-gated). Control reached installs the acquirer's CEO and
+parents the target — named hostile takeover in annals. Collective
+private-stake cap (25%) binds in Companies `coreBuy` for every private
+buyer. Fascist golden share: the state `factionBuy`s into strategic
+listed firms (miner/banking/hunter); the holding vetoes private control
+exercise and non-approved CEO installation in Companies. Dividend vs
+reinvestment: large holders (stake ≥ `shareholder-large-holder-share`)
+press the payout ratio daily toward trait preference (MISER cash out,
+ZEALOT reinvest), capped move, named in annals; large citizen investors
+are private officials (§9).
+
+### 92.2 Tariffs and embargoes (§20)
+Faction trade policy as a government tool (§7 extension). Per-faction
+policy book: headline rate, ally preferential rate, embargoed
+industries/origins, exemptions, revenue total, named customs inspector
+(private official). Default rates and law bands by type (Warband
+tribute, Feudal tolls — the primitive forms; Anarchist none). Republic
+and Collective set the headline rate by BALLOT inside the law band
+(leader proposes, citizens decide, cooldown); other types decree.
+Oligarchy (and Monarchy/Feudal/Warband/Fascist/Junta) sells exemptions
+priced on rate × treasury × season; a Republic may not — equal law, or
+bribe the inspector (`tariff-exemption` favour waves goods through).
+Applied where coin actually moves: NPC-mediated contract completions in
+the host faction pay the tariff slice company → faction treasury
+(conserved; domestic firms pay nothing; ally origin pays the ally rate
+via Factions relation), plus a capped daily levy proxy on foreign
+player firms hosted in the faction. Embargoed or heavily tariffed
+firms smuggle: attempt chance rises with the rate avoided, the named
+inspector's diligence catches (a bribed inspector waves through);
+caught = fine to faction treasury, `SMUGGLE|caught` crime log, Justice
+smuggling offense, court case. Companies respond: price pain costs
+legitimacy press-amplified, parties campaign on it (sympathy to
+platform), and at `tariff-exit-threshold` hosted NPC firms prepare to
+relocate — exit as pressure (§92.4). Leader acts
+`/npc tariff set|ally-set|propose|embargo-industry|embargo-faction|lift-embargo`,
+firms `/npc tariff exempt`.
+
+### 92.3 Whistleblowers (§21)
+A named citizen with evidence spawns from real rails: active bribes
+(corruption), non-profit fraud scandals (fraud), capped daily pending
+per faction. Evidence quality by kind/documentation/audit quality
+scales the scandal. Choices resolve after `whistle-resolve-days` (or
+sooner by player act `/npc whistle publish|report|silence|protect`):
+publish via press (scandal legitimacy cost × press factor, company
+scandals/seizure-risk, Justice offense, court case), report to
+court/government (case filed; Republic protection law and Collective
+hero honour gain legitimacy, Theocracy confessor seal withholds the
+name, Fascist/Junta report embarrasses the regime), sell silence
+(culprit company pays the whistleblower's purse; extortion Justice
+record; sold silence leaks on discovery rolls into a worse publish), or
+be silenced (bribe/exile/disappeared by type — Fascist/Junta traitor,
+Oligarchy price on their head, Warband oath-breaker; Republic/
+Collective protection makes it rare, leader `protect` quarters it).
+A `silence-whistleblower` bribe on the culprit's book buys the quiet.
+False whistleblowers (`whistle-false-share`) collapse on publish/report
+into a defamation court case against them and legitimacy restored.
+
+### 92.4 Folded-in limitations
+- Exit sympathy shock CLOSED: NPC-company relocation (existing rail,
+  incl. tariff-driven exit) posts the named annals line and a one-time
+  press-amplified sympathy shock toward the company's preferred
+  government in the abandoned faction, legitimacy cost — "citizens ask
+  why" (§5 exit as pressure).
+- Church tithe source CHECKED, still open: ArgutusFaith exposes no
+  temple income book (offerings deposit straight into the host faction
+  treasury; `temples()` carries no income/treasury field), so the §89.12
+  tithe slice still draws the host faction treasury. Closing it needs a
+  Faith-side temple income ledger — a different plugin's wave, named
+  here, not silently dropped.
+- Guild quality mark in Companies' own board pricing: unchanged from
+  §91.4 (no reflective seam; NPCs-side completion bonus stands).
+
+### 92.5 Config + tests
+All defaults under `institutions:` in config.yml (documented inline;
+listed in the 1.5.55 checkpoint). Companies 1.3.21 adds three
+`stock-market.governance.*` defaults. No locked numbers changed.

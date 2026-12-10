@@ -1052,3 +1052,38 @@ institutions:
   nonprofit-staff-wage: 10       # daily wage per non-profit staff member (overhead)
   contract-quality-bonus: 0.05   # guild quality-mark contract completion bonus fraction
   contract-preference-bonus: 0.10 # contract-preference favour completion bonus fraction
+  # §92 institutions wave 3 (1.5.55): shareholders §19, tariffs §20, whistleblowers §21.
+  shareholder-vote-days: 3       # days a shareholder vote stays open
+  shareholder-quorum-share: 0.25 # share of outstanding that must vote
+  shareholder-large-holder-share: 0.05 # stake share = large holder (pressure + private official)
+  shareholder-dividend-max-move: 0.05  # max daily payout-ratio move from holder pressure
+  shareholder-propose-chance: 0.2      # daily NPC large-holder vote-proposal chance
+  shareholder-raid-chance: 0.3         # daily hostile-takeover accumulation chance (server-wide)
+  shareholder-raid-treasury-threshold: 15000 # acquirer treasury to raid
+  shareholder-raid-reserve: 2000       # acquirer reserve raids never touch
+  shareholder-raid-percent-cap: 0.10   # raid budget share of treasury above reserve
+  shareholder-raid-flat-cap: 5000      # raid budget flat cap, coin/day
+  shareholder-raid-cooldown-days: 2    # days between raid steps on one target
+  shareholder-pill-trigger-share: 0.20 # raider stake share that triggers an adopted pill (math default)
+  shareholder-pill-dilution: 0.5       # pool issuance fraction on pill trigger
+  shareholder-pill-cooldown-days: 30   # days between pill triggers per company
+  shareholder-merger-treasury-share: 0.5 # target treasury share moving to parent on merger
+  tariff-ballot-cooldown-days: 30  # days between Republic/Collective tariff ballots
+  tariff-exemption-season-days: 90 # exemption pricing horizon
+  tariff-daily-levy-share: 0.01    # daily levy: treasury x rate x this (foreign firms)
+  tariff-daily-levy-cap: 200       # daily levy cap per firm, coin
+  tariff-smuggle-share: 0.5        # share of tariffed completions that attempt smuggling
+  tariff-smuggle-fine-multiplier: 3 # caught-smuggler fine multiple of evaded tariff
+  tariff-smuggle-fine-cap: 5000    # caught-smuggler fine cap, coin
+  tariff-party-campaign-chance: 0.2 # daily party anti-tariff campaign chance under price pain
+  tariff-exit-threshold: 0.25      # rate at/above which hosted NPC firms prepare to leave
+  tariff-exit-chance: 0.1          # daily exit-preparation chance per firm over threshold
+  whistle-spawn-chance: 0.3        # daily whistleblower spawn roll per source rail
+  whistle-false-share: 0.15        # share of whistleblowers whose evidence is fabricated
+  whistle-max-pending: 3           # pending whistleblowers cap per faction
+  whistle-resolve-days: 2          # days before a pending whistleblower resolves unaided
+  whistle-silence-cap: 5000        # silence price cap, coin
+  whistle-publish-share: 0.4       # resolution share: publish via press
+  whistle-report-share: 0.35       # resolution share: report to court/government (rest: sell silence)
+  exit-shock-points: 1.0           # sympathy shock when a major employer leaves (press-amplified)
+  exit-shock-cap: 2.0              # exit shock cap, sympathy points

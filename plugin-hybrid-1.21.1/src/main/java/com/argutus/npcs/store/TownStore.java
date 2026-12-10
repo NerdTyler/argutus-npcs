@@ -47,6 +47,10 @@ public final class TownStore {
     public final List<Map<String, Object>> insuranceMutuals = new ArrayList<>(); // {id,name,kind,faction-id,director-id,director-name,director-trait,treasury,staff,staff-wages-total,claims-paid,claims-total,premiums-total,overhead-total,mission-total,state,scandals,founded-day}
     public final List<Map<String, Object>> insurancePolicies = new ArrayList<>(); // {id,mutual-id,faction-id,holder-id,holder-name,holder-kind,premium,coverage,state,paid-total,claims}
     public final List<Map<String, Object>> universities = new ArrayList<>(); // {id,name,kind,faction-id,rector-id,rector-name,rector-trait,faculty,students,treasury,leaning-gov,research,unrest,state,founded-day,donors,faculty-quality}
+    // §92 (1.5.55): institutions wave 3 — shareholders (§19), tariffs (§20), whistleblowers (§21).
+    public final List<Map<String, Object>> shareholderVotes = new ArrayList<>(); // {id,company-id,company,kind,proposer-id,proposer-name,proposer-key,target,target-name,state,opened-day,closes-day,votes,result}
+    public final Map<String, Map<String, Object>> tariffPolicies = new LinkedHashMap<>(); // factionId -> {faction-id,rate,ally-rate,embargo-industries,embargo-factions,exemptions,revenue-total,last-change-day,ballot-day,inspector-id,inspector-name,inspector-trait,smuggling-caught,smuggling-evaded}
+    public final List<Map<String, Object>> whistleblowers = new ArrayList<>(); // {id,faction-id,citizen-id,name,kind,culprit-id,culprit-name,company-id,company,evidence,false-flag,state,created-day,price,source,amount}
     public final Map<String, Map<String, Integer>> companyStorage = new LinkedHashMap<>(); // companyId -> item -> count
     public final Map<String, Map<String, Object>> atrocity = new LinkedHashMap<>();   // playerUuid -> {infamy, lastDecay, outlawUntil, debt, debtOwnerType, debtOwnerId, killLog}
     public final List<String> grievances = new ArrayList<>();                          // "victimFactionId|killerFactionId|epochMillis"
@@ -191,6 +195,12 @@ public final class TownStore {
         for (Map<?, ?> m : y.getMapList("insurance-mutuals")) insuranceMutuals.add(cast(m));
         for (Map<?, ?> m : y.getMapList("insurance-policies")) insurancePolicies.add(cast(m));
         for (Map<?, ?> m : y.getMapList("universities")) universities.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("shareholder-votes")) shareholderVotes.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("tariff-policies")) {
+            Map<String, Object> c = cast(m);
+            tariffPolicies.put(String.valueOf(c.get("faction-id")), c);
+        }
+        for (Map<?, ?> m : y.getMapList("whistleblowers")) whistleblowers.add(cast(m));
         for (Map<?, ?> m : y.getMapList("nonprofits")) nonprofits.add(cast(m));
         for (Map<?, ?> m : y.getMapList("republic-policy")) {
             Map<String, Object> c = cast(m);
@@ -299,6 +309,9 @@ public final class TownStore {
         y.set("insurance-mutuals", insuranceMutuals);
         y.set("insurance-policies", insurancePolicies);
         y.set("universities", universities);
+        y.set("shareholder-votes", shareholderVotes.size() > 200 ? shareholderVotes.subList(shareholderVotes.size() - 200, shareholderVotes.size()) : shareholderVotes);
+        y.set("tariff-policies", new ArrayList<>(tariffPolicies.values()));
+        y.set("whistleblowers", whistleblowers.size() > 200 ? whistleblowers.subList(whistleblowers.size() - 200, whistleblowers.size()) : whistleblowers);
         y.set("memorials", memorials);
         y.set("migrations", new ArrayList<>(migrations.values()));
         y.set("departures", departures);

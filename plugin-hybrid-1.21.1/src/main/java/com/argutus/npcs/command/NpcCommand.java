@@ -609,6 +609,48 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                     sender.sendMessage(err == null ? "Done." : err);
                 } else manager.universityLines(f).forEach(sender::sendMessage);
             }
+            case "shares" -> {
+                // §92.1 shareholders (GUI: /bribe panel Shareholders).
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                if (f == null) { sender.sendMessage("You are in no faction."); break; }
+                if (args.length >= 2) {
+                    String err = switch (args[1].toLowerCase()) {
+                        case "propose" -> args.length >= 4 ? manager.sharesAct(p, "propose", args[2],
+                                String.join(" ", java.util.Arrays.copyOfRange(args, 3, args.length)))
+                                : "Usage: /npc shares propose <ceo-removal|merger|charter|dividend> <company...>";
+                        case "vote" -> args.length >= 4 ? manager.sharesAct(p, "vote", args[2], args[3])
+                                : "Usage: /npc shares vote <id> yes|no";
+                        case "raid" -> args.length >= 3 ? manager.sharesAct(p, "raid",
+                                String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length)), null)
+                                : "Usage: /npc shares raid <company...>";
+                        case "pill" -> manager.sharesAct(p, "pill", null, null);
+                        default -> "Usage: /npc shares [propose <kind> <company...>|vote <id> yes|no|raid <company...>|pill]";
+                    };
+                    sender.sendMessage(err == null ? "Done." : err);
+                } else manager.shareholderLines(f).forEach(sender::sendMessage);
+            }
+            case "tariff" -> {
+                // §92.2 tariffs/embargoes (GUI: /bribe panel Tariffs).
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                if (f == null) { sender.sendMessage("You are in no faction."); break; }
+                if (args.length >= 2) {
+                    String rest = args.length >= 3 ? String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length)) : "";
+                    String err = manager.tariffAct(p, args[1], rest);
+                    sender.sendMessage(err == null ? "Done." : err);
+                } else manager.tariffLines(f).forEach(sender::sendMessage);
+            }
+            case "whistle" -> {
+                // §92.3 whistleblowers (GUI: /bribe panel Whistleblowers).
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                if (f == null) { sender.sendMessage("You are in no faction."); break; }
+                if (args.length >= 3) {
+                    String err = manager.whistleAct(p, args[1], args[2]);
+                    sender.sendMessage(err == null ? "Done." : err);
+                } else manager.whistleLines(f).forEach(sender::sendMessage);
+            }
             case "vote" -> vote(sender, args);
             case "politics" -> politics(sender, args);
             case "ideology" -> ideology(sender, args);

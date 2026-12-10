@@ -51,7 +51,7 @@ public final class BribeHub implements Listener {
     }
 
     public void openMain(Player p) {
-        Inventory i = Bukkit.createInventory(null, 27, T);
+        Inventory i = Bukkit.createInventory(null, 36, T);
         i.setItem(10, item(Material.GOLD_INGOT, "§6Bribe an official", "§8act:officials", "§7Named officials, rumour-tier hints"));
         i.setItem(12, item(Material.PAPER, "§eFavour catalogue", "§8act:favours", "§7What can be bought, base prices"));
         i.setItem(14, item(Material.WRITABLE_BOOK, "§eOffers to you", "§8act:offers", "§7Accept / decline / report"));
@@ -63,7 +63,10 @@ public final class BribeHub implements Listener {
         i.setItem(18, item(Material.IRON_BARS, "§fCourts", "§8act:courts", "§7Judges, cases, precedent, appeals"));
         i.setItem(19, item(Material.SHIELD, "§aInsurance", "§8act:insurance", "§7Mutuals, premiums, claims, solvency"));
         i.setItem(21, item(Material.ENCHANTING_TABLE, "§bUniversities", "§8act:universities", "§7Rectors, students, research, unrest"));
-        if (backToHub != null) i.setItem(26, item(Material.BARRIER, "§cBack", "§8act:back"));
+        i.setItem(27, item(Material.GOLD_BLOCK, "§6Shareholders", "§8act:shares", "§7Votes, takeovers, poison pills, dividends"));
+        i.setItem(29, item(Material.ANVIL, "§eTariffs", "§8act:tariffs", "§7Rates, embargoes, exemptions, smuggling"));
+        i.setItem(31, item(Material.BELL, "§fWhistleblowers", "§8act:whistle", "§7Evidence, protection, silence"));
+        if (backToHub != null) i.setItem(35, item(Material.BARRIER, "§cBack", "§8act:back"));
         p.openInventory(i);
     }
 
@@ -179,6 +182,28 @@ public final class BribeHub implements Listener {
                     "§7Party leader/faction leader — /npc party campaign <party>"));
             i.setItem(49, item(Material.IRON_BARS, "§eBan top party (leader)", "§8act:party-ban",
                     "§7Where the government allows — /npc party ban <party>"));
+        }
+        if (title.equals("Shareholders")) {
+            i.setItem(45, item(Material.GOLD_BLOCK, "§eAdopt poison pill (my company)", "§8act:shares-pill",
+                    "§7Same call as /npc shares pill"));
+            i.setItem(47, item(Material.EMERALD, "§aVote YES (top open vote)", "§8act:shares-vote-yes",
+                    "§7Same call as /npc shares vote <id> yes"));
+            i.setItem(49, item(Material.REDSTONE, "§cVote NO (top open vote)", "§8act:shares-vote-no",
+                    "§7Same call as /npc shares vote <id> no"));
+        }
+        if (title.equals("Tariffs")) {
+            i.setItem(45, item(Material.GOLD_NUGGET, "§eBuy exemption (my company)", "§8act:tariff-exempt",
+                    "§7Where sold — /npc tariff exempt"));
+            i.setItem(47, item(Material.ANVIL, "§eSet rate 10% (leader/ballot)", "§8act:tariff-set",
+                    "§7Same call as /npc tariff set 10"));
+        }
+        if (title.equals("Whistleblowers")) {
+            i.setItem(45, item(Material.BELL, "§eProtect top whistleblower (leader)", "§8act:whistle-protect",
+                    "§7Same call as /npc whistle protect <id>"));
+            i.setItem(47, item(Material.WRITABLE_BOOK, "§eReport top whistleblower (leader)", "§8act:whistle-report",
+                    "§7Same call as /npc whistle report <id>"));
+            i.setItem(49, item(Material.GOLD_INGOT, "§eBuy silence (accused CEO)", "§8act:whistle-silence",
+                    "§7Same call as /npc whistle silence <id>"));
         }
         i.setItem(53, item(Material.BARRIER, "§cBack", "§8act:main"));
         p.openInventory(i);
@@ -312,6 +337,46 @@ public final class BribeHub implements Listener {
                 p.sendMessage(err == null ? "Done." : err);
                 var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
                 if (f != null) openLines(p, "Universities", manager.universityLines(f), false);
+            }
+            case "shares", "tariffs", "whistle" -> {
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                if (f == null) { p.sendMessage("You are in no faction."); break; }
+                switch (act) {
+                    case "shares" -> openLines(p, "Shareholders", manager.shareholderLines(f), false);
+                    case "tariffs" -> openLines(p, "Tariffs", manager.tariffLines(f), false);
+                    default -> openLines(p, "Whistleblowers", manager.whistleLines(f), false);
+                }
+            }
+            case "shares-pill", "shares-vote-yes", "shares-vote-no" -> {
+                String err;
+                if (act.equals("shares-pill")) err = manager.sharesAct(p, "pill", null, null);
+                else {
+                    String top = null;
+                    for (var v : manager.town().shareholderVotes)
+                        if ("OPEN".equals(v.get("state"))) { top = String.valueOf(v.get("id")); break; }
+                    err = top == null ? "No open shareholder vote."
+                            : manager.sharesAct(p, "vote", top, act.endsWith("yes") ? "yes" : "no");
+                }
+                p.sendMessage(err == null ? "Done." : err);
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                if (f != null) openLines(p, "Shareholders", manager.shareholderLines(f), false);
+            }
+            case "tariff-exempt", "tariff-set" -> {
+                String err = act.equals("tariff-exempt")
+                        ? manager.tariffAct(p, "exempt", "") : manager.tariffAct(p, "set", "10");
+                p.sendMessage(err == null ? "Done." : err);
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                if (f != null) openLines(p, "Tariffs", manager.tariffLines(f), false);
+            }
+            case "whistle-protect", "whistle-report", "whistle-silence" -> {
+                String top = null;
+                for (var w : manager.town().whistleblowers)
+                    if ("PENDING".equals(w.get("state"))) { top = String.valueOf(w.get("id")); break; }
+                String err = top == null ? "No pending whistleblower."
+                        : manager.whistleAct(p, act.substring("whistle-".length()), top);
+                p.sendMessage(err == null ? "Done." : err);
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                if (f != null) openLines(p, "Whistleblowers", manager.whistleLines(f), false);
             }
             case "nonprofits" -> {
                 var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;

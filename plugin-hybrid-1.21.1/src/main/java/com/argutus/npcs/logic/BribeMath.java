@@ -36,6 +36,9 @@ public final class BribeMath {
         m.put("insurance-claim", 500.0);    // §91.2 mutual director approves a claim
         m.put("admissions", 450.0);         // §91.3 rector admits payer's workers
         m.put("grades", 350.0);             // §91.3 rector inflates grades/education
+        m.put("shareholder-vote", 650.0);   // §92.1 large holder votes as paid
+        m.put("tariff-exemption", 600.0);   // §92.2 inspector waves goods through / exemption
+        m.put("silence-whistleblower", 800.0); // §92.3 buy a whistleblower's silence
         return m;
     }
 

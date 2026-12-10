@@ -4664,6 +4664,7 @@ public final class NpcManager implements Listener {
                         NpcEvents.emit(plugin, "company_founded", String.valueOf(book.getOrDefault("ceo-name", co.name())), "-",
                                 npcCompanyDisplay(book) + " RELOCATED tenancy from " + (host == null ? "its old host" : host.name())
                                         + " to " + bestDest.name() + " (host deterioration; its debt stays on its own books).");
+                        exitSympathyShock(co, book, host, bestDest); // §92 fold-in: exit as pressure
                         save();
                         continue;
                     }
@@ -4730,6 +4731,7 @@ public final class NpcManager implements Listener {
                             double rewardPaid = deliverable.reward();
                             companies.npcCompleteDelivery(deliverable.id(), companyId, deliverable.amount(), deliverable.reward());
                             contractCompletionBonus(companyId, factionId, rewardPaid, co.name());
+                            applyTariffOnContract(companyId, factionId, rewardPaid, co.name()); // §92.2
                             deliverable = null;
                         }
                     }
@@ -4954,7 +4956,9 @@ public final class NpcManager implements Listener {
                             Map<String, Integer> st = new LinkedHashMap<>(town.companyStorage.getOrDefault(companyId.toString(), Map.of()));
                             st.merge(deliverable.item(), -deliverable.amount(), Integer::sum);
                             town.companyStorage.put(companyId.toString(), st);
+                            double tariffReward = deliverable.reward();
                             companies.npcCompleteDelivery(deliverable.id(), companyId, deliverable.amount(), deliverable.reward());
+                            if (ceoFaction != null) applyTariffOnContract(companyId, ceoFaction.id(), tariffReward, co.name()); // §92.2
                             dirty = true;
                             NpcEvents.emit(plugin, "company_director", co.name(), "-",
                                     co.name() + "'s Director delivered " + deliverable.amount() + " " + deliverable.item() + " on a board contract for " + (long) deliverable.reward() + ".");
@@ -5393,6 +5397,26 @@ public final class NpcManager implements Listener {
         var uni = universityOf(f.id());
         if (uni != null) out.add(new String[]{strOf(uni, "rector-id"), strOf(uni, "rector-name"),
                 "rector of " + uni.get("name"), strOf(uni, "rector-trait")});
+        // §92: customs inspector + large NPC investors are private officials (§9 rails).
+        var policy = tariffPolicy(f);
+        if (!strOf(policy, "inspector-name").isBlank())
+            out.add(new String[]{strOf(policy, "inspector-id"), strOf(policy, "inspector-name"),
+                    "customs inspector of " + f.name(), strOf(policy, "inspector-trait")});
+        if (companies.available()) for (var co : companies.allCompanies()) {
+            var host = hostFactionOf(co);
+            if (host == null || !host.id().equals(f.id()) || !marketHook().isListed(co.id())) continue;
+            int outstanding = marketHook().outstanding(co.id());
+            for (var e : marketHook().holdings(co.id()).entrySet()) {
+                if (!e.getKey().startsWith("CITIZEN:")) continue;
+                if (!ShareholderMath.isLargeHolder(e.getValue(), outstanding,
+                        instCfg("shareholder-large-holder-share", 0.05))) continue;
+                String cid = e.getKey().substring("CITIZEN:".length());
+                NpcRecord r = null;
+                try { r = records.get(UUID.fromString(cid)); } catch (RuntimeException ignored) {}
+                if (r != null) out.add(new String[]{cid, r.name(),
+                        "large shareholder in " + co.name(), r.trait()});
+            }
+        }
         return out;
     }
 
@@ -5553,6 +5577,15 @@ public final class NpcManager implements Listener {
                 if (!companyId.isBlank()) influenceBook(UUID.fromString(companyId)).put("relocate-requested", true);
             }
             case "court-ruling" -> { /* §91.1: verdict math reads the active bribe against the judge */ }
+            case "shareholder-vote" -> { // §92.1: the paid holder votes yes on the payer's open vote
+                for (var v : town.shareholderVotes)
+                    if ("OPEN".equals(v.get("state")) && companyId.equals(v.get("company-id")))
+                        castShareVote(v, "CITIZEN:" + b.get("official-id"), true);
+            }
+            case "tariff-exemption" -> { // §92.2: inspector waves the payer's goods through (read at customs)
+                postEvent("tariff", "Customs in " + f.name() + " grows strangely lenient toward one firm.");
+            }
+            case "silence-whistleblower" -> { /* §92.3: whistleblowersDaily reads the active bribe */ }
             case "insurance-claim" -> { // §91.2: director approves payer's claim at once
                 var mutual = mutualOf(f.id());
                 if (mutual != null && !companyId.isBlank())
@@ -5977,6 +6010,9 @@ public final class NpcManager implements Listener {
         out.addAll(courtLines(f));      // §91.1
         out.addAll(insuranceLines(f));  // §91.2
         out.addAll(universityLines(f)); // §91.3
+        out.addAll(shareholderLines(f)); // §92.1
+        out.addAll(tariffLines(f));      // §92.2
+        out.addAll(whistleLines(f));     // §92.3
         return out;
     }
 
@@ -6500,6 +6536,9 @@ public final class NpcManager implements Listener {
         courtsDaily();       // §91.1 (1.5.54)
         insuranceDaily();    // §91.2
         universitiesDaily(); // §91.3
+        shareholdersDaily(); // §92.1 (1.5.55)
+        tariffsDaily();      // §92.2
+        whistleblowersDaily(); // §92.3
     }
 
     private void pressDaily() {
@@ -7555,6 +7594,1064 @@ public final class NpcManager implements Listener {
             }
         }
     }
+
+
+    // ------------------------------------------------------------ §92 institutions wave 3 (1.5.55): shareholders §19, tariffs §20, whistleblowers §21
+
+    private com.argutus.npcs.hook.MarketHook marketHook() {
+        if (citizenInvestor == null) citizenInvestor = new CitizenInvestor(this);
+        return citizenInvestor.market();
+    }
+
+    /** Host faction of a company: NPC book first, else the CEO's faction. */
+    private FactionsHook.FactionInfo hostFactionOf(CompaniesHook.CompanyInfo co) {
+        Map<String, Object> nb = town.npcCompanies.get(co.id().toString());
+        if (nb != null && nb.get("faction-id") != null) {
+            try {
+                var f = factions.byId(UUID.fromString(String.valueOf(nb.get("faction-id"))));
+                if (f != null) return f;
+            } catch (RuntimeException ignored) {}
+        }
+        return factions.available() ? factions.factionOf(co.ceo()) : null;
+    }
+
+    private String holderDisplay(String holderKey) {
+        if (holderKey == null || !holderKey.contains(":")) return String.valueOf(holderKey);
+        String type = holderKey.substring(0, holderKey.indexOf(':'));
+        String id = holderKey.substring(holderKey.indexOf(':') + 1);
+        try {
+            UUID u = UUID.fromString(id);
+            return switch (type) {
+                case "COMPANY" -> {
+                    var co = companies.byId(u);
+                    yield co == null ? "company " + id.substring(0, 8)
+                            : CompanyNaming.display(co.name(), ceoDisplayName(co, town.npcCompanies.get(id)));
+                }
+                case "FACTION" -> {
+                    var f = factions.byId(u);
+                    yield f == null ? "the state" : f.name() + " (state)";
+                }
+                case "CITIZEN" -> {
+                    NpcRecord r = records.get(u);
+                    yield r == null ? "citizen " + id.substring(0, 8) : r.name() + " (investor)";
+                }
+                default -> {
+                    NpcRecord r = records.get(u);
+                    if (r != null) yield r.name();
+                    String n = Bukkit.getOfflinePlayer(u).getName();
+                    yield n == null ? id.substring(0, 8) : n;
+                }
+            };
+        } catch (RuntimeException e) { return holderKey; }
+    }
+
+    private Map<String, Boolean> parseVotes(Map<String, Object> vote) {
+        Map<String, Boolean> out = new LinkedHashMap<>();
+        String csv = strOf(vote, "votes");
+        if (csv.isBlank()) return out;
+        for (String part : csv.split(";")) {
+            int i = part.lastIndexOf('~');
+            if (i > 0) out.put(part.substring(0, i), "yes".equals(part.substring(i + 1)));
+        }
+        return out;
+    }
+
+    private void castShareVote(Map<String, Object> vote, String holderKey, boolean yes) {
+        Map<String, Boolean> votes = parseVotes(vote);
+        votes.put(holderKey, yes);
+        List<String> parts = new ArrayList<>();
+        votes.forEach((k, v) -> parts.add(k + "~" + (v ? "yes" : "no")));
+        vote.put("votes", String.join(";", parts));
+    }
+
+    private Map<String, Object> openShareVote(CompaniesHook.CompanyInfo co, String kind,
+                                              String proposerKey, String proposerName,
+                                              String target, String targetName) {
+        for (var v : town.shareholderVotes)
+            if (co.id().toString().equals(v.get("company-id")) && kind.equals(v.get("kind"))
+                    && "OPEN".equals(v.get("state"))) return null;
+        Map<String, Object> v = new LinkedHashMap<>();
+        v.put("id", UUID.randomUUID().toString().substring(0, 8));
+        v.put("company-id", co.id().toString()); v.put("company", co.name());
+        v.put("kind", kind); v.put("proposer-key", proposerKey);
+        v.put("proposer-name", proposerName);
+        v.put("target", target == null ? "" : target);
+        v.put("target-name", targetName == null ? "" : targetName);
+        v.put("state", "OPEN"); v.put("opened-day", town.dayIndex);
+        v.put("closes-day", town.dayIndex + (long) instCfg("shareholder-vote-days", 3));
+        v.put("votes", ""); v.put("result", "");
+        town.shareholderVotes.add(v);
+        postEvent("shareholder", proposerName + " calls a shareholder vote at " + co.name()
+                + ": " + kind + (targetName == null || targetName.isBlank() ? "" : " — " + targetName)
+                + ". Holders vote by share weight (/npc shares).");
+        return v;
+    }
+
+    public List<String> shareholderLines(FactionsHook.FactionInfo f) {
+        List<String> out = new ArrayList<>();
+        out.add("— Shareholders (§92.1) —");
+        boolean any = false;
+        if (companies.available()) for (var co : companies.allCompanies()) {
+            var host = hostFactionOf(co);
+            if (host == null || !host.id().equals(f.id())) continue;
+            if (!marketHook().isListed(co.id())) continue;
+            any = true;
+            int outstanding = marketHook().outstanding(co.id());
+            var holdings = marketHook().holdings(co.id());
+            StringBuilder holders = new StringBuilder();
+            holdings.entrySet().stream()
+                    .sorted((a, b) -> b.getValue() - a.getValue()).limit(4)
+                    .forEach(e -> holders.append(holders.length() == 0 ? "" : ", ")
+                            .append(holderDisplay(e.getKey())).append(" ")
+                            .append(Math.round(ShareholderMath.stakeShare(e.getValue(), outstanding) * 100)).append("%"));
+            Map<String, Object> book = influenceBook(co.id());
+            out.add(CompanyNaming.display(co.name(), ceoDisplayName(co, town.npcCompanies.get(co.id().toString())))
+                    + " · listed, " + outstanding + " shares · payout "
+                    + Math.round(marketHook().payoutRatio(co.id()) * 100) + "% · holders: " + holders
+                    + (Boolean.TRUE.equals(book.get("poison-pill")) ? " · POISON PILL charter" : "")
+                    + (strOf(book, "golden-share-faction").isBlank() ? "" : " · state GOLDEN SHARE"));
+        }
+        if (!any) out.add("No listed companies hosted here. Listing lives in /company market.");
+        for (var v : town.shareholderVotes) {
+            if ("OPEN".equals(v.get("state")))
+                out.add("[" + v.get("id") + "] OPEN vote " + v.get("kind") + " at " + v.get("company")
+                        + " (proposer " + v.get("proposer-name") + ", closes day " + v.get("closes-day") + ")");
+        }
+        return out;
+    }
+
+    /** Player shareholder acts: propose <kind> <company...> | vote <id> yes|no | raid <company...> | pill <company...> */
+    public String sharesAct(Player p, String act, String arg, String arg2) {
+        var market = marketHook();
+        switch (act.toLowerCase()) {
+            case "vote" -> {
+                Map<String, Object> v = null;
+                for (var x : town.shareholderVotes) if (arg != null && arg.equalsIgnoreCase(strOf(x, "id"))) v = x;
+                if (v == null) return "No shareholder vote " + arg + ".";
+                if (!"OPEN".equals(v.get("state"))) return "Vote " + arg + " is " + v.get("state") + ".";
+                UUID companyId = UUID.fromString(strOf(v, "company-id"));
+                String myKey = "PLAYER:" + p.getUniqueId();
+                var co = companies.companyOf(p.getUniqueId());
+                String companyKey = co == null ? "" : "COMPANY:" + co.id();
+                var holdings = market.holdings(companyId);
+                String key = holdings.getOrDefault(myKey, 0) > 0 ? myKey
+                        : holdings.getOrDefault(companyKey, 0) > 0 ? companyKey : null;
+                if (key == null) return "You hold no shares in " + v.get("company") + " (personally or via your company).";
+                castShareVote(v, key, "yes".equalsIgnoreCase(arg2));
+                postEvent("shareholder", p.getName() + " votes " + ("yes".equalsIgnoreCase(arg2) ? "YES" : "NO")
+                        + " on " + v.get("kind") + " at " + v.get("company") + " (" + holdings.get(key) + " shares).");
+                save(); return null;
+            }
+            case "propose" -> {
+                String kind = arg == null ? "" : arg.toLowerCase();
+                if (!ShareholderMath.VOTE_KINDS.contains(kind))
+                    return "Vote kinds: " + String.join(", ", ShareholderMath.VOTE_KINDS);
+                CompaniesHook.CompanyInfo target = null;
+                for (var co : companies.allCompanies()) if (co.name().equalsIgnoreCase(arg2)) target = co;
+                if (target == null) return "No company named " + arg2 + ".";
+                if (!market.isListed(target.id())) return target.name() + " is not listed — no shareholders to vote.";
+                int outstanding = market.outstanding(target.id());
+                var holdings = market.holdings(target.id());
+                var mine = companies.companyOf(p.getUniqueId());
+                String key = null; int held = 0;
+                if (holdings.getOrDefault("PLAYER:" + p.getUniqueId(), 0) > held) {
+                    key = "PLAYER:" + p.getUniqueId(); held = holdings.get(key);
+                }
+                if (mine != null && holdings.getOrDefault("COMPANY:" + mine.id(), 0) > held) {
+                    key = "COMPANY:" + mine.id(); held = holdings.get(key);
+                }
+                if (key == null || ShareholderMath.stakeShare(held, outstanding)
+                        < ShareholderMath.proposalThreshold(kind))
+                    return "Proposing " + kind + " needs "
+                            + Math.round(ShareholderMath.proposalThreshold(kind) * 100)
+                            + "% of " + target.name() + " — you hold "
+                            + Math.round(ShareholderMath.stakeShare(held, outstanding) * 100) + "%.";
+                String targetRef = switch (kind) {
+                    case "ceo-removal" -> p.getUniqueId().toString();
+                    case "merger" -> mine == null ? "" : mine.id().toString();
+                    case "charter" -> "poison-pill";
+                    default -> "0.7";
+                };
+                String targetName = switch (kind) {
+                    case "ceo-removal" -> "install " + p.getName() + " as CEO";
+                    case "merger" -> mine == null ? "" : "merge into " + mine.name();
+                    case "charter" -> "adopt poison-pill charter clause";
+                    default -> "raise payout ratio to 70%";
+                };
+                if (kind.equals("merger") && mine == null) return "A merger needs your own company as acquirer.";
+                var v = openShareVote(target, kind, key, p.getName(), targetRef, targetName);
+                if (v == null) return "A " + kind + " vote already stands open at " + target.name() + ".";
+                castShareVote(v, key, true);
+                save(); return null;
+            }
+            case "raid" -> {
+                var mine = companies.companyOf(p.getUniqueId());
+                if (mine == null) return "Raiding is done by a company — you run none.";
+                CompaniesHook.CompanyInfo target = null;
+                for (var co : companies.allCompanies()) if (co.name().equalsIgnoreCase(arg)) target = co;
+                if (target == null) return "No company named " + arg + ".";
+                if (!market.isListed(target.id())) return target.name() + " is not listed.";
+                String err = raidStep(mine, target, true);
+                save();
+                return err;
+            }
+            case "pill" -> {
+                var mine = companies.companyOf(p.getUniqueId());
+                if (mine == null) return "You run no company.";
+                var host = hostFactionOf(mine);
+                String gov = host == null ? "" : host.governmentId();
+                if (!ShareholderMath.poisonPillLawful(gov))
+                    return "Poison-pill charters are not lawful under " + gov + " law here.";
+                influenceBook(mine.id()).put("poison-pill", true);
+                postEvent("shareholder", CompanyNaming.display(mine.name(), p.getName())
+                        + " adopts a POISON PILL charter clause — raiders beware dilution.");
+                save(); return null;
+            }
+            default -> { return "Usage: /npc shares [propose <kind> <company...>|vote <id> yes|no|raid <company...>|pill]"; }
+        }
+    }
+
+    /**
+     * One hostile-takeover accumulation step: the acquirer buys toward
+     * control through Companies' core trade path. Disclosure, poison
+     * pill and control exercise all fire here. Returns error or null.
+     */
+    private String raidStep(CompaniesHook.CompanyInfo acquirer, CompaniesHook.CompanyInfo target,
+                            boolean playerOrdered) {
+        var market = marketHook();
+        if (!market.governanceAvailable()) return "Shareholder acts need Companies 1.3.21.";
+        int outstanding = market.outstanding(target.id());
+        if (outstanding <= 0) return target.name() + " has no shares outstanding.";
+        String raiderKey = "COMPANY:" + acquirer.id();
+        int held = market.holdings(target.id()).getOrDefault(raiderKey, 0);
+        if (ShareholderMath.isControl(held, outstanding))
+            return acquirer.name() + " already controls " + target.name() + ".";
+        var host = hostFactionOf(target);
+        String gov = host == null ? "" : host.governmentId();
+        double price = market.marketPrice(target.id());
+        if (price <= 0) return target.name() + " has no close price yet.";
+        double budget = ShareholderMath.raidBudget(acquirer.treasury(),
+                instCfg("shareholder-raid-reserve", 2000),
+                instCfg("shareholder-raid-percent-cap", 0.10),
+                instCfg("shareholder-raid-flat-cap", 5000));
+        int pace = Math.max(1, (int) Math.ceil(outstanding * ShareholderMath.raidPaceShare(gov)));
+        int want = Math.min(Math.min(pace, ShareholderMath.sharesToControl(held, outstanding)),
+                (int) (budget / price));
+        if (want <= 0) return acquirer.name() + " cannot fund a raid step on " + target.name() + " today.";
+        String acquirerDisplay = CompanyNaming.display(acquirer.name(),
+                ceoDisplayName(acquirer, town.npcCompanies.get(acquirer.id().toString())));
+        String err = market.companyBuy(acquirer.id(), target.id(), want);
+        if (err != null) return err;
+        int nowHeld = market.holdings(target.id()).getOrDefault(raiderKey, 0);
+        int nowOutstanding = market.outstanding(target.id());
+        double stake = ShareholderMath.stakeShare(nowHeld, nowOutstanding);
+        Map<String, Object> book = influenceBook(target.id());
+        book.put("raider-key", raiderKey); book.put("raider-name", acquirerDisplay);
+        book.put("last-raid-day", town.dayIndex);
+        postEvent("shareholder", acquirerDisplay + " buys " + want + " shares of " + target.name()
+                + " — stake now " + Math.round(stake * 100) + "%"
+                + (ShareholderMath.disclosureRequired(gov)
+                        ? " (disclosed under " + gov + " law)" : "") + ".");
+        if (ShareholderMath.disclosureRequired(gov)
+                && ShareholderMath.disclosureBand(stake) > ShareholderMath.disclosureBand(
+                        ShareholderMath.stakeShare(held, outstanding)) && host != null) {
+            fileLegitimacy(host.id(), 0.5, "Disclosure law working in " + host.name()
+                    + ": " + acquirerDisplay + " crosses " + ShareholderMath.disclosureBand(stake)
+                    + "% of " + target.name());
+        }
+        // Poison pill trigger.
+        if (Boolean.TRUE.equals(book.get("poison-pill")) && ShareholderMath.poisonPillLawful(gov)
+                && stake >= ShareholderMath.poisonPillTriggerShare()
+                && town.dayIndex - ((Number) book.getOrDefault("pill-last-day", -999L)).longValue()
+                        >= (long) instCfg("shareholder-pill-cooldown-days", 30)) {
+            int issued = market.poisonPillDilute(target.id(), raiderKey,
+                    instCfg("shareholder-pill-dilution", 0.5));
+            if (issued > 0) {
+                book.put("pill-last-day", town.dayIndex);
+                int diluted = market.holdings(target.id()).getOrDefault(raiderKey, 0);
+                postEvent("shareholder", target.name() + "'s POISON PILL fires: " + issued
+                        + " shares issued to existing holders — " + acquirerDisplay + " diluted to "
+                        + Math.round(ShareholderMath.stakeShare(diluted, market.outstanding(target.id())) * 100) + "%.");
+            }
+        }
+        // Control reached: install the acquirer's CEO, parent the target.
+        int finalHeld = market.holdings(target.id()).getOrDefault(raiderKey, 0);
+        if (ShareholderMath.isControl(finalHeld, market.outstanding(target.id()))) {
+            String installErr = market.governanceInstallCeo(target.id(), acquirer.ceo(), false,
+                    "hostile takeover by " + acquirerDisplay);
+            if (installErr == null) {
+                market.setParentCompanySystem(target.id(), acquirer.id());
+                Map<String, Object> nb = town.npcCompanies.get(target.id().toString());
+                if (nb != null) { nb.put("ceo-name", ceoDisplayName(acquirer,
+                        town.npcCompanies.get(acquirer.id().toString()))); }
+                postEvent("shareholder", "HOSTILE TAKEOVER: " + acquirerDisplay + " seizes control of "
+                        + target.name() + " — new CEO installed, the firm answers to its acquirer now.");
+                if (host != null) fileLegitimacy(host.id(), -1.0,
+                        "Hostile takeover of " + target.name() + " in " + host.name());
+            } else {
+                postEvent("shareholder", acquirerDisplay + " holds control of " + target.name()
+                        + " but cannot install a CEO: " + installErr);
+            }
+        }
+        return null;
+    }
+
+    private void shareholdersDaily() {
+        if (!companies.available()) return;
+        var market = marketHook();
+        // NPC holders vote their interest; votes close and execute.
+        for (var v : new ArrayList<>(town.shareholderVotes)) {
+            if (!"OPEN".equals(v.get("state"))) continue;
+            UUID companyId = UUID.fromString(strOf(v, "company-id"));
+            var co = companies.byId(companyId);
+            if (co == null) { v.put("state", "EXPIRED"); continue; }
+            var holdings = market.holdings(companyId);
+            int outstanding = market.outstanding(companyId);
+            Map<String, Boolean> votes = parseVotes(v);
+            Map<String, Object> book = influenceBook(companyId);
+            int scandals = ((Number) book.getOrDefault("scandals", 0)).intValue();
+            for (var e : holdings.entrySet()) {
+                if (votes.containsKey(e.getKey()) || e.getKey().startsWith("PLAYER:")) continue;
+                boolean yes = switch (strOf(v, "kind")) {
+                    case "ceo-removal" -> scandals >= 2 || e.getKey().equals(strOf(v, "proposer-key"));
+                    case "merger" -> e.getKey().equals(strOf(v, "proposer-key"))
+                            || ShareholderMath.stakeShare(e.getValue(), outstanding) < 0.1;
+                    case "charter" -> !strOf(book, "raider-key").isBlank()
+                            && !e.getKey().equals(strOf(book, "raider-key"));
+                    default -> { // dividend: misers and citizens want cash out
+                        NpcRecord r = null;
+                        try { r = records.get(UUID.fromString(e.getKey().substring(e.getKey().indexOf(':') + 1))); }
+                        catch (RuntimeException ignored) {}
+                        yield e.getKey().startsWith("CITIZEN:")
+                                && (r == null || BribeMath.susceptibility(r.trait()) >= 0.5);
+                    }
+                };
+                // A bribed large holder votes as paid (§92.1 favour).
+                for (var b : town.bribes)
+                    if ("ACTIVE".equals(b.get("state")) && "shareholder-vote".equals(b.get("favour"))
+                            && companyId.toString().equals(String.valueOf(b.get("company-id")))
+                            && e.getKey().endsWith(String.valueOf(b.get("official-id")))) yes = true;
+                castShareVote(v, e.getKey(), yes);
+            }
+            votes = parseVotes(v);
+            int yesW = 0, noW = 0;
+            for (var e : votes.entrySet()) {
+                int w = holdings.getOrDefault(e.getKey(), 0);
+                if (Boolean.TRUE.equals(e.getValue())) yesW += w; else noW += w;
+            }
+            boolean closed = town.dayIndex >= ((Number) v.getOrDefault("closes-day", town.dayIndex)).longValue();
+            String verdict = ShareholderMath.verdict(strOf(v, "kind"), yesW, noW, outstanding,
+                    instCfg("shareholder-quorum-share", 0.25), closed);
+            if (!verdict.equals("OPEN")) {
+                v.put("state", verdict);
+                v.put("result", "yes " + yesW + " / no " + noW + " of " + outstanding);
+                postEvent("shareholder", "Shareholder vote " + verdict + " at " + co.name() + ": "
+                        + v.get("kind") + " (" + v.get("result") + " shares).");
+                if (verdict.equals("PASSED")) executeShareVote(v, co);
+            }
+        }
+        // Dividend-vs-reinvestment pressure from large holders.
+        for (var co : companies.allCompanies()) {
+            if (!market.isListed(co.id())) continue;
+            var holdings = market.holdings(co.id());
+            int outstanding = market.outstanding(co.id());
+            Map<String, String> traits = new LinkedHashMap<>();
+            for (String key : holdings.keySet()) {
+                try {
+                    NpcRecord r = records.get(UUID.fromString(key.substring(key.indexOf(':') + 1)));
+                    if (r != null) traits.put(key, r.trait());
+                } catch (RuntimeException ignored) {}
+            }
+            double move = ShareholderMath.dividendPressureMove(market.payoutRatio(co.id()), holdings,
+                    traits, outstanding, instCfg("shareholder-large-holder-share", 0.05),
+                    instCfg("shareholder-dividend-max-move", 0.05));
+            if (Math.abs(move) >= 0.01 && market.setPayoutRatioSystem(co.id(),
+                    Math.max(0, Math.min(1, market.payoutRatio(co.id()) + move))) == null) {
+                postEvent("shareholder", "Large holders press " + co.name() + " on dividends — payout ratio "
+                        + (move > 0 ? "rises" : "falls") + " to "
+                        + Math.round(market.payoutRatio(co.id()) * 100) + "% ("
+                        + (move > 0 ? "cash out" : "reinvest") + ").");
+            }
+            // NPC large holders propose votes when the story demands it.
+            Map<String, Object> book = influenceBook(co.id());
+            int scandals = ((Number) book.getOrDefault("scandals", 0)).intValue();
+            for (var e : holdings.entrySet()) {
+                if (!e.getKey().startsWith("CITIZEN:")) continue;
+                if (!ShareholderMath.isLargeHolder(e.getValue(), outstanding,
+                        instCfg("shareholder-large-holder-share", 0.05))) continue;
+                if (scandals >= 2 && ShareholderMath.stakeShare(e.getValue(), outstanding)
+                        >= ShareholderMath.proposalThreshold("ceo-removal")
+                        && random.nextDouble() < instCfg("shareholder-propose-chance", 0.2)) {
+                    String citizenId = e.getKey().substring("CITIZEN:".length());
+                    var v = openShareVote(co, "ceo-removal", e.getKey(), holderDisplay(e.getKey()),
+                            citizenId, "install " + holderDisplay(e.getKey()) + " as CEO");
+                    if (v != null) castShareVote(v, e.getKey(), true);
+                    break;
+                }
+            }
+        }
+        // Hostile takeover accumulation: rich NPC companies raid listed rivals.
+        if (random.nextDouble() < instCfg("shareholder-raid-chance", 0.3)) {
+            CompaniesHook.CompanyInfo acquirer = null;
+            for (var co : companies.allCompanies()) {
+                Map<String, Object> nb = town.npcCompanies.get(co.id().toString());
+                if (nb == null || !"ACTIVE".equals(nb.get("state"))) continue;
+                if (co.treasury() < instCfg("shareholder-raid-treasury-threshold", 15000)) continue;
+                if (acquirer == null || co.treasury() > acquirer.treasury()) acquirer = co;
+            }
+            if (acquirer != null) {
+                CompaniesHook.CompanyInfo target = null;
+                for (var co : companies.allCompanies()) {
+                    if (co.id().equals(acquirer.id()) || !market.isListed(co.id())) continue;
+                    if (co.treasury() >= acquirer.treasury()) continue;
+                    long lastRaid = ((Number) influenceBook(co.id())
+                            .getOrDefault("last-raid-day", -999L)).longValue();
+                    if (town.dayIndex - lastRaid < (long) instCfg("shareholder-raid-cooldown-days", 2)) continue;
+                    if (target == null || co.treasury() < target.treasury()) target = co;
+                }
+                if (target != null) raidStep(acquirer, target, false);
+            }
+        }
+        // Fascist golden share: the state buys into strategic listed firms.
+        for (var f : factions.allFactions()) {
+            if (!"fascist".equalsIgnoreCase(f.governmentId())) continue;
+            for (var co : companies.allCompanies()) {
+                var host = hostFactionOf(co);
+                if (host == null || !host.id().equals(f.id()) || !market.isListed(co.id())) continue;
+                String industry = co.industry() == null ? "" : co.industry().toLowerCase();
+                if (!List.of("miner", "banking", "hunter").contains(industry)) continue;
+                int stateHeld = market.holdings(co.id()).getOrDefault("FACTION:" + f.id(), 0);
+                if (stateHeld > 0) continue;
+                if (market.factionBuy(f.id(), co.id(), 1) == null) {
+                    influenceBook(co.id()).put("golden-share-faction", f.id().toString());
+                    postEvent("shareholder", f.name() + " takes a GOLDEN SHARE in " + co.name()
+                            + " (" + industry + " is strategic) — control now needs state consent.");
+                }
+            }
+        }
+    }
+
+    private void executeShareVote(Map<String, Object> v, CompaniesHook.CompanyInfo co) {
+        var market = marketHook();
+        switch (strOf(v, "kind")) {
+            case "ceo-removal" -> {
+                UUID appointee = null;
+                try { appointee = UUID.fromString(strOf(v, "target")); } catch (RuntimeException ignored) {}
+                if (appointee == null) return;
+                String err = market.governanceInstallCeo(co.id(), appointee, false,
+                        "shareholder vote " + v.get("id"));
+                postEvent("shareholder", err == null
+                        ? "Shareholders REMOVE the CEO of " + co.name() + " — " + holderDisplay("PLAYER:" + appointee) + " takes the chair."
+                        : "CEO removal at " + co.name() + " blocked: " + err);
+                if (err == null) {
+                    Map<String, Object> nb = town.npcCompanies.get(co.id().toString());
+                    if (nb != null) nb.put("ceo-name", holderDisplay("PLAYER:" + appointee));
+                }
+            }
+            case "merger" -> {
+                UUID parent = null;
+                try { parent = UUID.fromString(strOf(v, "target")); } catch (RuntimeException ignored) {}
+                if (parent == null) return;
+                var acquirer = companies.byId(parent);
+                String err = market.setParentCompanySystem(co.id(), parent);
+                if (err != null) { postEvent("shareholder", "Merger of " + co.name() + " blocked: " + err); return; }
+                double transfer = Math.round(co.treasury()
+                        * instCfg("shareholder-merger-treasury-share", 0.5) * 100.0) / 100.0;
+                if (transfer > 0 && companies.companyTreasuryWithdraw(co.id(), transfer))
+                    companies.companyTreasuryDeposit(parent, transfer);
+                Map<String, Object> nb = town.npcCompanies.get(co.id().toString());
+                if (nb != null) nb.put("state", "MERGED");
+                postEvent("shareholder", co.name() + " MERGES into "
+                        + (acquirer == null ? "its acquirer" : acquirer.name())
+                        + " — subsidiary keeps its claims and crew, " + (long) transfer
+                        + " coin of treasury moves to the parent.");
+            }
+            case "charter" -> {
+                var host = hostFactionOf(co);
+                String gov = host == null ? "" : host.governmentId();
+                if ("poison-pill".equals(strOf(v, "target")) && ShareholderMath.poisonPillLawful(gov)) {
+                    influenceBook(co.id()).put("poison-pill", true);
+                    postEvent("shareholder", co.name() + " adopts a POISON PILL charter clause by shareholder vote.");
+                } else {
+                    postEvent("shareholder", "Charter change at " + co.name() + " is unlawful under " + gov + " law — void.");
+                }
+            }
+            case "dividend" -> {
+                double ratio = 0.7;
+                try { ratio = Double.parseDouble(strOf(v, "target")); } catch (RuntimeException ignored) {}
+                String err = market.setPayoutRatioSystem(co.id(), ratio);
+                postEvent("shareholder", err == null
+                        ? co.name() + " shareholders set the payout ratio to " + Math.round(ratio * 100) + "%."
+                        : "Dividend vote at " + co.name() + " blocked: " + err);
+            }
+            default -> { }
+        }
+    }
+
+    // ------------------------------------------------------------ §92.2 tariffs / embargoes (§20)
+
+    private Map<String, Object> tariffPolicy(FactionsHook.FactionInfo f) {
+        return town.tariffPolicies.computeIfAbsent(f.id().toString(), k -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("faction-id", k);
+            m.put("rate", TariffMath.defaultRate(f.governmentId()));
+            m.put("ally-rate", Math.min(0.02, TariffMath.defaultRate(f.governmentId())));
+            m.put("embargo-industries", ""); m.put("embargo-factions", "");
+            m.put("exemptions", ""); m.put("revenue-total", 0.0);
+            m.put("last-change-day", town.dayIndex); m.put("ballot-day", -999L);
+            m.put("inspector-id", ""); m.put("inspector-name", ""); m.put("inspector-trait", "PRAGMATIST");
+            m.put("smuggling-caught", 0); m.put("smuggling-evaded", 0);
+            return m;
+        });
+    }
+
+    private boolean tariffEmbargoed(Map<String, Object> policy, CompaniesHook.CompanyInfo co,
+                                    FactionsHook.FactionInfo origin) {
+        if (co.industry() != null && csvContains(policy.get("embargo-industries"), co.industry().toLowerCase()))
+            return true;
+        return origin != null && csvContains(policy.get("embargo-factions"), origin.id().toString());
+    }
+
+    private boolean tariffAlly(FactionsHook.FactionInfo host, FactionsHook.FactionInfo origin) {
+        if (origin == null || origin.id().equals(host.id())) return false;
+        String rel = factions.relationBetween(host.id(), origin.id());
+        return rel != null && (rel.equalsIgnoreCase("ALLY") || rel.equalsIgnoreCase("ALLIED"));
+    }
+
+    private boolean inspectorBribed(FactionsHook.FactionInfo f, String companyId) {
+        for (var b : town.bribes)
+            if ("ACTIVE".equals(b.get("state")) && "tariff-exemption".equals(b.get("favour"))
+                    && f.id().toString().equals(String.valueOf(b.get("faction-id")))
+                    && companyId.equals(String.valueOf(b.get("company-id")))) return true;
+        return false;
+    }
+
+    /**
+     * Tariff on an NPC-mediated contract completion in a host faction:
+     * foreign firms pay the slice to the faction treasury (conserved);
+     * embargoed firms smuggle or are caught. Domestic firms pay nothing.
+     */
+    private void applyTariffOnContract(UUID companyId, UUID factionId, double reward, String companyName) {
+        var host = factions.byId(factionId);
+        var co = companies.byId(companyId);
+        if (host == null || co == null || reward <= 0) return;
+        var origin = hostFactionOf(co);
+        if (origin != null && origin.id().equals(factionId)) return; // domestic
+        var policy = tariffPolicy(host);
+        boolean embargoed = tariffEmbargoed(policy, co, origin);
+        boolean exempt = csvContains(policy.get("exemptions"), companyId.toString());
+        double rate = TariffMath.effectiveRate(numOf(policy, "rate"), numOf(policy, "ally-rate"),
+                tariffAlly(host, origin), exempt, embargoed);
+        if (rate <= 0) return;
+        String display = CompanyNaming.display(co.name(),
+                ceoDisplayName(co, town.npcCompanies.get(companyId.toString())));
+        if (embargoed || random.nextDouble() < TariffMath.smuggleAttemptChance(rate, embargoed)
+                * instCfg("tariff-smuggle-share", 0.5)) {
+            // Smuggling run: inspector diligence vs bribe.
+            boolean bribed = inspectorBribed(host, companyId.toString());
+            double catchChance = TariffMath.smuggleCatchChance(
+                    BribeMath.susceptibility(strOf(policy, "inspector-trait")), bribed);
+            if (random.nextDouble() < catchChance) {
+                double fine = TariffMath.smuggleFine(TariffMath.tariffDue(reward, Math.max(rate, numOf(policy, "rate"))),
+                        instCfg("tariff-smuggle-fine-multiplier", 3), instCfg("tariff-smuggle-fine-cap", 5000));
+                double paid = Math.min(fine, co.treasury());
+                if (paid > 0 && companies.companyTreasuryWithdraw(companyId, paid)) {
+                    factions.treasuryDeposit(factionId, paid);
+                    policy.put("revenue-total", numOf(policy, "revenue-total") + paid);
+                }
+                policy.put("smuggling-caught", ((Number) policy.getOrDefault("smuggling-caught", 0)).intValue() + 1);
+                town.crimeLog.add("SMUGGLE|caught|" + display + "|" + (long) paid + "|" + host.name() + "|" + town.dayIndex);
+                if (justice.available()) justice.recordOffense(factionId, co.ceo().toString(),
+                        ceoDisplayName(co, town.npcCompanies.get(companyId.toString())), "smuggling");
+                fileCourtCase(host, "crime", co.ceo().toString(),
+                        ceoDisplayName(co, town.npcCompanies.get(companyId.toString())),
+                        companyId.toString(), co.name(),
+                        strOf(policy, "inspector-name") + " (customs inspector)", true,
+                        "smuggle:" + companyId + ":" + town.dayIndex);
+                postEvent("tariff", "SMUGGLING CAUGHT: " + display + " ran embargoed/tariffed goods into "
+                        + host.name() + " — inspector " + policy.get("inspector-name")
+                        + " seized the shipment, fine " + (long) paid + " coin.");
+            } else {
+                policy.put("smuggling-evaded", ((Number) policy.getOrDefault("smuggling-evaded", 0)).intValue() + 1);
+                town.crimeLog.add("SMUGGLE|evaded|" + display + "|0|" + host.name() + "|" + town.dayIndex);
+                if (bribed) postEvent("tariff", display + "'s goods pass " + host.name()
+                        + " customs uninspected — inspector " + policy.get("inspector-name") + " looks away.");
+            }
+            return;
+        }
+        double due = TariffMath.tariffDue(reward, rate);
+        if (due > 0 && companies.companyTreasuryWithdraw(companyId, due)) {
+            factions.treasuryDeposit(factionId, due);
+            policy.put("revenue-total", numOf(policy, "revenue-total") + due);
+            postEvent("tariff", display + " pays " + (long) due + " coin " + TariffMath.tariffName(host.governmentId())
+                    + " to " + host.name() + " (" + Math.round(rate * 100) + "% on foreign contract income).");
+        }
+    }
+
+    public List<String> tariffLines(FactionsHook.FactionInfo f) {
+        var policy = tariffPolicy(f);
+        List<String> out = new ArrayList<>();
+        out.add("— Tariffs (§92.2) —");
+        out.add(f.name() + " " + TariffMath.tariffName(f.governmentId()) + ": "
+                + Math.round(numOf(policy, "rate") * 100) + "% on foreign firms, ally rate "
+                + Math.round(numOf(policy, "ally-rate") * 100) + "% · inspector "
+                + (strOf(policy, "inspector-name").isBlank() ? "unseated" : policy.get("inspector-name"))
+                + " · revenue " + (long) numOf(policy, "revenue-total") + " coin · smuggling caught "
+                + policy.getOrDefault("smuggling-caught", 0) + " / evaded " + policy.getOrDefault("smuggling-evaded", 0));
+        if (!strOf(policy, "embargo-industries").isBlank())
+            out.add("Embargoed industries: " + policy.get("embargo-industries"));
+        if (!strOf(policy, "embargo-factions").isBlank()) {
+            List<String> names = new ArrayList<>();
+            for (String id : strOf(policy, "embargo-factions").split(",")) {
+                try { var of = factions.byId(UUID.fromString(id)); names.add(of == null ? id.substring(0, 8) : of.name()); }
+                catch (RuntimeException ignored) {}
+            }
+            out.add("Embargoed origins: " + String.join(", ", names));
+        }
+        if (!strOf(policy, "exemptions").isBlank()) {
+            List<String> names = new ArrayList<>();
+            for (String id : strOf(policy, "exemptions").split(",")) {
+                try { var co = companies.byId(UUID.fromString(id)); if (co != null) names.add(co.name()); }
+                catch (RuntimeException ignored) {}
+            }
+            out.add("Exempt firms: " + String.join(", ", names));
+        }
+        return out;
+    }
+
+    /** Player tariff acts (leader, except exempt-buy): set|ally-set <pct> · embargo-industry|embargo-faction|lift-embargo <x> · exempt · propose <pct> */
+    public String tariffAct(Player p, String act, String arg) {
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) return "You are in no faction.";
+        String gov = f.governmentId() == null ? "" : f.governmentId().toLowerCase();
+        if (gov.equals("anarchist")) return "An Anarchist state has no customs house — no tariffs, no embargoes.";
+        var policy = tariffPolicy(f);
+        switch (act.toLowerCase()) {
+            case "exempt" -> {
+                var co = companies.companyOf(p.getUniqueId());
+                if (co == null) return "Exemptions are bought by a company — you run none.";
+                if (!TariffMath.exemptionsSold(gov))
+                    return "Exemptions are not sold under " + gov + " law — equal law, or bribe the inspector.";
+                if (csvContains(policy.get("exemptions"), co.id().toString()))
+                    return co.name() + " already holds an exemption in " + f.name() + ".";
+                double price = TariffMath.exemptionPrice(numOf(policy, "rate"), co.treasury(),
+                        instCfg("tariff-exemption-season-days", 90));
+                if (!companies.companyTreasuryWithdraw(co.id(), price))
+                    return "An exemption costs " + (long) price + " coin — " + co.name() + " cannot cover it.";
+                factions.treasuryDeposit(f.id(), price);
+                policy.put("exemptions", csvToggle(policy.get("exemptions"), co.id().toString(), true));
+                postEvent("tariff", CompanyNaming.display(co.name(), p.getName()) + " buys a "
+                        + TariffMath.tariffName(gov) + " exemption in " + f.name() + " for " + (long) price + " coin.");
+                save(); return null;
+            }
+            case "set", "ally-set", "propose" -> {
+                if (!f.leader().equals(p.getUniqueId())) return "Only the faction leader sets trade policy.";
+                double pct;
+                try { pct = Double.parseDouble(arg); } catch (RuntimeException e) { return "Rate must be a percent number."; }
+                double rate = TariffMath.clampRate(gov, pct / 100.0);
+                if (TariffMath.requiresBallot(gov) && !act.equalsIgnoreCase("ally-set")) {
+                    long last = ((Number) policy.getOrDefault("ballot-day", -999L)).longValue();
+                    if (town.dayIndex - last < (long) instCfg("tariff-ballot-cooldown-days", 30))
+                        return "Tariff ballot cooldown: "
+                                + ((long) instCfg("tariff-ballot-cooldown-days", 30) - (town.dayIndex - last)) + " day(s) left.";
+                    boolean playerFaction = !phase9.isNpcFaction(f.id().toString());
+                    var entry = sympathyEntry(f, playerFaction);
+                    List<String> opts = List.of("SET-" + Math.round(rate * 100), "KEEP");
+                    int citizens = Math.max(1, citizensOf(f.id()).size());
+                    openBallot(entry, f, "TARIFF",
+                            "Trade policy in " + f.name() + ": set " + TariffMath.tariffName(gov) + " to "
+                                    + Math.round(rate * 100) + "% on foreign firms?",
+                            opts, String.valueOf(rate), blocsForOptions(opts, citizens, 0.5, entry));
+                    policy.put("ballot-day", town.dayIndex);
+                    save(); return null;
+                }
+                if (act.equalsIgnoreCase("ally-set")) policy.put("ally-rate", rate);
+                else policy.put("rate", rate);
+                policy.put("last-change-day", town.dayIndex);
+                postEvent("tariff", f.name() + " sets " + TariffMath.tariffName(gov) + " "
+                        + (act.equalsIgnoreCase("ally-set") ? "ally rate" : "rate") + " to "
+                        + Math.round(rate * 100) + "% (ordered by " + p.getName() + ").");
+                save(); return null;
+            }
+            case "embargo-industry", "embargo-faction", "lift-embargo" -> {
+                if (!f.leader().equals(p.getUniqueId())) return "Only the faction leader declares embargoes.";
+                if (arg == null || arg.isBlank()) return "Name the industry or faction.";
+                if (act.equalsIgnoreCase("embargo-industry")) {
+                    policy.put("embargo-industries", csvToggle(policy.get("embargo-industries"), arg.toLowerCase(), true));
+                    postEvent("tariff", f.name() + " EMBARGOES " + arg.toLowerCase() + " goods — foreign "
+                            + arg.toLowerCase() + " firms are banned from its contracts.");
+                } else if (act.equalsIgnoreCase("embargo-faction")) {
+                    FactionsHook.FactionInfo other = null;
+                    for (var x : factions.allFactions()) if (x.name().equalsIgnoreCase(arg)) other = x;
+                    if (other == null) return "No faction named " + arg + ".";
+                    policy.put("embargo-factions", csvToggle(policy.get("embargo-factions"), other.id().toString(), true));
+                    postEvent("tariff", f.name() + " EMBARGOES all firms from " + other.name() + ".");
+                } else {
+                    policy.put("embargo-industries", csvToggle(policy.get("embargo-industries"), arg.toLowerCase(), false));
+                    for (var x : factions.allFactions())
+                        if (x.name().equalsIgnoreCase(arg))
+                            policy.put("embargo-factions", csvToggle(policy.get("embargo-factions"), x.id().toString(), false));
+                    postEvent("tariff", f.name() + " lifts the embargo on " + arg + ".");
+                }
+                save(); return null;
+            }
+            default -> { return "Usage: /npc tariff [set|ally-set|propose <pct>|embargo-industry|embargo-faction|lift-embargo <x>|exempt]"; }
+        }
+    }
+
+    private void tariffsDaily() {
+        for (var f : factions.allFactions()) {
+            String gov = f.governmentId() == null ? "" : f.governmentId().toLowerCase();
+            if (gov.equals("anarchist")) continue;
+            var policy = tariffPolicy(f);
+            if (strOf(policy, "inspector-name").isBlank()) {
+                NpcRecord inspector = namedCitizen(f, null);
+                if (inspector != null) {
+                    policy.put("inspector-id", inspector.id().toString());
+                    policy.put("inspector-name", inspector.name());
+                    policy.put("inspector-trait", inspector.trait());
+                    postEvent("tariff", inspector.name() + " is appointed customs inspector of " + f.name()
+                            + " — " + TariffMath.tariffName(gov) + " at " + Math.round(numOf(policy, "rate") * 100) + "%.");
+                }
+            }
+            // Foreign hosted firms: daily levy proxy + exit pressure.
+            int foreign = 0;
+            if (companies.available()) for (var co : companies.allCompanies()) {
+                var host = hostFactionOf(co);
+                if (host == null || !host.id().equals(f.id())) continue;
+                Map<String, Object> nb = town.npcCompanies.get(co.id().toString());
+                boolean foreignFirm = nb == null; // player firm hosted here counts foreign to the state book
+                if (!foreignFirm) continue;
+                foreign++;
+                boolean embargoed = tariffEmbargoed(policy, co, null);
+                boolean exempt = csvContains(policy.get("exemptions"), co.id().toString());
+                double rate = TariffMath.effectiveRate(numOf(policy, "rate"), numOf(policy, "ally-rate"),
+                        false, exempt, embargoed);
+                if (rate > 0 && !embargoed) {
+                    double levy = Math.min(instCfg("tariff-daily-levy-cap", 200),
+                            co.treasury() * rate * instCfg("tariff-daily-levy-share", 0.01));
+                    levy = Math.round(levy * 100.0) / 100.0;
+                    if (levy > 0 && companies.companyTreasuryWithdraw(co.id(), levy)) {
+                        factions.treasuryDeposit(f.id(), levy);
+                        policy.put("revenue-total", numOf(policy, "revenue-total") + levy);
+                    }
+                }
+            }
+            // Price pain: press amplifies, parties campaign, citizens feel it.
+            double pain = TariffMath.pricePain(gov, numOf(policy, "rate"), foreign);
+            if (pain > 0) {
+                double amplified = pain * pressFactor(f, f.id().toString());
+                fileLegitimacy(f.id(), -amplified, "Price pain from " + TariffMath.tariffName(gov) + " in " + f.name());
+                var parties = partiesOf(f.id()).stream().filter(x -> "ACTIVE".equals(x.get("state"))).toList();
+                if (!parties.isEmpty() && random.nextDouble() < instCfg("tariff-party-campaign-chance", 0.2)) {
+                    var party = parties.get(random.nextInt(parties.size()));
+                    boolean playerFaction = !phase9.isNpcFaction(f.id().toString());
+                    var entry = sympathyEntry(f, playerFaction);
+                    entry.sympathy = IdeologyPressure.applyDrift(entry.sympathy, strOf(party, "platform-gov"),
+                            Math.min(0.5, amplified));
+                    postEvent("tariff", party.get("name") + " (leader " + party.get("leader-name")
+                            + ") campaigns against " + f.name() + "'s " + TariffMath.tariffName(gov)
+                            + " — prices bite, voters listen.");
+                }
+            }
+            // Exit pressure: NPC firms under a heavy tariff relocate (exit shock fires on the move).
+            if (TariffMath.exitPressure(numOf(policy, "rate"), instCfg("tariff-exit-threshold", 0.25))
+                    && companies.available()) {
+                for (var co : companies.allCompanies()) {
+                    Map<String, Object> nb = town.npcCompanies.get(co.id().toString());
+                    if (nb == null || !"ACTIVE".equals(nb.get("state"))) continue;
+                    if (!f.id().toString().equals(String.valueOf(nb.get("faction-id")))) continue;
+                    if (random.nextDouble() < instCfg("tariff-exit-chance", 0.1)) {
+                        nb.put("relocate-requested", true);
+                        postEvent("tariff", CompanyNaming.display(co.name(),
+                                ceoDisplayName(co, nb)) + " prepares to LEAVE " + f.name()
+                                + " over its " + Math.round(numOf(policy, "rate") * 100) + "% "
+                                + TariffMath.tariffName(gov) + ".");
+                    }
+                }
+            }
+        }
+    }
+
+    /** §92 fold-in: exit sympathy shock — a departing major employer asks citizens why. */
+    private void exitSympathyShock(CompaniesHook.CompanyInfo co, Map<String, Object> npcBook,
+                                   FactionsHook.FactionInfo from, FactionsHook.FactionInfo to) {
+        if (co == null || from == null) return;
+        String display = CompanyNaming.display(co.name(), ceoDisplayName(co, npcBook));
+        String preferred = CompanyInfluenceMath.preferredGovernment(liveClimates(), co.industry(),
+                infCfg("seizure-aversion", 0.5));
+        boolean playerFaction = !phase9.isNpcFaction(from.id().toString());
+        var entry = sympathyEntry(from, playerFaction);
+        double shock = Math.min(instCfg("exit-shock-cap", 2.0),
+                instCfg("exit-shock-points", 1.0) * pressFactor(from, co.id().toString()));
+        if (!preferred.equalsIgnoreCase(from.governmentId()))
+            entry.sympathy = IdeologyPressure.applyDrift(entry.sympathy, preferred, shock);
+        fileLegitimacy(from.id(), -Math.min(2.0, shock),
+                display + " left " + from.name() + " — citizens ask why");
+        postEvent("company_influence", display + " LEFT " + from.name()
+                + (to == null ? "" : " for " + to.name())
+                + " — citizens ask why their jobs went with it. Sympathy for " + preferred + " rises.");
+    }
+
+    // ------------------------------------------------------------ §92.3 whistleblowers (§21)
+
+    private Map<String, Object> spawnWhistleblower(FactionsHook.FactionInfo f, String kind,
+                                                   String culpritId, String culpritName,
+                                                   String companyId, String company,
+                                                   boolean documented, double amount, String source) {
+        long pending = town.whistleblowers.stream()
+                .filter(w -> f.id().toString().equals(w.get("faction-id")) && "PENDING".equals(w.get("state"))).count();
+        if (pending >= (long) instCfg("whistle-max-pending", 3)) return null;
+        for (var w : town.whistleblowers)
+            if ("PENDING".equals(w.get("state")) && source.equals(w.get("source"))) return null;
+        NpcRecord witness = namedCitizen(f, null);
+        if (witness == null) return null;
+        Map<String, Object> w = new LinkedHashMap<>();
+        w.put("id", UUID.randomUUID().toString().substring(0, 8));
+        w.put("faction-id", f.id().toString());
+        w.put("citizen-id", witness.id().toString()); w.put("name", witness.name());
+        w.put("kind", kind); w.put("culprit-id", culpritId == null ? "" : culpritId);
+        w.put("culprit-name", culpritName == null ? "unknown" : culpritName);
+        w.put("company-id", companyId == null ? "" : companyId);
+        w.put("company", company == null ? "" : company);
+        boolean falseFlag = random.nextDouble() < instCfg("whistle-false-share", 0.15);
+        w.put("false-flag", falseFlag);
+        w.put("evidence", WhistleblowerMath.evidenceFor(kind, documented && !falseFlag, auditQualityOf(f.id())));
+        w.put("state", "PENDING"); w.put("created-day", town.dayIndex);
+        w.put("amount", amount); w.put("source", source);
+        double culpritTreasury = 0;
+        if (companyId != null && !companyId.isBlank()) {
+            try { var co = companies.byId(UUID.fromString(companyId)); if (co != null) culpritTreasury = co.treasury(); }
+            catch (RuntimeException ignored) {}
+        }
+        w.put("price", WhistleblowerMath.silencePrice(numOf(w, "evidence"), culpritTreasury,
+                instCfg("whistle-silence-cap", 5000)));
+        town.whistleblowers.add(w);
+        postEvent("whistleblower", witness.name() + " in " + f.name() + " claims evidence of " + kind
+                + " by " + culpritName + (company == null || company.isBlank() ? "" : " of " + company)
+                + " — publish, report, sell silence, or be silenced (" + WhistleblowerMath.protection(f.governmentId()) + ").");
+        return w;
+    }
+
+    public List<String> whistleLines(FactionsHook.FactionInfo f) {
+        List<String> out = new ArrayList<>();
+        out.add("— Whistleblowers (§92.3) —");
+        boolean any = false;
+        for (var w : town.whistleblowers) {
+            if (!f.id().toString().equals(w.get("faction-id"))) continue;
+            if (!"PENDING".equals(w.get("state")) && !"SOLD-SILENCE".equals(w.get("state"))) continue;
+            any = true;
+            boolean seal = "theocracy".equalsIgnoreCase(f.governmentId());
+            out.add("[" + w.get("id") + "] " + (seal ? "a confessor-sealed witness" : w.get("name"))
+                    + " · " + w.get("kind") + " evidence against " + w.get("culprit-name")
+                    + (strOf(w, "company").isBlank() ? "" : " of " + w.get("company"))
+                    + " · evidence " + Math.round(numOf(w, "evidence") * 100) + "% · " + w.get("state")
+                    + " · silence price " + (long) numOf(w, "price"));
+        }
+        if (!any) out.add("No whistleblower stands forth here. (" + WhistleblowerMath.protection(f.governmentId()) + ")");
+        return out;
+    }
+
+    /** Player whistleblower acts: publish|report|silence|protect <id> (leader or culprit CEO). */
+    public String whistleAct(Player p, String act, String id) {
+        Map<String, Object> w = null;
+        for (var x : town.whistleblowers) if (id != null && id.equalsIgnoreCase(strOf(x, "id"))) w = x;
+        if (w == null) return "No whistleblower " + id + ".";
+        if (!"PENDING".equals(w.get("state"))) return "That matter is already " + w.get("state") + ".";
+        var f = factions.byId(UUID.fromString(strOf(w, "faction-id")));
+        if (f == null) return "That faction is gone.";
+        var myCompany = companies.companyOf(p.getUniqueId());
+        boolean culpritCeo = myCompany != null && myCompany.id().toString().equals(strOf(w, "company-id"));
+        boolean leader = f.leader().equals(p.getUniqueId());
+        switch (act.toLowerCase()) {
+            case "publish" -> { if (!leader && !culpritCeo) return "Only the leader or the accused CEO forces publication."; resolveWhistlePublish(w, f); }
+            case "report" -> { if (!leader) return "Only the leader receives the report officially."; resolveWhistleReport(w, f); }
+            case "silence" -> {
+                if (!culpritCeo) return "Only the accused company's CEO buys silence.";
+                resolveWhistleSellSilence(w, f);
+            }
+            case "protect" -> {
+                if (!leader) return "Only the leader extends state protection.";
+                w.put("protected", true);
+                fileLegitimacy(f.id(), 1.0, f.name() + " protects whistleblower " + w.get("name"));
+                postEvent("whistleblower", f.name() + " extends protection to " + w.get("name")
+                        + " (" + WhistleblowerMath.protection(f.governmentId()) + ").");
+            }
+            default -> { return "Usage: /npc whistle [publish|report|silence|protect <id>]"; }
+        }
+        save(); return null;
+    }
+
+    private boolean whistleFalseCollapse(Map<String, Object> w, FactionsHook.FactionInfo f) {
+        if (!Boolean.TRUE.equals(w.get("false-flag"))) return false;
+        if (random.nextDouble() >= WhistleblowerMath.falseCollapseChance(numOf(w, "evidence"))) return false;
+        w.put("state", "FALSE-EXPOSED");
+        postEvent("whistleblower", w.get("name") + "'s evidence against " + w.get("culprit-name")
+                + " in " + f.name() + " COLLAPSES — fabricated. A defamation case follows.");
+        fileCourtCase(f, "defamation", strOf(w, "citizen-id"), strOf(w, "name"),
+                strOf(w, "company-id"), strOf(w, "company"),
+                strOf(w, "culprit-name"), true, "whistle-false:" + w.get("id"));
+        fileLegitimacy(f.id(), 1.0, "False whistleblower exposed in " + f.name());
+        return true;
+    }
+
+    private void resolveWhistlePublish(Map<String, Object> w, FactionsHook.FactionInfo f) {
+        if (whistleFalseCollapse(w, f)) return;
+        w.put("state", "PUBLISHED");
+        boolean seal = "theocracy".equalsIgnoreCase(f.governmentId());
+        double cost = WhistleblowerMath.publishScandalCost(f.governmentId(), numOf(w, "evidence"), numOf(w, "amount"))
+                * pressFactor(f, strOf(w, "company-id"));
+        postEvent("scandal", (seal ? "A confessor-sealed witness" : w.get("name")) + " PUBLISHES evidence of "
+                + w.get("kind") + " by " + w.get("culprit-name")
+                + (strOf(w, "company").isBlank() ? "" : " of " + w.get("company")) + " in " + f.name()
+                + " — the press carries it everywhere.");
+        fileLegitimacy(f.id(), -cost, "Whistleblower scandal in " + f.name() + ": " + w.get("culprit-name"));
+        if (!strOf(w, "company-id").isBlank()) {
+            try {
+                var book = influenceBook(UUID.fromString(strOf(w, "company-id")));
+                book.put("scandals", ((Number) book.getOrDefault("scandals", 0)).intValue() + 1);
+                book.put("seizure-risk", ((Number) book.getOrDefault("seizure-risk", 0)).doubleValue() + 2.0);
+            } catch (RuntimeException ignored) {}
+        }
+        if (justice.available()) justice.recordOffense(f.id(), strOf(w, "culprit-id"), strOf(w, "culprit-name"),
+                strOf(w, "kind"));
+        fileCourtCase(f, strOf(w, "kind").equals("corruption") ? "bribery" : "fraud",
+                strOf(w, "culprit-id"), strOf(w, "culprit-name"), strOf(w, "company-id"), strOf(w, "company"),
+                w.get("name") + " (whistleblower)", true, "whistle:" + w.get("id"));
+    }
+
+    private void resolveWhistleReport(Map<String, Object> w, FactionsHook.FactionInfo f) {
+        if (whistleFalseCollapse(w, f)) return;
+        w.put("state", "REPORTED");
+        boolean seal = "theocracy".equalsIgnoreCase(f.governmentId());
+        postEvent("whistleblower", (seal ? "A confessor-sealed witness" : w.get("name"))
+                + " reports " + w.get("kind") + " by " + w.get("culprit-name") + " to the "
+                + CourtMath.courtKind(f.governmentId()) + " of " + f.name()
+                + " (" + WhistleblowerMath.protection(f.governmentId()) + ").");
+        fileLegitimacy(f.id(), WhistleblowerMath.reportLegitimacy(f.governmentId(), numOf(w, "evidence")),
+                "Whistleblower report handled in " + f.name());
+        fileCourtCase(f, strOf(w, "kind").equals("corruption") ? "bribery" : "fraud",
+                strOf(w, "culprit-id"), strOf(w, "culprit-name"), strOf(w, "company-id"), strOf(w, "company"),
+                w.get("name") + " (whistleblower)", true, "whistle:" + w.get("id"));
+    }
+
+    private void resolveWhistleSellSilence(Map<String, Object> w, FactionsHook.FactionInfo f) {
+        double price = numOf(w, "price");
+        boolean paid = false;
+        if (!strOf(w, "company-id").isBlank()) {
+            try { paid = companies.companyTreasuryWithdraw(UUID.fromString(strOf(w, "company-id")), price); }
+            catch (RuntimeException ignored) {}
+        }
+        if (!paid) { resolveWhistlePublish(w, f); return; }
+        NpcRecord witness = null;
+        try { witness = records.get(UUID.fromString(strOf(w, "citizen-id"))); } catch (RuntimeException ignored) {}
+        if (witness != null) witness.setPurseBalance(witness.purseBalance() + price);
+        w.put("state", "SOLD-SILENCE");
+        if (justice.available()) justice.recordOffense(f.id(), strOf(w, "citizen-id"), strOf(w, "name"), "extortion");
+        postEvent("whistleblower", w.get("name") + " goes quiet in " + f.name()
+                + " — a settlement, officially. Extortion is itself a crime; silence leaks.");
+    }
+
+    private void resolveWhistleSilenced(Map<String, Object> w, FactionsHook.FactionInfo f) {
+        String form = WhistleblowerMath.silencingForm(f.governmentId(), random.nextDouble());
+        NpcRecord witness = null;
+        try { witness = records.get(UUID.fromString(strOf(w, "citizen-id"))); } catch (RuntimeException ignored) {}
+        switch (form) {
+            case "bribe" -> {
+                double price = numOf(w, "price");
+                boolean paid = false;
+                if (!strOf(w, "company-id").isBlank()) {
+                    try { paid = companies.companyTreasuryWithdraw(UUID.fromString(strOf(w, "company-id")), price); }
+                    catch (RuntimeException ignored) {}
+                }
+                if (paid && witness != null) witness.setPurseBalance(witness.purseBalance() + price);
+                w.put("state", "SILENCED");
+                postEvent("whistleblower", w.get("name") + " withdraws the claim in " + f.name()
+                        + " after a generous settlement from " + w.get("culprit-name") + ".");
+            }
+            case "exile" -> {
+                w.put("state", "EXILED");
+                if (witness != null) {
+                    witness.setState(NpcState.QUIT);
+                    town.departures.add(f.id() + "|" + witness.name() + "|exile|whistleblower|"
+                            + LocalDate.now(ZoneId.of(plugin.getConfig().getString("timezone", "America/Detroit"))));
+                }
+                postEvent("whistleblower", w.get("name") + " is EXILED from " + f.name()
+                        + " — " + WhistleblowerMath.protection(f.governmentId()) + ", the evidence goes with them.");
+                fileLegitimacy(f.id(), -2.0, "Whistleblower exiled in " + f.name());
+            }
+            default -> { // worse
+                w.put("state", "DISAPPEARED");
+                if (witness != null) witness.setState(NpcState.DISABLED);
+                postEvent("whistleblower", w.get("name") + " has DISAPPEARED in " + f.name()
+                        + " after naming " + w.get("culprit-name") + ". Nobody saw anything. Officially.");
+                fileLegitimacy(f.id(), -3.0, "Whistleblower disappeared in " + f.name());
+                if (justice.available()) justice.recordOffense(f.id(), strOf(w, "culprit-id"),
+                        strOf(w, "culprit-name"), "witness-tampering");
+            }
+        }
+    }
+
+    private void whistleblowersDaily() {
+        // Spawn from real rails: active bribes, fraud scandals, gov-tool abuse.
+        if (random.nextDouble() < instCfg("whistle-spawn-chance", 0.3)) {
+            for (var b : town.bribes) {
+                if (!"ACTIVE".equals(b.get("state"))) continue;
+                var f = factions.byId(UUID.fromString(String.valueOf(b.get("faction-id"))));
+                if (f == null) continue;
+                spawnWhistleblower(f, "corruption", String.valueOf(b.get("official-id")),
+                        String.valueOf(b.get("official")), String.valueOf(b.getOrDefault("company-id", "")),
+                        String.valueOf(b.getOrDefault("company", "")), true,
+                        ((Number) b.getOrDefault("amount", 0)).doubleValue(), "bribe:" + b.get("id"));
+                break;
+            }
+        }
+        if (random.nextDouble() < instCfg("whistle-spawn-chance", 0.3)) {
+            for (var n : town.nonprofits) {
+                if (((Number) n.getOrDefault("scandals", 0)).intValue() <= 0) continue;
+                var f = factions.byId(UUID.fromString(String.valueOf(n.get("faction-id"))));
+                if (f == null) continue;
+                spawnWhistleblower(f, "fraud", String.valueOf(n.getOrDefault("director-id", "")),
+                        String.valueOf(n.get("director-name")), "", String.valueOf(n.get("name")),
+                        true, numOf(n, "treasury"), "nonprofit:" + n.get("id") + ":" + n.get("scandals"));
+                break;
+            }
+        }
+        // Resolve pending + sold-silence discovery.
+        for (var w : new ArrayList<>(town.whistleblowers)) {
+            var f = factions.byId(UUID.fromString(strOf(w, "faction-id")));
+            if (f == null) continue;
+            if ("SOLD-SILENCE".equals(w.get("state"))) {
+                boolean esp = records.values().stream().anyMatch(r -> r.isAgent()
+                        && f.id().toString().equals(r.coverTarget()));
+                if (random.nextDouble() < WhistleblowerMath.extortionDiscoveryChance(numOf(w, "evidence"), esp)) {
+                    w.put("state", "PENDING"); // the silence breaks; publish follows below
+                    postEvent("scandal", "The bought silence of " + w.get("name") + " in " + f.name()
+                            + " LEAKS — extortion on top of " + w.get("kind") + ".");
+                    resolveWhistlePublish(w, f);
+                }
+                continue;
+            }
+            if (!"PENDING".equals(w.get("state"))) continue;
+            long age = town.dayIndex - ((Number) w.getOrDefault("created-day", town.dayIndex)).longValue();
+            if (age < (long) instCfg("whistle-resolve-days", 2)) continue;
+            double silenceChance = WhistleblowerMath.silencingChance(f.governmentId(), numOf(w, "evidence"));
+            if (Boolean.TRUE.equals(w.get("protected"))) silenceChance *= 0.25;
+            // A silence-whistleblower bribe on the culprit's book buys the quiet directly.
+            boolean bribeSilence = false;
+            for (var b : town.bribes)
+                if ("ACTIVE".equals(b.get("state")) && "silence-whistleblower".equals(b.get("favour"))
+                        && strOf(w, "company-id").equals(String.valueOf(b.get("company-id")))) bribeSilence = true;
+            if (bribeSilence) { resolveWhistleSellSilence(w, f); continue; }
+            double roll = random.nextDouble();
+            if (roll < silenceChance) resolveWhistleSilenced(w, f);
+            else if (roll < silenceChance + instCfg("whistle-publish-share", 0.4)) resolveWhistlePublish(w, f);
+            else if (roll < silenceChance + instCfg("whistle-publish-share", 0.4)
+                    + instCfg("whistle-report-share", 0.35)) resolveWhistleReport(w, f);
+            else resolveWhistleSellSilence(w, f);
+        }
+    }
+
 
     // ------------------------------------------------------------ §80 industry sites + corporate offices (1.5.39)
 
@@ -13179,6 +14276,19 @@ public final class NpcManager implements Listener {
                             + " — corporate involvement is now " + (bar ? "barred (lobbying refused, firms stay licensed and seizure-protected)" : "allowed") + ".");
                     fileLegitimacy(f.id(), com.argutus.npcs.logic.BribeMath.cleanActGain("honest-ballot"),
                             "Honest corporate-involvement ballot in " + f.name());
+                }
+            }
+            case "TARIFF" -> {
+                // §92.2 Republic/Collective trade policy by ballot, inside the law band.
+                if (winner != null && winner.startsWith("SET-")) {
+                    double rate = 0;
+                    try { rate = Double.parseDouble(b.subject); } catch (RuntimeException ignored) {}
+                    tariffPolicy(f).put("rate", TariffMath.clampRate(f.governmentId(), rate));
+                    tariffPolicy(f).put("last-change-day", town.dayIndex);
+                    postEvent("tariff", f.name() + " voted its " + TariffMath.tariffName(f.governmentId())
+                            + " to " + Math.round(rate * 100) + "% — trade policy by ballot, not decree.");
+                    fileLegitimacy(f.id(), com.argutus.npcs.logic.BribeMath.cleanActGain("honest-ballot"),
+                            "Honest tariff ballot in " + f.name());
                 }
             }
             case "REFERENDUM" -> {
