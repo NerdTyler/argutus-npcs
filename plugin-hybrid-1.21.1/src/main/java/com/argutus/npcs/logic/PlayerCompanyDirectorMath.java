@@ -27,7 +27,8 @@ import java.util.List;
  * prevent it. FEED and DELIVER are the NPC director's contract
  * actions verbatim: provisions judged the same way (total company
  * storage under the same floor), a treasury-funded BREAD buy
- * contract; delivery only from the expired player-first pool,
+ * contract; delivery from the open board (no player-first window
+ * since 1.5.50 — §18.4 open competition),
  * fulfilled from company storage.
  *
  * THE RESERVE is the one number that governs both directions:
@@ -59,7 +60,7 @@ public final class PlayerCompanyDirectorMath {
      * @param eligiblePool      hireable NPCs in the §76 pool (CEO's workers + CEO's faction's resident citizens)
      * @param hireReserveDays   npc-companies.hire-reserve-days
      * @param inputsLow         provisions low, judged as the NPC-company director judges them (total company storage under its floor)
-     * @param deliverableReady  an expired player-first delivery contract the company can fulfil from storage exists
+     * @param deliverableReady  an open delivery contract the company can fulfil from storage exists
      */
     public record Snapshot(double treasury, double rosterDailyCost, double candidateDailyCost,
                            int employees, int workerCap, int eligiblePool, int hireReserveDays,

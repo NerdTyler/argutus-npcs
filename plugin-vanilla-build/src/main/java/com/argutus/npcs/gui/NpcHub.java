@@ -547,6 +547,13 @@ public final class NpcHub implements Listener {
         } else {
             i.setItem(13, item(Material.PAPER, "§7No active project", "§7Projects auto-start when tier + plot + materials allow"));
         }
+        // §18.4 naming (1.5.50): the faction's NPC companies with CEOs named (slots 14–21;
+        // the server cap is 6) — the same lines /npc town prints.
+        int coSlot = 14;
+        for (String line : manager.npcCompanyLines(f.id())) {
+            if (coSlot > 21) break;
+            i.setItem(coSlot++, item(Material.IRON_PICKAXE, "§e" + line, "§7NPC company — rivals compete openly (§18.4)"));
+        }
         // 1.5.27 (PD-3): the approval queue pages (region 27–44; nav at 48/52 — 45–47 are panel buttons).
         List<String> approvals = manager.pendingApprovals(f.id());
         int apage = paginate(i, p, "town-approvals", approvals.size(), 18, 48, 52);

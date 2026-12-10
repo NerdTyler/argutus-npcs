@@ -231,6 +231,10 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                     var active = manager.build().activeProject(f.id());
                     sender.sendMessage(active == null ? "§7No active project — projects auto-start when tier + plot + materials allow."
                             : "§7Building: " + active.get("template") + " — " + com.argutus.npcs.build.BuildEngine.progressLineFor(active));
+                    // §18.4 naming (1.5.50): the faction's NPC companies, CEOs named — same lines as the Town panel.
+                    var npcCos = manager.npcCompanyLines(f.id());
+                    if (npcCos.isEmpty()) sender.sendMessage("§7No NPC companies chartered here.");
+                    else for (String line : npcCos) sender.sendMessage("§e" + line);
                     var pending = manager.pendingApprovals(f.id());
                     sender.sendMessage(pending.isEmpty() ? "§7No NPC companies await approval."
                             : "§7Awaiting your approval: " + String.join(", ", pending) + " — /npc town approvecompany <industry>");

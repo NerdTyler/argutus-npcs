@@ -640,7 +640,7 @@ purges are public knowledge.
    into payroll and rates. (Pure logic already coded in foundation
    0.2.0; this phase is the wiring.)
 6. **NPC companies (§18):** self-functioning tenant companies under the
-   director cycle, player-first contract window, debt/wind-down flow.
+   director cycle, open-board contract competition (§18.4), debt/wind-down flow.
 7. **Town building + roads (§19/§20):** template construction and the
    road network, government styles, real-material bills, maintenance
    and decay.
@@ -911,9 +911,10 @@ ordered action list. The coded order:
 2. **FIRE** if over cap; **POST_BUY_CONTRACT** when inputs are low
    (it buys from *players* — NPC companies are customers);
    **DELIVER** completed contract goods from storage.
-3. **ACCEPT_CONTRACT** — only contracts whose **player-first window**
-   (`npc-companies.player-first-window-hours: 12`) expired unclaimed.
-   An NPC company never takes work a player wanted.
+3. **ACCEPT_CONTRACT / DELIVER** — any unaccepted board contract the
+   company can fulfil from storage, contestable immediately. There is
+   no player-first window (§18.4): NPC and player companies compete
+   for the same work on the same terms.
 4. **HIRE** from the faction pool only with ≥ `hire-reserve-days: 7`
    of payroll in reserve; **EXPAND** claims only at company-tier
    thresholds, with tenancy permission, and ≥ `expand-reserve-days: 14`
@@ -926,16 +927,22 @@ ordered action list. The coded order:
    remaining assets transfer per the debt rules, and its citizens are
    released back to the faction pool (they keep their purses).
 
-### 18.4 Player supremacy (structural, not a promise)
-- NPC companies **bid worse than players** by config
-  (`bid-discount-percent: 15`): on any contested contract, a player
-  bid wins on price math alone.
-- Caps: 1 per faction per industry, ~6 server-wide (config).
-- **A player founding a company in the same industry + territory**
-  starts a countdown (`rival-wind-down-days: 7`): when it expires the
-  NPC company winds down or becomes **buyable at a discount** — the
-  coded director returns WIND_DOWN the moment the countdown flag is
-  set. NPCs never fight a player for a market.
+### 18.4 Open competition (1.5.50 — Tyler's order, 2026-12-10)
+NPC and player companies compete openly, **even if the players lose**.
+The former "player supremacy" rules are repealed in full: no rival
+wind-down countdown when a player founds in the same industry +
+territory, no player-first contract window, no bid handicap, and a
+player company serving an industry does not block NPC founding there.
+A rival player company is not an input to the director's verdict at
+all; the only wind-down road is insolvency (§18.3).
+- Caps stay structural, not protective: 1 NPC company per faction per
+  industry, ~6 server-wide (config).
+- **Re-charter:** a company the repealed rival rule killed (its book
+  WOUND_DOWN carrying the `rivalSince` stamp) re-charters under its
+  own CEO — revived if QUIT — with the founding loan from the faction
+  treasury as debt, on the normal founding gates. An insolvency
+  wind-down carries no stamp and never auto-recharters: a company the
+  market killed stays dead.
 - Players can interact with one through every existing Companies
   system: post contracts to it, buy it out, buy its debt (§18.3),
   spy on it (espionage), and its crew can be pushed into strike
@@ -1158,10 +1165,9 @@ always means a contract.
 3. **Eligibility windows:** the posting opens first to its
    **restricted window** — faction members for faction postings,
    chartered companies first for state contracts (Companies §7) —
-   then to **everyone** when the window lapses. NPC companies sit
-   behind their own additional player-first window (§18.3) and the
-   §21.3 fallback window, in that order: players, then player
-   companies, then NPCs.
+   then to **everyone** when the window lapses. NPC companies contest
+   on the same terms as player companies (§18.4) — no additional
+   window stands in front of them.
 4. **Accept:** one acceptor (or a company) claims it; the posting
    locks to them until deadline or release.
 5. **Verify:** deliveries are verified by **material-chest scan**
@@ -1291,9 +1297,9 @@ Shipped: citizens + workers (Villager entities, PDC-keyed, chunk
 reconciliation), service desks opening the existing plugins' GUIs,
 daily 04:00 Detroit processing (wages→purses, food, spending, weekly
 purse tax, strike/quit/migration), the full ModifierStack live,
-autonomous NPC companies (founding when Town-tier + unserved industry
-+ approval rule + treasury loan all hold; daily director; contracts
-behind the 12h player-first window; rival wind-down; relocation),
+autonomous NPC companies (founding when Town-tier + approval rule +
+treasury loan all hold; daily director; open-board contract
+competition (§18.4, 1.5.50); relocation),
 town building from real material-chest stock with buy-contract
 shortfalls, roads with maintenance/decay, atrocity (§13.1), Dread
 (§13.2), death-purse waterfall (§4.6.1), migration (§22), NPC_EVENT
@@ -1358,8 +1364,8 @@ Citizens post small personal wants to the contract board funded from
 their OWN purses (escrowed like every contract): a house plot
 upgrade, a specific food/luxury item, a tool. Rewards are purse-scale
 money plus standing (cosmetic/access only, per standing rules).
-Player-completed; NPC companies may take them only behind the
-player-first window. Cap: 1 active request per citizen, reward
+Player-completed; NPC companies may contest them on the open board
+like any contract (§18.4). Cap: 1 active request per citizen, reward
 capped by purse size — flavor-scale by construction.
 
 ### 24.4 Festivals (v1.1; `FestivalCalendar` coded)
@@ -1542,8 +1548,8 @@ A faction that does NOT own a route can formally request one, from
 the /npc transport panel, posted to the contracts board with
 escrowed funds like every contract:
 1. **COMMISSION** — "build us a tunnel/road/subway": endpoints, mode,
-   escrowed max budget. Companies bid (player-first window, then NPC
-   companies). Ownership terms stated up front: **requester-owned**
+   escrowed max budget. Companies bid openly — player and NPC
+   companies on the same terms (§18.4). Ownership terms stated up front: **requester-owned**
    (winner paid the bid as a build contract; requester owns + sets
    fares; winner may bid separately for maintenance) OR **concession**
    (winner builds partly on own capital, owns concession + fares for
@@ -1828,8 +1834,8 @@ VICEROY or a one-click leader approval of an advisor proposal:
 Fascist state enterprises · Collective co-ops · Junta military
 suppliers · Theocracy temple workshops · Monarchy crown companies ·
 Feudal lord's household companies · Technocracy certified firms.
-Founded with treasury loans under Companies law (player-first
-contract windows respected; state-enterprise climate per §18.6),
+Founded with treasury loans under Companies law (open competition
+per §18.4; state-enterprise climate per §18.6),
 under leader-set policy: industry whitelist, max simultaneous state
 companies (default 2), budget cap per founding. **Asymmetry, by
 design:** Republic/Oligarchy states do NOT found companies (their
@@ -13802,7 +13808,7 @@ Tyler's order, 2026-12-06: "add it so the companies can be auto run." §76 let a
 **The daily beat** runs in the daily cycle immediately after `runNpcCompanyDirectors()`, for each opted-in company, verdicts by `logic/PlayerCompanyDirectorMath` (snapshot → ordered actions), every act logged through `NpcEvents` — the channel the NPC-company director's own consequential acts (relocations, wind-downs) use:
 1. **SHED** — when the treasury no longer holds the payroll reserve for the current roster (or the roster stands above the cap), employees are released back to the CEO's faction through the §76 release flip, most-recently-hired first (the Companies roster's hire stamps, read through the new `CompaniesHook.employeeHiredAt` seam; unstamped employees count as longest-serving), until the roster fits the reserve — company employees never rot into unpaid strikes while a shed would prevent it. A factionless CEO's company cannot shed (nowhere for released employees to land — the §76 refusal, logged once per beat, nobody shed).
 2. **FEED** — provisions judged exactly as the NPC-company director judges them (total company storage under 20): post the same treasury-funded buy contract (16 BREAD for 60, 72 hours), refunded if the board refuses it.
-3. **DELIVER** — accept + deliver an expired player-first board contract the company can fulfil from its company storage (the NPC director's scan verbatim: DELIVERY kind, unaccepted, not self-posted, aged past `npc-companies.player-first-window-hours`).
+3. **DELIVER** — accept + deliver an open board contract the company can fulfil from its company storage (the NPC director's scan verbatim: DELIVERY kind, unaccepted, not self-posted; no age window since 1.5.50, §18.4).
 4. **HIRE** — at most one per beat (the NPC director's cadence): while employees stand below `caps.workers-per-company` AND the treasury holds at least `npc-companies.hire-reserve-days` (7) days of payroll for the WOULD-BE roster (current roster cost + the candidate's cost), hire from the §76 pool — the CEO's household workers first, then his faction's own people — through the §76 hire flip, trades kept. Daily costs are the payroll pass's own figures (`modifiersFor(r).dailyWage()` + the citizens admin fee).
 
 **Hard fences (structural).** The Director never touches player members or roles, claims, diplomacy, prices, or the CEO's faction Director/mandate — none are inputs or outputs of the verdict. It never hires beyond the cap, and with the Companies hook down the beat does not run at all. Manual §76 hires/fires while the Director is ON are simply the roster it finds next beat; there is no lockstep to break.
@@ -13938,3 +13944,50 @@ The 2026-12-07 audit confirmed the mismatch in both halves (AUDIT §2.2 B2). Eve
 **Untouched law.** Wage law, the 2-food-units/day defaults, the 04:00 America/Detroit beat and the §82 atomic settlement (judge the whole day, settle atomically) are exactly as they were; no settlement or draw code moved — this section changes only which stores a designation writes and what the confirmations say. Stacked on §51.11 (1.5.48): 1.5.49 carries the backup-market mint fix unchanged.
 
 Tests: `StoreDesignationTest` (chest targets — solo player, faction member's both-stores, no empties/duplicates; single-target resolution pinned on both branches; the confirmation names for both fields and both cases) and `StoreKeyAgreementTest` (at the TownStore seam: the fixed write path run verbatim, then the draw's own read expression — a faction member's PLAYER-owned worker resolves the designated food chest, a FACTION citizen still resolves the faction store, material agrees the same way, a solo player's designation lands in his own store, the verbatim-keying fact the bug rested on, and a save/load round-trip of the designations). The Bukkit-bound click/command paths themselves carry no unit seam, as with §67's other surface fixes; the resolution and naming they share are the pinned seam.
+
+## 88. Open competition + named rivals (NPCs 1.5.50 / 1.5.50-hybrid1, 2026-12-10 — Tyler's orders: "Rip out all player supremacy and restore Zephyr" · "start naming the ceos and stuff so people can see names for rivals")
+
+**The repeal.** §18.4 is rewritten as open competition: the rival
+wind-down countdown, the 12h player-first contract window (both
+director scans — NPC companies and §78 player-company Directors), the
+founding block when a player company serves the industry, and the
+config keys `player-first-window-hours`, `bid-discount-percent`,
+`rival-wind-down-days` are all removed. A rival player company is not
+an input to `NpcCompanyDirector.decide` at all; the snapshot loses the
+rival and player-first fields, and a fulfilable board contract is
+accepted and delivered immediately. Insolvency debt/wind-down, the
+founding loan as debt, the structural caps (1 per faction per
+industry, 6 server-wide), and the hire/expand reserves are untouched.
+
+**Re-charter.** A WOUND_DOWN book carrying `rivalSince` was killed by
+the repealed rule, not the market: on the existing
+`checkNpcCompanies` roads (daily cycle, citizen join, late-connect)
+it re-charters under its own CEO — a QUIT CEO revives ACTIVE with
+unpaid-days reset — under the book's stored name, founding loan from
+the faction treasury as debt, up to 3 residents hired, book back to
+ACTIVE with the stamp cleared, `company_rechartered` event emitted.
+Same gates as founding (capital AI, tier, government auto-approve).
+An insolvency book carries no stamp and never auto-recharters
+(`NpcCompanyDirector.recharterEligible`, test-pinned).
+
+**Named rivals.** One display shape everywhere players meet the
+competition — "Company Name — CEO <Name>" (`logic/CompanyNaming`):
+books store `name` + `ceo-name` at founding/re-charter (older books
+backfilled additively at the founding check); contracts posted by a
+company (NPC or §78 player-company) carry the display as the board
+poster name; founding, re-charter, relocation, debt
+(`company_debt`), and wind-down events name the CEO; the Town panel
+and `/npc town` print the faction's NPC companies with CEOs named
+(same lines, GUI+text parity); a CEO's nameplate reads CEO, not
+resident. Companies 1.3.20 resolves an NPC CEO's record name in
+`playerName` (reflection into ArgutusNpcs) so `/company list`,
+`/company info`, and the hub name the rival instead of an 8-char
+UUID stub. Citizen-request audit: §24.3's board requests were
+company-competition protection and now contest openly; §28.7's
+Requests-panel claims are player-only by construction (personal
+wants, inventory delivery) and unchanged.
+
+Tests: NPCs 1248 → **1254 per variant** (director suite: rival does
+not wind down, contract acceptable immediately, re-charter
+eligibility; `CompanyNamingTest` ×5); Companies **306 per variant**
+unchanged (the name resolution is a Bukkit-bound reflection seam).

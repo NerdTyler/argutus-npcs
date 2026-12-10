@@ -110,11 +110,8 @@ npc-companies:
   max-server: 6
   auto-approve-all: false          # governments without an auto-rule need leader approval in /npc Town
   founding-loan: 1000              # from the host faction treasury, recorded as company DEBT (not spawned money)
-  player-first-window-hours: 12    # contracts sit player-only this long before an NPC company may accept
-  bid-discount-percent: 15         # NPC companies bid this much worse than a comparable player bid
   debt-threshold-days: 3           # treasury below threshold this many consecutive days -> Companies debt flow
   wind-down-after-debt-days: 6     # ...and this many -> wind down, citizens released
-  rival-wind-down-days: 7          # a player founding the same industry+territory starts this countdown
   hire-reserve-days: 7             # director only hires with at least this many days of payroll in reserve
   expand-reserve-days: 14          # director only expands claims with at least this much reserve
 

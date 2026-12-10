@@ -1777,7 +1777,7 @@ public final class NpcManager implements Listener {
     /** §76: re-apply the entity's display name after an ownership flip that keeps the role (the name carries the owner suffix). */
     private void refreshOwnerName(NpcRecord r) {
         Entity e = entityOf(r);
-        if (e instanceof Villager v) v.setCustomName("§e" + r.name() + " §7— " + prettyRole(r) + ownerSuffix(r));
+        if (e instanceof Villager v) v.setCustomName("§e" + r.name() + " §7— " + nameplateRole(r) + ownerSuffix(r));
     }
 
     /** §76: resolve a name for /npc company — the CEO's own pools first (household, faction citizens, his company's employees), then any record (the gates explain the rest). */
@@ -1914,7 +1914,7 @@ public final class NpcManager implements Listener {
         String title = FestivalCalendar.veteranTitle(Math.max(0, r.ageDays()),
                 plugin.getConfig().getInt("generations.elder-days", 60),
                 plugin.getConfig().getInt("veterans.ancient-at-days", 120));
-        v.setCustomName("§e" + r.name() + (title.isBlank() ? "" : " §6" + title) + " §7— " + prettyRole(r) + ownerSuffix(r));
+        v.setCustomName("§e" + r.name() + (title.isBlank() ? "" : " §6" + title) + " §7— " + nameplateRole(r) + ownerSuffix(r));
         v.setCustomNameVisible(true);
         v.getPersistentDataContainer().set(pdcKey, PersistentDataType.STRING, r.id().toString());
         ItemStack tool = toolFor(r.role());
@@ -2429,6 +2429,17 @@ public final class NpcManager implements Listener {
             };
         }
         return r.role().name().charAt(0) + r.role().name().substring(1).toLowerCase();
+    }
+
+    /** §18.4 naming (1.5.50): a company CEO's nameplate says CEO, not resident. */
+    private String nameplateRole(NpcRecord r) {
+        if (r.ownerType() == OwnerType.COMPANY && companies.available()) {
+            try {
+                var co = companies.byId(UUID.fromString(r.ownerId()));
+                if (co != null && r.id().equals(co.ceo())) return "CEO";
+            } catch (RuntimeException ignored) {}
+        }
+        return prettyRole(r);
     }
 
     private String ownerSuffix(NpcRecord r) {
@@ -4341,14 +4352,69 @@ public final class NpcManager implements Listener {
         return out;
     }
 
+    /** §18.4 naming (1.5.50): "Company — CEO Name" for an NPC-company book, resolving any missing half live. */
+    public String npcCompanyDisplay(Map<String, Object> book) {
+        String name = book.get("name") == null ? null : String.valueOf(book.get("name"));
+        if ((name == null || name.isBlank()) && companies.available()) {
+            try {
+                var co = companies.byId(UUID.fromString(String.valueOf(book.get("company-id"))));
+                if (co != null) name = co.name();
+            } catch (RuntimeException ignored) {}
+        }
+        String ceoName = book.get("ceo-name") == null ? null : String.valueOf(book.get("ceo-name"));
+        if (ceoName == null || ceoName.isBlank()) {
+            try {
+                NpcRecord ceo = records.get(UUID.fromString(String.valueOf(book.get("ceo"))));
+                if (ceo != null) ceoName = ceo.name();
+            } catch (RuntimeException ignored) {}
+        }
+        return com.argutus.npcs.logic.CompanyNaming.display(name, ceoName);
+    }
+
+    /** §18.4 naming (1.5.50): this faction's NPC companies as display lines — the GUI panel and /npc town print the same lines. */
+    public List<String> npcCompanyLines(UUID factionId) {
+        List<String> out = new ArrayList<>();
+        for (Map<String, Object> book : town.npcCompanies.values()) {
+            if (!factionId.toString().equals(String.valueOf(book.get("faction-id")))) continue;
+            out.add(npcCompanyDisplay(book) + " · " + book.get("industry") + " · " + book.get("state"));
+        }
+        out.sort(String::compareTo);
+        return out;
+    }
+
+    /** §18.4 naming (1.5.50): additive backfill — older books gain name/ceo-name from the live records. */
+    private void backfillCompanyNames(FactionsHook.FactionInfo f) {
+        boolean dirty = false;
+        for (Map<String, Object> book : town.npcCompanies.values()) {
+            if (!f.id().toString().equals(String.valueOf(book.get("faction-id")))) continue;
+            if (book.get("name") == null || String.valueOf(book.get("name")).isBlank()) {
+                try {
+                    var co = companies.byId(UUID.fromString(String.valueOf(book.get("company-id"))));
+                    if (co != null && co.name() != null && !co.name().isBlank()) { book.put("name", co.name()); dirty = true; }
+                } catch (RuntimeException ignored) {}
+            }
+            if (book.get("ceo-name") == null || String.valueOf(book.get("ceo-name")).isBlank()) {
+                try {
+                    NpcRecord ceo = records.get(UUID.fromString(String.valueOf(book.get("ceo"))));
+                    if (ceo != null) { book.put("ceo-name", ceo.name()); dirty = true; }
+                } catch (RuntimeException ignored) {}
+            }
+        }
+        if (dirty) save();
+    }
+
     /** Autonomous founding check — runs on the daily cycle and whenever a citizen joins. */
     public void checkNpcCompanies(FactionsHook.FactionInfo f) {
         if (!companies.available() || f == null) return;
+        backfillCompanyNames(f);
         // §44 (1.5.9): NPC-company formation is a Director decision seated at the capital —
         // inert while the capital town's AI is OFF.
         if (!towns.capitalAiEnabled(f.id())) return;
         PopulationTiers.Tier tier = tierOf(f.id());
         if (!PopulationTiers.npcCompanyEligible(tier)) return;
+        // §18.4 (1.5.50): open competition — a company the old rival rule
+        // killed re-charters here; insolvency books never do.
+        recharterRivalKilled(f);
         int maxServer = plugin.getConfig().getInt("npc-companies.max-server", 6);
         long liveCount = town.npcCompanies.keySet().stream().filter(k -> !k.startsWith("pending:")).count();
         for (String industry : INDUSTRIES) {
@@ -4356,11 +4422,8 @@ public final class NpcManager implements Listener {
             boolean exists = town.npcCompanies.values().stream().anyMatch(c ->
                     f.id().toString().equals(String.valueOf(c.get("faction-id"))) && industry.equals(String.valueOf(c.get("industry"))));
             if (exists) continue;
-            // A player company already serving this industry for this faction blocks founding.
-            boolean playerServes = companies.allCompanies().stream().anyMatch(co -> industry.equals(co.industry())
-                    && !town.npcCompanies.containsKey(co.id().toString())
-                    && f.id().equals(factionIdOfPlayer(co.ceo())));
-            if (playerServes) continue;
+            // §18.4 (1.5.50): a player company in this industry does NOT block
+            // founding — NPC and player companies compete openly.
             String gov = f.governmentId() == null ? "" : f.governmentId().toLowerCase();
             if ("anarchist".equals(gov)) continue; // no state to charter one
             if (!AUTO_APPROVE_GOVS.contains(gov) && !plugin.getConfig().getBoolean("npc-companies.auto-approve-all", false)) {
@@ -4380,12 +4443,6 @@ public final class NpcManager implements Listener {
         }
     }
 
-    private UUID factionIdOfPlayer(UUID player) {
-        if (!factions.available() || player == null) return null;
-        var f = factions.factionOf(player);
-        return f == null ? null : f.id();
-    }
-
     /** Leader approval from the GUI for governments without an auto-rule. */
     public boolean approveNpcCompany(Player leader, String industry) {
         var f = factions.factionOf(leader.getUniqueId());
@@ -4393,6 +4450,79 @@ public final class NpcManager implements Listener {
         String key = "pending:" + f.id() + ":" + industry;
         if (town.npcCompanies.remove(key) == null) return false;
         return foundNpcCompany(f, industry);
+    }
+
+    /**
+     * §18.4 (1.5.50) RE-CHARTER: a WOUND_DOWN book carrying rivalSince was
+     * killed by the repealed player-supremacy rival rule, not by the market —
+     * it re-charters under its own CEO (revived if QUIT) with the founding
+     * loan from the faction treasury as debt, exactly as a fresh founding.
+     * Insolvency books (no rivalSince) never auto-recharter: a company the
+     * market killed stays dead. Same gates as founding (capital AI and tier
+     * already judged by the caller; government auto-approve judged here).
+     */
+    private void recharterRivalKilled(FactionsHook.FactionInfo f) {
+        String gov = f.governmentId() == null ? "" : f.governmentId().toLowerCase();
+        if ("anarchist".equals(gov)) return; // no state to charter one
+        if (!AUTO_APPROVE_GOVS.contains(gov) && !plugin.getConfig().getBoolean("npc-companies.auto-approve-all", false)) return;
+        for (Map.Entry<String, Map<String, Object>> e : new ArrayList<>(town.npcCompanies.entrySet())) {
+            Map<String, Object> book = e.getValue();
+            if (!f.id().toString().equals(String.valueOf(book.get("faction-id")))) continue;
+            if (!NpcCompanyDirector.recharterEligible(String.valueOf(book.get("state")), book.containsKey("rivalSince"))) continue;
+            String industry = String.valueOf(book.get("industry"));
+            UUID ceoId;
+            try { ceoId = UUID.fromString(String.valueOf(book.get("ceo"))); } catch (IllegalArgumentException ex) { continue; }
+            NpcRecord ceo = records.get(ceoId);
+            if (ceo == null || ceo.state() == NpcState.DEAD) continue;
+            if (companies.companyOf(ceoId) != null) continue; // already back in business
+            double loan = plugin.getConfig().getDouble("npc-companies.founding-loan", 1000);
+            if (!factions.treasuryWithdraw(f.id(), loan)) continue;
+            Object bookName = book.get("name");
+            String name = bookName != null && !String.valueOf(bookName).isBlank()
+                    ? String.valueOf(bookName) : Names.companyName(ceo.name(), industry, random.nextLong());
+            String err = companies.foundNpcCompany(ceo.id(), name, industry,
+                    f.hasHome() ? f.homeWorld() : "", f.homeX(), f.homeY(), f.homeZ());
+            if (err != null) {
+                factions.treasuryDeposit(f.id(), loan);
+                plugin.getLogger().warning("NPC company re-charter failed in " + f.name() + ": " + err);
+                continue;
+            }
+            var co = companies.companyOf(ceo.id());
+            if (co == null) { factions.treasuryDeposit(f.id(), loan); continue; }
+            companies.companyTreasuryDeposit(co.id(), loan);
+            // The CEO returns: a QUIT record revives ACTIVE with a clean unpaid ledger.
+            ceo.setState(NpcState.ACTIVE);
+            ceo.setUnpaidDays(0);
+            ceo.setOwnerType(OwnerType.COMPANY);
+            ceo.setOwnerId(co.id().toString());
+            spawn(ceo);
+            int hired = 0;
+            for (NpcRecord r : new ArrayList<>(records.values())) {
+                if (hired >= 3) break;
+                if (r.ownerType() == OwnerType.FACTION && r.ownerId().equals(f.id().toString())
+                        && r.kind() == NpcKind.CITIZEN && r.role() == NpcRole.RESIDENT && r.state() == NpcState.ACTIVE) {
+                    r.setOwnerType(OwnerType.COMPANY);
+                    r.setOwnerId(co.id().toString());
+                    setRoleInternal(r, roleOfIndustry(industry));
+                    companies.addEmployee(co.id(), r.id());
+                    hired++;
+                }
+            }
+            town.npcCompanies.remove(e.getKey());
+            book.put("company-id", co.id().toString());
+            book.put("faction-name", f.name());
+            book.put("name", name);
+            book.put("ceo-name", ceo.name());
+            book.put("debt-days", 0);
+            book.put("below-days", 0);
+            book.put("state", "ACTIVE");
+            book.remove("rivalSince");
+            town.npcCompanies.put(co.id().toString(), book);
+            NpcEvents.emit(plugin, "company_rechartered", ceo.name(), "-",
+                    name + " re-chartered in " + f.name() + " (" + industry + ", CEO " + ceo.name()
+                            + ") — the rival wind-down is repealed; NPC and player companies compete openly.");
+            save();
+        }
     }
 
     public boolean foundNpcCompany(FactionsHook.FactionInfo f, String industry) {
@@ -4439,7 +4569,9 @@ public final class NpcManager implements Listener {
         book.put("faction-id", f.id().toString());
         book.put("faction-name", f.name());
         book.put("industry", industry);
+        book.put("name", name);
         book.put("ceo", ceo.id().toString());
+        book.put("ceo-name", ceo.name());
         book.put("debt-days", 0);
         book.put("below-days", 0);
         book.put("state", "ACTIVE");
@@ -4455,7 +4587,7 @@ public final class NpcManager implements Listener {
         Entity e = entityOf(r);
         if (e instanceof Villager v) {
             v.setProfession(professionFor(role));
-            v.setCustomName("§e" + r.name() + " §7— " + prettyRole(r) + ownerSuffix(r));
+            v.setCustomName("§e" + r.name() + " §7— " + nameplateRole(r) + ownerSuffix(r));
             ItemStack tool = toolFor(role);
             if (tool != null) v.getEquipment().setItemInMainHand(tool);
         }
@@ -4463,7 +4595,6 @@ public final class NpcManager implements Listener {
 
     private void runNpcCompanyDirectors() {
         if (!companies.available()) return;
-        int playerFirstHours = plugin.getConfig().getInt("npc-companies.player-first-window-hours", 12);
         for (Map<String, Object> book : new ArrayList<>(town.npcCompanies.values())) {
             if (!"ACTIVE".equals(book.get("state"))) continue;
             UUID companyId = UUID.fromString(String.valueOf(book.get("company-id")));
@@ -4497,8 +4628,8 @@ public final class NpcManager implements Listener {
                                 r.setZoneRef(BuildEngine.locRef(hq));
                             }
                         }
-                        NpcEvents.emit(plugin, "company_founded", co.name(), "-",
-                                co.name() + " RELOCATED tenancy from " + (host == null ? "its old host" : host.name())
+                        NpcEvents.emit(plugin, "company_founded", String.valueOf(book.getOrDefault("ceo-name", co.name())), "-",
+                                npcCompanyDisplay(book) + " RELOCATED tenancy from " + (host == null ? "its old host" : host.name())
                                         + " to " + bestDest.name() + " (host deterioration; its debt stays on its own books).");
                         save();
                         continue;
@@ -4520,13 +4651,12 @@ public final class NpcManager implements Listener {
                     + plugin.getConfig().getDouble("citizens.admin-fee-per-day", 1) * (workers.size() + 1);
             Map<String, Integer> storage = town.companyStorage.getOrDefault(companyId.toString(), Map.of());
             int storageTotal = storage.values().stream().mapToInt(Integer::intValue).sum();
-            // Player-first expired contracts this company could fulfil from storage.
+            // Open board (§18.4, 1.5.50): any unaccepted contract this company
+            // can fulfil from storage is contestable immediately — no window.
             CompaniesHook.ContractInfo deliverable = null;
             for (var ct : companies.openContracts()) {
                 if (!"DELIVERY".equals(ct.kind()) || ct.acceptorCompany() != null) continue;
                 if (companyId.equals(ct.posterId())) continue;
-                long ageHours = (System.currentTimeMillis() - ct.createdAt()) / 3_600_000L;
-                if (ageHours < playerFirstHours) continue;
                 if (storage.getOrDefault(ct.item(), 0) >= ct.amount()) { deliverable = ct; break; }
             }
             int below = ((Number) book.getOrDefault("below-days", 0)).intValue();
@@ -4536,16 +4666,17 @@ public final class NpcManager implements Listener {
             var snap = new NpcCompanyDirector.Snapshot(co.treasury(), Math.max(dailyCost, 1), threshold,
                     below, plugin.getConfig().getInt("npc-companies.debt-threshold-days", 3),
                     workers.size(), plugin.getConfig().getInt("caps.workers-per-company", 10),
-                    storageTotal < 20, deliverable != null, deliverable != null,
+                    storageTotal < 20, deliverable != null,
                     false, plugin.getConfig().getInt("npc-companies.hire-reserve-days", 7),
-                    plugin.getConfig().getInt("npc-companies.expand-reserve-days", 14), false);
+                    plugin.getConfig().getInt("npc-companies.expand-reserve-days", 14));
             List<NpcCompanyDirector.Action> actions = NpcCompanyDirector.decide(snap);
             for (var action : actions) {
                 switch (action) {
                     case POST_BUY_CONTRACT -> {
                         double reward = 60;
                         if (companies.companyTreasuryWithdraw(companyId, reward)) {
-                            UUID ct = companies.postDeliveryContract("COMPANY", companyId, co.name(), null,
+                            // §18.4 naming: the board names the rival — company AND its CEO.
+                            UUID ct = companies.postDeliveryContract("COMPANY", companyId, npcCompanyDisplay(book), null,
                                     "BREAD", 16, "Provisions for " + co.name(), reward, 72);
                             if (ct == null) companies.companyTreasuryDeposit(companyId, reward);
                         }
@@ -4582,7 +4713,11 @@ public final class NpcManager implements Listener {
                             setRoleInternal(w, NpcRole.RESIDENT);
                         }
                     }
-                    case ENTER_DEBT -> plugin.getLogger().warning("NPC company " + co.name() + " entered debt flow (treasury " + (long) co.treasury() + ").");
+                    case ENTER_DEBT -> {
+                        plugin.getLogger().warning("NPC company " + npcCompanyDisplay(book) + " entered debt flow (treasury " + (long) co.treasury() + ").");
+                        NpcEvents.emit(plugin, "company_debt", String.valueOf(book.getOrDefault("ceo-name", "-")), "-",
+                                npcCompanyDisplay(book) + " entered debt flow (treasury " + (long) co.treasury() + ").");
+                    }
                     case WIND_DOWN -> {
                         for (NpcRecord r : new ArrayList<>(records.values())) {
                             if (r.ownerType() == OwnerType.COMPANY && r.ownerId().equals(companyId.toString())) {
@@ -4593,7 +4728,8 @@ public final class NpcManager implements Listener {
                         }
                         companies.disband(companyId, "NPC company wound down (insolvent)");
                         book.put("state", "WOUND_DOWN");
-                        NpcEvents.emit(plugin, "dissolved", co.name(), "-", co.name() + " wound down in " + book.get("faction-name"));
+                        NpcEvents.emit(plugin, "dissolved", String.valueOf(book.getOrDefault("ceo-name", co.name())), "-",
+                                npcCompanyDisplay(book) + " wound down in " + book.get("faction-name") + " (insolvent).");
                     }
                     default -> { }
                 }
@@ -4619,24 +4755,6 @@ public final class NpcManager implements Listener {
                         }
                         save();
                     }
-                }
-            }
-        }
-        // Player-supremacy rival countdowns: a player company in the same industry+faction starts the clock.
-        for (Map<String, Object> book : town.npcCompanies.values()) {
-            if (!"ACTIVE".equals(book.get("state"))) continue;
-            UUID factionId = UUID.fromString(String.valueOf(book.get("faction-id")));
-            String industry = String.valueOf(book.get("industry"));
-            boolean rival = companies.allCompanies().stream().anyMatch(co -> industry.equals(co.industry())
-                    && !town.npcCompanies.containsKey(co.id().toString())
-                    && factionId.equals(factionIdOfPlayer(co.ceo())));
-            if (rival && !book.containsKey("rivalSince")) book.put("rivalSince", System.currentTimeMillis());
-            if (rival && book.containsKey("rivalSince")) {
-                long since = ((Number) book.get("rivalSince")).longValue();
-                int days = plugin.getConfig().getInt("npc-companies.rival-wind-down-days", 7);
-                if (System.currentTimeMillis() - since > days * 86_400_000L) {
-                    book.put("state", "WOUND_DOWN");
-                    companies.disband(UUID.fromString(String.valueOf(book.get("company-id"))), "NPC company wound down (player rival founded)");
                 }
             }
         }
@@ -4682,7 +4800,7 @@ public final class NpcManager implements Listener {
      * opted-in player company: shed back to the payroll reserve
      * (most-recently-hired first, by the Companies roster's hire
      * stamps), post the provisions contract when stores run low,
-     * deliver from the expired player-first pool, and hire from the
+     * deliver from the open board, and hire from the
      * §76 pool (the CEO's household workers first, then his faction's
      * resident citizens) while the reserve covers the would-be
      * roster. Verdicts are PlayerCompanyDirectorMath's; every act is
@@ -4694,7 +4812,6 @@ public final class NpcManager implements Listener {
      */
     private void runPlayerCompanyDirectors() {
         if (!companies.available()) return;
-        int playerFirstHours = plugin.getConfig().getInt("npc-companies.player-first-window-hours", 12);
         int cap = plugin.getConfig().getInt("caps.workers-per-company", 10);
         int reserveDays = plugin.getConfig().getInt("npc-companies.hire-reserve-days", 7);
         double adminFee = plugin.getConfig().getDouble("citizens.admin-fee-per-day", 1);
@@ -4744,12 +4861,11 @@ public final class NpcManager implements Listener {
             double candidateCost = pool.stream().mapToDouble(r -> modifiersFor(r).dailyWage() + adminFee).min().orElse(0);
             Map<String, Integer> storage = town.companyStorage.getOrDefault(companyId.toString(), Map.of());
             int storageTotal = storage.values().stream().mapToInt(Integer::intValue).sum();
+            // Open board (§18.4, 1.5.50): contestable immediately, same as NPC companies.
             CompaniesHook.ContractInfo deliverable = null;
             for (var ct : companies.openContracts()) {
                 if (!"DELIVERY".equals(ct.kind()) || ct.acceptorCompany() != null) continue;
                 if (companyId.equals(ct.posterId())) continue;
-                long ageHours = (System.currentTimeMillis() - ct.createdAt()) / 3_600_000L;
-                if (ageHours < playerFirstHours) continue;
                 if (storage.getOrDefault(ct.item(), 0) >= ct.amount()) { deliverable = ct; break; }
             }
             var snap = new com.argutus.npcs.logic.PlayerCompanyDirectorMath.Snapshot(co.treasury(), rosterCost, candidateCost,
@@ -4778,7 +4894,9 @@ public final class NpcManager implements Listener {
                     case POST_BUY_CONTRACT -> {
                         double reward = 60;
                         if (companies.companyTreasuryWithdraw(companyId, reward)) {
-                            UUID ct = companies.postDeliveryContract("COMPANY", companyId, co.name(), null,
+                            String ceoPlayer = Bukkit.getOfflinePlayer(ceoId).getName();
+                            UUID ct = companies.postDeliveryContract("COMPANY", companyId,
+                                    com.argutus.npcs.logic.CompanyNaming.display(co.name(), ceoPlayer), null,
                                     "BREAD", 16, "Provisions for " + co.name(), reward, 72);
                             if (ct == null) companies.companyTreasuryDeposit(companyId, reward);
                             else {
