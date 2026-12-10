@@ -14277,3 +14277,121 @@ staff/claims, exit sympathy shock, church tithe source. Institutions
 ### 90.5 Config + tests
 All defaults under `institutions:` in config.yml (documented inline;
 listed in the 1.5.53 checkpoint). No locked numbers changed.
+
+## 91. Institutions wave 2 (NPCs 1.5.54 / 1.5.54-hybrid1, 2026-12-10 — Tyler: "start it all")
+
+Design §§16–18. Pure math: `CourtMath`, `InsuranceMath`,
+`UniversityMath` (tested). Books (additive, TownStore): `court-judges`,
+`court-cases`, `insurance-mutuals`, `insurance-policies`,
+`universities`. Daily beats `courtsDaily`/`insuranceDaily`/
+`universitiesDaily` run inside `institutionsDaily`. Judges, mutual
+directors and rectors are private officials in `/bribe officials`
+(§9 rails; new favours `court-ruling` 700, `insurance-claim` 500,
+`admissions` 450, `grades` 350 — asking price scales with legitimacy
+via `BribeMath`). Politics panel (`influenceLines`) carries court,
+insurance and university lines. GUI + text parity: `/npc
+court|insurance|university` + BribeHub Courts/Insurance/Universities
+panels. Reflective cross-plugin hooks only (Justice offense records);
+no hard dependencies.
+
+### 91.1 Courts and judges (§16)
+A named judge takes the bench per faction at `court-min-citizens`,
+flavour by government: Republic independent court (credibility 0.8,
+judicial independence — removal refused at legitimacy cost 4),
+Fascist/Junta regime court (fast, predictable, credibility 0.3),
+Monarchy royal justice, Feudal lord's court, Theocracy temple court,
+Collective people's tribunal, Technocracy evidence tribunal
+(evidence weighted hardest), Oligarchy market court, Warband/
+Anarchist arbitration. Cases file from bribery exposure, non-profit
+and insurance fraud audits, caught theft/smuggling (crime log),
+contract disputes (unpaid workers), antitrust (company power band ≥
+`court-antitrust-power-band`), rival-investigated bribes, and player
+filing (`/npc court file <company>`). Hearing delay by type (regime
+1 day, Republic/Technocracy 3). Verdict: evidence spine, regime bias,
+precedent — a closed case binds similar kinds for
+`court-precedent-days` (90, a season) — and a bribed judge
+(`court-ruling` favour) collapses the payer's case. Guilty fines
+(kind-scaled, cap `court-fine-cap`) move defendant company/citizen →
+faction treasury; Justice offense record filed reflectively;
+legitimacy by bench credibility (regime guilty verdicts cost).
+Appeals where the type allows (Republic/Technocracy/Collective/
+Monarchy/Oligarchy/Theocracy; fee `court-appeal-fee`, flip chance by
+type/credibility, fine refunded on reversal); Fascist/Junta/Feudal/
+Warband/Anarchist: the word stands. Leader `remove-judge` works only
+where the type allows, at legitimacy cost.
+
+### 91.2 Insurance mutuals (§17)
+Non-profit charter variant (§11): no distribution, mission = claims
+paid, staff wages are overhead, ratio audit + director-extraction
+fraud rails (discovery sharpened by university audit quality §91.3,
+espionage attention), fraud scandal files a court case. A mutual
+auto-charters per faction at `insurance-min-citizens`, kind by type
+(Fascist state insurer, Collective universal pool, Anarchist mutual
+aid, Junta war-risk, Theocracy temple, Oligarchy market), named
+director + staff. Policies: hosted companies auto-enroll above
+`insurance-enroll-threshold`, citizens enroll, players
+`enroll-company|enroll|donate|claim|found`. Premiums daily,
+risk-priced: scandals, seizure-risk, lobbying spend and coup
+exposure all price in (`InsuranceMath.companyRisk`) — insured
+companies take bigger risks and pay for them. Payouts on death, war
+(civil war), disaster (plague), company collapse, and wage arrears
+(workers paid from the claim, unpaid days cleared). Solvency pure
+math: expected daily claims vs reserve ratio over
+`insurance-reserve-season-days`; payout is full, backstopped
+(government share by type — Fascist/Collective 1.0, Republic/
+Technocracy 0.5 reserve regulation, Anarchist 0), or partial with
+insolvency scandal + legitimacy cost; coin is conserved, never
+minted. `insurance-claim` bribe makes the director approve the
+payer's claim at once.
+
+### 91.3 Universities (§18)
+Auto-charter per faction at `university-min-citizens`, kind by type
+(Technocracy technocratic institute — its power base, funded 2×;
+Theocracy seminary; Fascist state academy, loyalty curriculum;
+Republic independent university; Oligarchy endowed university;
+Collective workers' education; Junta officer academy; Monarchy/
+Feudal royal college; Warband/Anarchist free school). Named rector +
+faculty; enrolled citizens are students, daily education gain on the
+existing 0..100 rail (efficiency through the education rate bonus).
+Funding: tuition from student purses, state grant by type, donations,
+endowed chairs (`endow <amt> <gov>` — donor named, leaning shifts at
+`university-endowment-threshold`). Research output (students ×
+faculty quality × treasury) lends audit quality to non-profit/
+insurance fraud discovery and a press-credibility tick to faction
+outlets. Ideology incubation drifts sympathy toward the faculty
+leaning (capped). Campus unrest (students + suffering + leaning at
+odds with the regime; Fascist/Junta suppress visible unrest) swells
+an active party's membership or drifts sympathy — movement fuel for
+§15. Admissions/grades bribes (§9): rector admits the payer's
+workers or inflates their education. Player founding costs
+`university-found-cost` (becomes treasury).
+
+### 91.4 Folded-in limitations
+- Six ledger-only bribe favours now act directly: `charter`
+  (charter-until; cap exemption in influence spend + subsidized flag),
+  `contract-preference` (contract-pref-until; preferred contract
+  selection + completion bonus), `audit-pass` (audit-pass-until read
+  and consumed by the gov audit tool), `referendum-timing`
+  (referendum cooldown cleared), `rival-investigated` (rival
+  seizure-risk + fraud court case), `relocate` (relocate-requested
+  read by the NPC-company relocation rail).
+- Non-profit staff/claims modeled: named staff, staff wages overhead,
+  mission spend pays named claimants (unpaid citizens), claims
+  counted — generic non-profits and insurance mutuals alike.
+- Guild quality mark read by contract pricing: NPC-mediated contract
+  completion bonus (`contract-quality-bonus`, host treasury →
+  company, conserved) plus preferred selection; contract-preference
+  adds `contract-preference-bonus`. Companies' own board price has
+  no reflective quality/pricing seam (checked) — the NPCs-side
+  pricing read is what stands.
+- Party-candidate ballot line: ELECTION ballots list active party
+  candidates (`<candidate> (<party>)`) with citizen blocs by platform
+  sympathy; a winning candidate is named leader, party membership
+  boosted, sympathy drifts to platform.
+- Still open (named, not dropped): exit sympathy shock; church tithe
+  source (host faction treasury). Institutions §§19–21 (shareholders,
+  tariffs, whistleblowers) remain later waves.
+
+### 91.5 Config + tests
+All defaults under `institutions:` in config.yml (documented inline;
+listed in the 1.5.54 checkpoint). No locked numbers changed.

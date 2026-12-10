@@ -32,6 +32,10 @@ public final class BribeMath {
         m.put("press-burial", 450.0);       // §90.1 editor buries a story
         m.put("union-stand-down", 600.0);   // §90.2 union leader calls off a strike
         m.put("party-endorsement", 550.0);  // §90.3 party leader endorses
+        m.put("court-ruling", 700.0);       // §91.1 judge collapses payer's case
+        m.put("insurance-claim", 500.0);    // §91.2 mutual director approves a claim
+        m.put("admissions", 450.0);         // §91.3 rector admits payer's workers
+        m.put("grades", 350.0);             // §91.3 rector inflates grades/education
         return m;
     }
 

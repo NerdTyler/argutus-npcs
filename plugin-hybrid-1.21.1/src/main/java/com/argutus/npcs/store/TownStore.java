@@ -41,6 +41,12 @@ public final class TownStore {
     // §90 (1.5.53): institutions wave 1 — press outlets + political parties (design §13/§15).
     public final List<Map<String, Object>> pressOutlets = new ArrayList<>(); // {id,name,kind,faction-id,owner-id,owner-name,editor-id,editor-name,editor-trait,reach,credibility,treasury,state,censored,buried,founded-day}
     public final List<Map<String, Object>> politicalParties = new ArrayList<>(); // {id,name,faction-id,platform-gov,leader-id,leader-name,leader-trait,treasury,membership,state,founded-day,candidate,donations,scandals}
+    // §91 (1.5.54): institutions wave 2 — courts (§16), insurance mutuals (§17), universities (§18).
+    public final List<Map<String, Object>> courtJudges = new ArrayList<>(); // {id,faction-id,judge-id,judge-name,judge-trait,court-kind,credibility,cases-heard,state}
+    public final List<Map<String, Object>> courtCases = new ArrayList<>(); // {id,faction-id,kind,defendant-id,defendant-name,company-id,company,plaintiff,evidence,state,verdict,fine,filed-day,heard-day,precedent-until,appeals,source}
+    public final List<Map<String, Object>> insuranceMutuals = new ArrayList<>(); // {id,name,kind,faction-id,director-id,director-name,director-trait,treasury,staff,staff-wages-total,claims-paid,claims-total,premiums-total,overhead-total,mission-total,state,scandals,founded-day}
+    public final List<Map<String, Object>> insurancePolicies = new ArrayList<>(); // {id,mutual-id,faction-id,holder-id,holder-name,holder-kind,premium,coverage,state,paid-total,claims}
+    public final List<Map<String, Object>> universities = new ArrayList<>(); // {id,name,kind,faction-id,rector-id,rector-name,rector-trait,faculty,students,treasury,leaning-gov,research,unrest,state,founded-day,donors,faculty-quality}
     public final Map<String, Map<String, Integer>> companyStorage = new LinkedHashMap<>(); // companyId -> item -> count
     public final Map<String, Map<String, Object>> atrocity = new LinkedHashMap<>();   // playerUuid -> {infamy, lastDecay, outlawUntil, debt, debtOwnerType, debtOwnerId, killLog}
     public final List<String> grievances = new ArrayList<>();                          // "victimFactionId|killerFactionId|epochMillis"
@@ -180,6 +186,11 @@ public final class TownStore {
         for (Map<?, ?> m : y.getMapList("bribes")) bribes.add(cast(m));
         for (Map<?, ?> m : y.getMapList("press-outlets")) pressOutlets.add(cast(m));
         for (Map<?, ?> m : y.getMapList("political-parties")) politicalParties.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("court-judges")) courtJudges.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("court-cases")) courtCases.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("insurance-mutuals")) insuranceMutuals.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("insurance-policies")) insurancePolicies.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("universities")) universities.add(cast(m));
         for (Map<?, ?> m : y.getMapList("nonprofits")) nonprofits.add(cast(m));
         for (Map<?, ?> m : y.getMapList("republic-policy")) {
             Map<String, Object> c = cast(m);
@@ -283,6 +294,11 @@ public final class TownStore {
         y.set("nonprofits", nonprofits);
         y.set("press-outlets", pressOutlets);
         y.set("political-parties", politicalParties);
+        y.set("court-judges", courtJudges);
+        y.set("court-cases", courtCases.size() > 300 ? courtCases.subList(courtCases.size() - 300, courtCases.size()) : courtCases);
+        y.set("insurance-mutuals", insuranceMutuals);
+        y.set("insurance-policies", insurancePolicies);
+        y.set("universities", universities);
         y.set("memorials", memorials);
         y.set("migrations", new ArrayList<>(migrations.values()));
         y.set("departures", departures);

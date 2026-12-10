@@ -567,6 +567,48 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                     sender.sendMessage(err == null ? "Done." : err);
                 } else manager.partyLines(f).forEach(sender::sendMessage);
             }
+            case "court" -> {
+                // §91.1 courts (GUI: /bribe panel Courts).
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                if (f == null) { sender.sendMessage("You are in no faction."); break; }
+                if (args.length >= 2) {
+                    String rest = args.length >= 3 ? String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length)) : "";
+                    String err = manager.courtAct(p, args[1], rest);
+                    sender.sendMessage(err == null ? "Done." : err);
+                } else manager.courtLines(f).forEach(sender::sendMessage);
+            }
+            case "insurance" -> {
+                // §91.2 insurance mutuals (GUI: /bribe panel Insurance).
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                if (f == null) { sender.sendMessage("You are in no faction."); break; }
+                if (args.length >= 2) {
+                    double amt = 0; String rest = "";
+                    if (args[1].equalsIgnoreCase("donate")) {
+                        if (args.length < 3) { sender.sendMessage("Usage: /npc insurance donate <amount>"); break; }
+                        try { amt = Double.parseDouble(args[2]); } catch (NumberFormatException e) { sender.sendMessage("Amount must be a number."); break; }
+                    } else if (args.length >= 3) rest = String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length));
+                    String err = manager.insuranceAct(p, args[1], rest, amt);
+                    sender.sendMessage(err == null ? "Done." : err);
+                } else manager.insuranceLines(f).forEach(sender::sendMessage);
+            }
+            case "university" -> {
+                // §91.3 universities (GUI: /bribe panel Universities).
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                if (f == null) { sender.sendMessage("You are in no faction."); break; }
+                if (args.length >= 2) {
+                    double amt = 0; String rest = "";
+                    if (args[1].equalsIgnoreCase("donate") || args[1].equalsIgnoreCase("endow")) {
+                        if (args.length < 3) { sender.sendMessage("Usage: /npc university donate|endow <amount> [gov]"); break; }
+                        try { amt = Double.parseDouble(args[2]); } catch (NumberFormatException e) { sender.sendMessage("Amount must be a number."); break; }
+                        if (args.length >= 4) rest = args[3];
+                    } else if (args.length >= 3) rest = String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length));
+                    String err = manager.universityAct(p, args[1], rest, amt);
+                    sender.sendMessage(err == null ? "Done." : err);
+                } else manager.universityLines(f).forEach(sender::sendMessage);
+            }
             case "vote" -> vote(sender, args);
             case "politics" -> politics(sender, args);
             case "ideology" -> ideology(sender, args);

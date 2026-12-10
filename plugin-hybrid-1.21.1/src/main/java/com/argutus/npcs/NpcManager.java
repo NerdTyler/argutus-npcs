@@ -4639,7 +4639,8 @@ public final class NpcManager implements Listener {
                 int belowDays = ((Number) book.getOrDefault("below-days", 0)).intValue();
                 boolean hostTyrant = host != null && ownerIsTyrant(factionKey(factionId), host.governmentId());
                 boolean hostBankrupt = host != null && host.treasuryBalance() <= 0 && belowDays >= plugin.getConfig().getInt("npc-companies.debt-threshold-days", 3);
-                if (MigrationMath.companyRelocationEligible(hostTyrant, hostBankrupt, belowDays,
+                if (Boolean.TRUE.equals(book.get("relocate-requested")) // §91 relocate favour: greased exit
+                        || MigrationMath.companyRelocationEligible(hostTyrant, hostBankrupt, belowDays,
                         plugin.getConfig().getInt("migration.company-relocation-distress-days", 3), false, false)) {
                     FactionsHook.FactionInfo bestDest = null;
                     double bestScore = 0;
@@ -4650,6 +4651,7 @@ public final class NpcManager implements Listener {
                         if (s > bestScore) { bestScore = s; bestDest = cand; }
                     }
                     if (bestDest != null) {
+                        book.put("relocate-requested", false);
                         book.put("faction-id", bestDest.id().toString());
                         book.put("faction-name", bestDest.name());
                         Location hq = new Location(Bukkit.getWorld(bestDest.homeWorld()), bestDest.homeX(), bestDest.homeY(), bestDest.homeZ());
@@ -4685,10 +4687,18 @@ public final class NpcManager implements Listener {
             // Open board (§18.4, 1.5.50): any unaccepted contract this company
             // can fulfil from storage is contestable immediately — no window.
             CompaniesHook.ContractInfo deliverable = null;
+            // §91: contract-preference favour / guild quality mark — preferred
+            // companies pick the best-paying deliverable contract first.
+            boolean preferred = ((Number) influenceBook(companyId)
+                    .getOrDefault("contract-pref-until", -1L)).longValue() >= town.dayIndex
+                    || guildQualityIn(factionId);
             for (var ct : companies.openContracts()) {
                 if (!"DELIVERY".equals(ct.kind()) || ct.acceptorCompany() != null) continue;
                 if (companyId.equals(ct.posterId())) continue;
-                if (storage.getOrDefault(ct.item(), 0) >= ct.amount()) { deliverable = ct; break; }
+                if (storage.getOrDefault(ct.item(), 0) >= ct.amount()) {
+                    if (!preferred) { deliverable = ct; break; }
+                    if (deliverable == null || ct.reward() > deliverable.reward()) deliverable = ct;
+                }
             }
             int below = ((Number) book.getOrDefault("below-days", 0)).intValue();
             double threshold = Math.max(dailyCost * 3, 100);
@@ -4717,7 +4727,9 @@ public final class NpcManager implements Listener {
                             storage = new LinkedHashMap<>(storage);
                             storage.merge(deliverable.item(), -deliverable.amount(), Integer::sum);
                             town.companyStorage.put(companyId.toString(), storage);
+                            double rewardPaid = deliverable.reward();
                             companies.npcCompleteDelivery(deliverable.id(), companyId, deliverable.amount(), deliverable.reward());
+                            contractCompletionBonus(companyId, factionId, rewardPaid, co.name());
                             deliverable = null;
                         }
                     }
@@ -5080,7 +5092,8 @@ public final class NpcManager implements Listener {
             double reserve = infCfg("reserve-floor", 1000);
             double spend = com.argutus.npcs.logic.CompanyInfluenceMath.dailySpend(
                     co.treasury(), reserve, infCfg("spend-percent-cap", 0.05), infCfg("spend-flat-cap", 500));
-            if (csvContains(tools.get("capped"), co.id().toString())) spend *= 0.5;
+            boolean chartered = ((Number) book.getOrDefault("charter-until", -1L)).longValue() >= town.dayIndex;
+            if (csvContains(tools.get("capped"), co.id().toString()) && !chartered) spend *= 0.5; // §91 charter favour
             if (spend <= 0) continue;
             NpcRecord ceoRec = records.get(co.ceo());
             double mod = com.argutus.npcs.logic.CompanyInfluenceMath.govModifier(gov, target,
@@ -5282,6 +5295,12 @@ public final class NpcManager implements Listener {
             }
             case "audit" -> {
                 Map<String, Object> book = influenceBook(co.id());
+                if (((Number) book.getOrDefault("audit-pass-until", -1L)).longValue() >= town.dayIndex) {
+                    book.put("audit-pass-until", -1L); // §91 audit-pass favour consumed
+                    fileLegitimacy(f.id(), com.argutus.npcs.logic.BribeMath.cleanActGain("clean-audit"),
+                            display + " passes a clean audit in " + f.name());
+                    yield "Audit of " + display + ": clean. Certified.";
+                }
                 int scandals = ((Number) book.getOrDefault("scandals", 0)).intValue();
                 if (scandals > 0) {
                     double fine = Math.min(co.treasury() * 0.1, 250.0 * scandals);
@@ -5364,6 +5383,16 @@ public final class NpcManager implements Listener {
             if ("ACTIVE".equals(party.get("state")))
                 out.add(new String[]{strOf(party, "leader-id"), strOf(party, "leader-name"),
                         "leader of " + party.get("name"), strOf(party, "leader-trait")});
+        // §91: judges, mutual directors, rectors are private officials (§9 rails).
+        var judge = judgeOf(f.id());
+        if (judge != null) out.add(new String[]{strOf(judge, "judge-id"), strOf(judge, "judge-name"),
+                "judge (" + judge.get("court-kind") + ")", strOf(judge, "judge-trait")});
+        var mutual = mutualOf(f.id());
+        if (mutual != null) out.add(new String[]{strOf(mutual, "director-id"), strOf(mutual, "director-name"),
+                "director of " + mutual.get("name"), strOf(mutual, "director-trait")});
+        var uni = universityOf(f.id());
+        if (uni != null) out.add(new String[]{strOf(uni, "rector-id"), strOf(uni, "rector-name"),
+                "rector of " + uni.get("name"), strOf(uni, "rector-trait")});
         return out;
     }
 
@@ -5481,7 +5510,69 @@ public final class NpcManager implements Listener {
                                 strOf(party, "platform-gov"), 0.5);
                     }
             }
-            default -> { /* charter/contract/audit/timing/rival/relocate: ledger favour, systems read the book */ }
+            case "charter" -> { // §91 fold-in: charter grant — cap exemption while it stands
+                tools.put("subsidized", csvToggle(tools.get("subsidized"), companyId, true));
+                tools.put("capped", csvToggle(tools.get("capped"), companyId, false));
+                if (!companyId.isBlank()) influenceBook(UUID.fromString(companyId))
+                        .put("charter-until", town.dayIndex + (long) infCfg("bribe-favour-days", 14));
+            }
+            case "contract-preference" -> { // read by NPC contract selection + completion bonus
+                if (!companyId.isBlank()) influenceBook(UUID.fromString(companyId))
+                        .put("contract-pref-until", town.dayIndex + (long) infCfg("bribe-favour-days", 14));
+            }
+            case "audit-pass" -> { // read by the gov audit tool
+                if (!companyId.isBlank()) influenceBook(UUID.fromString(companyId))
+                        .put("audit-pass-until", town.dayIndex + (long) infCfg("bribe-favour-days", 14));
+            }
+            case "referendum-timing" -> { // the next referendum may be forced now
+                policyBook(f.id()).put("last-referendum-day", -999L);
+            }
+            case "rival-investigated" -> { // rival takes seizure-risk + a court case
+                CompaniesHook.CompanyInfo rival = null;
+                for (var co : companies.allCompanies()) {
+                    if (co.id().toString().equals(companyId)) continue;
+                    Map<String, Object> nb = town.npcCompanies.get(co.id().toString());
+                    boolean hosted = nb != null && f.id().toString().equals(String.valueOf(nb.get("faction-id")));
+                    if (!hosted) { var cf = factions.factionOf(co.ceo()); hosted = cf != null && cf.id().equals(f.id()); }
+                    if (hosted && (rival == null || co.treasury() > rival.treasury())) rival = co;
+                }
+                if (rival != null) {
+                    var rb = influenceBook(rival.id());
+                    rb.put("seizure-risk", ((Number) rb.getOrDefault("seizure-risk", 0)).doubleValue() + 2.0);
+                    fileCourtCase(f, "fraud", rival.ceo().toString(),
+                            ceoDisplayName(rival, town.npcCompanies.get(rival.id().toString())),
+                            rival.id().toString(), rival.name(), f.name() + " investigators", false,
+                            "rival-investigated:" + rival.id() + ":" + town.dayIndex);
+                    postEvent("court", rival.name() + " is INVESTIGATED in " + f.name()
+                            + " — books seized, case filed.");
+                }
+            }
+            case "relocate" -> { // read by the NPC-company relocation rail (greased exit)
+                Map<String, Object> nb = town.npcCompanies.get(companyId);
+                if (nb != null) nb.put("relocate-requested", true);
+                if (!companyId.isBlank()) influenceBook(UUID.fromString(companyId)).put("relocate-requested", true);
+            }
+            case "court-ruling" -> { /* §91.1: verdict math reads the active bribe against the judge */ }
+            case "insurance-claim" -> { // §91.2: director approves payer's claim at once
+                var mutual = mutualOf(f.id());
+                if (mutual != null && !companyId.isBlank())
+                    for (var pol : policiesOf(f.id()))
+                        if (companyId.equals(pol.get("holder-id"))) { payInsuranceClaim(f, mutual, pol, "wage-arrears"); break; }
+            }
+            case "admissions", "grades" -> { // §91.3: rector admits / inflates payer's workers
+                var uni = universityOf(f.id());
+                if (uni != null && !companyId.isBlank()) {
+                    java.util.Set<String> enrolled = new java.util.LinkedHashSet<>();
+                    if (!strOf(uni, "students").isBlank()) enrolled.addAll(List.of(strOf(uni, "students").split(",")));
+                    for (NpcRecord r : records.values()) {
+                        if (r.ownerType() != OwnerType.COMPANY || !r.ownerId().equals(companyId)) continue;
+                        if (favour.equals("admissions")) enrolled.add(r.id().toString());
+                        else r.setEducation(Math.min(100, r.education() + 5));
+                    }
+                    uni.put("students", String.join(",", enrolled));
+                }
+            }
+            default -> { }
         }
     }
 
@@ -5533,6 +5624,10 @@ public final class NpcManager implements Listener {
         if (justice.available()) {
             justice.recordOffense(f.id(), String.valueOf(b.get("official-id")), String.valueOf(b.get("official")), "bribery");
         }
+        // §91.1: bribery exposure becomes a court case against the official.
+        fileCourtCase(f, "bribery", String.valueOf(b.get("official-id")), String.valueOf(b.get("official")),
+                String.valueOf(b.getOrDefault("company-id", "")), String.valueOf(b.getOrDefault("company", "")),
+                f.name() + " prosecutors", true, "bribe:" + b.get("id"));
     }
 
     private void bribeDiscoveryDaily() {
@@ -5652,7 +5747,9 @@ public final class NpcManager implements Listener {
                     ((Number) n.getOrDefault("overhead-total", 0)).doubleValue());
             out.add(n.get("name") + " — " + com.argutus.npcs.logic.NonprofitMath.missionName(String.valueOf(n.get("mission")))
                     + ", director " + n.get("director-name") + " · treasury " + (long) ((Number) n.getOrDefault("treasury", 0)).doubleValue()
-                    + " · mission ratio " + Math.round(ratio * 100) + "% · " + n.get("state"));
+                    + " · mission ratio " + Math.round(ratio * 100) + "% · staff " + n.getOrDefault("staff", 2)
+                    + " (" + n.getOrDefault("staff-names", "unnamed") + ") · claims paid "
+                    + n.getOrDefault("claims-paid", 0) + " · " + n.get("state"));
         }
         return out;
     }
@@ -5671,6 +5768,25 @@ public final class NpcManager implements Listener {
                         f.treasuryBalance() * infCfg("church-tithe-percent", 0.01));
                 if (tithe > 0 && factions.treasuryWithdraw(f.id(), tithe)) treasury += tithe;
             }
+            // §91 fold-in: non-profit staff — named staff wages are overhead.
+            {
+                int staff = ((Number) n.getOrDefault("staff", 2)).intValue();
+                n.put("staff", staff);
+                if (!n.containsKey("staff-names")) {
+                    List<String> names = new ArrayList<>();
+                    for (NpcRecord r : citizensOf(f.id())) {
+                        if (names.size() >= staff) break;
+                        if (r.state() == NpcState.ACTIVE && !isChild(r)) names.add(r.name());
+                    }
+                    n.put("staff-names", String.join(", ", names));
+                }
+                double staffWages = staff * instCfg("nonprofit-staff-wage", 10);
+                if (treasury >= staffWages) {
+                    treasury -= staffWages;
+                    n.put("overhead-total", ((Number) n.getOrDefault("overhead-total", 0)).doubleValue() + staffWages);
+                    n.put("staff-wages-total", ((Number) n.getOrDefault("staff-wages-total", 0)).doubleValue() + staffWages);
+                }
+            }
             double spend = com.argutus.npcs.logic.NonprofitMath.dailyMissionSpend(treasury,
                     infCfg("nonprofit-spend-percent", 0.10), infCfg("nonprofit-spend-cap", 300),
                     infCfg("nonprofit-surplus-ceiling", 5000));
@@ -5685,6 +5801,19 @@ public final class NpcManager implements Listener {
                 var entry = sympathyEntry(f, playerFaction);
                 entry.sympathy = IdeologyPressure.applyDrift(entry.sympathy, f.governmentId().toLowerCase(),
                         Math.min(0.3, spend / 1000.0) * mod);
+                // §91 fold-in: mission spend pays named claimants (claims model).
+                {
+                    var claimants = citizensOf(f.id()).stream()
+                            .filter(r -> r.state() == NpcState.ACTIVE && r.unpaidDays() > 0).limit(5).toList();
+                    if (!claimants.isEmpty()) {
+                        double each = spend * 0.5 / claimants.size();
+                        for (NpcRecord claimant : claimants)
+                            claimant.setPurseBalance(claimant.purseBalance() + each);
+                        n.put("claims-paid", ((Number) n.getOrDefault("claims-paid", 0)).intValue() + claimants.size());
+                        n.put("claims-total", ((Number) n.getOrDefault("claims-total", 0)).doubleValue() + spend * 0.5);
+                        n.put("last-claimant", claimants.get(0).name());
+                    }
+                }
                 if (spend >= 100) postEvent("nonprofit", n.get("name") + " (director " + n.get("director-name")
                         + ") runs its " + com.argutus.npcs.logic.NonprofitMath.missionName(String.valueOf(n.get("mission")))
                         + " in " + f.name() + " — the soup is real.");
@@ -5696,11 +5825,15 @@ public final class NpcManager implements Listener {
                     ((Number) n.getOrDefault("overhead-total", 0)).doubleValue());
             int band = com.argutus.npcs.logic.NonprofitMath.ratioBand(ratio,
                     infCfg("nonprofit-ratio-healthy", 0.7), infCfg("nonprofit-ratio-review", 0.5));
-            if (band < 2 && random.nextDouble() < com.argutus.npcs.logic.NonprofitMath.fraudDiscoveryChance(band, f.governmentId(), false)) {
+            if (band < 2 && random.nextDouble() < com.argutus.npcs.logic.NonprofitMath.fraudDiscoveryChance(band, f.governmentId(), false)
+                    + auditQualityOf(f.id()) * 0.05) { // §91.3 research sharpens audits
                 n.put("scandals", ((Number) n.getOrDefault("scandals", 0)).intValue() + 1);
                 postEvent("scandal", n.get("name") + " (director " + n.get("director-name")
                         + ") fails its mission-ratio audit in " + f.name() + " — extraction suspected.");
                 fileLegitimacy(f.id(), -3.0, "Non-profit fraud scandal: " + n.get("name"));
+                fileCourtCase(f, "fraud", String.valueOf(n.getOrDefault("director-id", "")),
+                        String.valueOf(n.get("director-name")), "", String.valueOf(n.get("name")),
+                        f.name() + " auditors", true, "nonprofit-fraud:" + n.get("id") + ":" + town.dayIndex);
                 if (band == 0) n.put("state", "REVOKED");
             }
         }
@@ -5841,6 +5974,9 @@ public final class NpcManager implements Listener {
         out.addAll(pressLines(f));   // §90.1
         out.addAll(unionLeaderLines(f)); // §90.2
         out.addAll(partyLines(f));   // §90.3
+        out.addAll(courtLines(f));      // §91.1
+        out.addAll(insuranceLines(f));  // §91.2
+        out.addAll(universityLines(f)); // §91.3
         return out;
     }
 
@@ -6361,6 +6497,9 @@ public final class NpcManager implements Listener {
         pressDaily();
         unionsGuildsDaily();
         partiesDaily();
+        courtsDaily();       // §91.1 (1.5.54)
+        insuranceDaily();    // §91.2
+        universitiesDaily(); // §91.3
     }
 
     private void pressDaily() {
@@ -6648,6 +6787,770 @@ public final class NpcManager implements Listener {
                         p.put("treasury", 0.0);
                         postEvent("party", f.name() + " absorbs " + p.get("name") + " into the collective.");
                     }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ §91 institutions wave 2 (1.5.54): courts §16, insurance §17, universities §18
+
+    private Map<String, Object> judgeOf(UUID factionId) {
+        for (var j : town.courtJudges)
+            if (factionId.toString().equals(j.get("faction-id")) && !"REMOVED".equals(j.get("state"))) return j;
+        return null;
+    }
+
+    private List<Map<String, Object>> casesOf(UUID factionId) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (var c : town.courtCases) if (factionId.toString().equals(c.get("faction-id"))) out.add(c);
+        return out;
+    }
+
+    private Map<String, Object> mutualOf(UUID factionId) {
+        for (var m : town.insuranceMutuals)
+            if (factionId.toString().equals(m.get("faction-id")) && !"DISSOLVED".equals(m.get("state"))) return m;
+        return null;
+    }
+
+    private List<Map<String, Object>> policiesOf(UUID factionId) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (var p : town.insurancePolicies)
+            if (factionId.toString().equals(p.get("faction-id")) && "ACTIVE".equals(p.get("state"))) out.add(p);
+        return out;
+    }
+
+    private Map<String, Object> universityOf(UUID factionId) {
+        for (var u : town.universities)
+            if (factionId.toString().equals(u.get("faction-id")) && !"CLOSED".equals(u.get("state"))) return u;
+        return null;
+    }
+
+    /** §91.3 research lends audit quality to fraud discovery in the faction. */
+    public double auditQualityOf(UUID factionId) {
+        var u = universityOf(factionId);
+        return u == null ? 0 : UniversityMath.auditQuality(numOf(u, "research"));
+    }
+
+    /** File a court case (deduped while an identical open case stands). Returns case or null. */
+    public Map<String, Object> fileCourtCase(FactionsHook.FactionInfo f, String kind, String defendantId,
+                                             String defendantName, String companyId, String company,
+                                             String plaintiff, boolean documented, String source) {
+        if (f == null) return null;
+        for (var c : casesOf(f.id()))
+            if ("FILED".equals(c.get("state")) && kind.equals(c.get("kind"))
+                    && String.valueOf(defendantName).equals(c.get("defendant-name"))
+                    && String.valueOf(source).equals(c.get("source"))) return null;
+        Map<String, Object> c = new LinkedHashMap<>();
+        c.put("id", UUID.randomUUID().toString().substring(0, 8));
+        c.put("faction-id", f.id().toString()); c.put("kind", kind);
+        c.put("defendant-id", defendantId == null ? "" : defendantId);
+        c.put("defendant-name", defendantName == null ? "unknown" : defendantName);
+        c.put("company-id", companyId == null ? "" : companyId);
+        c.put("company", company == null ? "" : company);
+        c.put("plaintiff", plaintiff == null ? f.name() : plaintiff);
+        c.put("evidence", CourtMath.evidenceFor(kind, documented));
+        c.put("state", "FILED"); c.put("verdict", ""); c.put("fine", 0.0);
+        c.put("filed-day", town.dayIndex); c.put("heard-day", -1L);
+        c.put("precedent-until", -1L); c.put("appeals", 0); c.put("source", source == null ? "" : source);
+        town.courtCases.add(c);
+        var judge = judgeOf(f.id());
+        postEvent("court", "Case filed in " + f.name() + ": " + kind + " against " + c.get("defendant-name")
+                + (company == null || company.isBlank() ? "" : " of " + company)
+                + (judge == null ? "" : " — before " + judge.get("judge-name") + " (" + judge.get("court-kind") + ")") + ".");
+        return c;
+    }
+
+    public List<String> courtLines(FactionsHook.FactionInfo f) {
+        List<String> out = new ArrayList<>();
+        var judge = judgeOf(f.id());
+        out.add("— Courts (§91.1) —");
+        if (judge == null) out.add("No bench seated here yet (needs " + (long) instCfg("court-min-citizens", 5) + " citizens).");
+        else out.add("Judge " + judge.get("judge-name") + " · " + judge.get("court-kind")
+                + " · credibility " + Math.round(numOf(judge, "credibility") * 100) + "% · cases heard "
+                + judge.get("cases-heard") + " · appeals " + (CourtMath.appealAllowed(f.governmentId()) ? "allowed" : "none"));
+        for (var c : casesOf(f.id())) {
+            if ("CLOSED".equals(c.get("state")) && town.dayIndex - ((Number) c.getOrDefault("heard-day", 0L)).longValue() > 14) continue;
+            out.add("[" + c.get("id") + "] " + c.get("kind") + " v " + c.get("defendant-name")
+                    + (strOf(c, "company").isBlank() ? "" : " (" + c.get("company") + ")")
+                    + " · " + c.get("state") + (strOf(c, "verdict").isBlank() ? "" : " · " + c.get("verdict")
+                    + (numOf(c, "fine") > 0 ? " · fine " + (long) numOf(c, "fine") : "")));
+        }
+        return out;
+    }
+
+    public List<String> insuranceLines(FactionsHook.FactionInfo f) {
+        List<String> out = new ArrayList<>();
+        out.add("— Insurance mutuals (§91.2) —");
+        var m = mutualOf(f.id());
+        if (m == null) { out.add("No mutual chartered here yet."); return out; }
+        var policies = policiesOf(f.id());
+        double coverage = policies.stream().mapToDouble(p -> numOf(p, "coverage")).sum();
+        double expected = InsuranceMath.expectedDailyClaims(coverage, 0.4, instCfg("insurance-claim-rate", 0.01));
+        double ratio = InsuranceMath.reserveRatio(numOf(m, "treasury"), expected,
+                (int) instCfg("insurance-reserve-season-days", 30));
+        out.add(m.get("name") + " (" + m.get("kind") + ", director " + m.get("director-name") + ") · treasury "
+                + (long) numOf(m, "treasury") + " · staff " + m.get("staff") + " · policies " + policies.size()
+                + " · coverage " + (long) coverage + " · reserve ratio " + Math.round(ratio * 100) / 100.0
+                + (InsuranceMath.solvent(ratio, instCfg("insurance-min-reserve-ratio", 1.0)) ? " (solvent)" : " (UNDER-RESERVED)")
+                + " · claims paid " + m.get("claims-paid") + " (" + (long) numOf(m, "claims-total") + " coin) · " + m.get("state"));
+        for (var p : policies)
+            out.add("  · " + p.get("holder-name") + " (" + p.get("holder-kind") + ") premium "
+                    + (long) numOf(p, "premium") + "/day · coverage " + (long) numOf(p, "coverage"));
+        return out;
+    }
+
+    public List<String> universityLines(FactionsHook.FactionInfo f) {
+        List<String> out = new ArrayList<>();
+        out.add("— Universities (§91.3) —");
+        var u = universityOf(f.id());
+        if (u == null) { out.add("No university chartered here yet."); return out; }
+        int students = strOf(u, "students").isBlank() ? 0 : strOf(u, "students").split(",").length;
+        out.add(u.get("name") + " (" + u.get("kind") + ", rector " + u.get("rector-name") + ") · faculty "
+                + u.get("faculty") + " · students " + students + " · treasury " + (long) numOf(u, "treasury")
+                + " · research " + Math.round(numOf(u, "research") * 100) + "% · leaning " + u.get("leaning-gov")
+                + (strOf(u, "donors").isBlank() ? "" : " · donors " + u.get("donors")));
+        return out;
+    }
+
+    /** Player court acts: appeal <caseId> | remove-judge | file <company...> (contract/antitrust). */
+    public String courtAct(Player p, String act, String arg) {
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) return "You are in no faction.";
+        switch (act.toLowerCase()) {
+            case "appeal" -> {
+                if (!CourtMath.appealAllowed(f.governmentId()))
+                    return "No appeal in a " + CourtMath.courtKind(f.governmentId()) + " — the word stands.";
+                Map<String, Object> c = null;
+                for (var x : casesOf(f.id())) if (arg != null && arg.equalsIgnoreCase(strOf(x, "id"))) c = x;
+                if (c == null) return "No case " + arg + " here. /npc court lists them.";
+                if (!"CLOSED".equals(c.get("state"))) return "Case " + arg + " is not decided yet.";
+                if (((Number) c.getOrDefault("appeals", 0)).intValue() >= 1) return "Case " + arg + " was already appealed.";
+                double fee = instCfg("court-appeal-fee", 200);
+                var econ = plugin.getServer().getServicesManager().getRegistration(net.milkbowl.vault.economy.Economy.class);
+                if (econ == null || !econ.getProvider().withdrawPlayer(p, fee).transactionSuccess())
+                    return "Appeal fee is " + (long) fee + " coin — you cannot cover it.";
+                factions.treasuryDeposit(f.id(), fee);
+                c.put("appeals", 1); c.put("state", "APPEALED"); c.put("filed-day", town.dayIndex);
+                postEvent("court", p.getName() + " appeals case " + c.get("id") + " (" + c.get("kind")
+                        + " v " + c.get("defendant-name") + ") in " + f.name() + ".");
+                save(); return null;
+            }
+            case "remove-judge" -> {
+                if (!f.leader().equals(p.getUniqueId())) return "Only the faction leader may move against the bench.";
+                var judge = judgeOf(f.id());
+                if (judge == null) return "No judge seated here.";
+                double cost = CourtMath.removalLegitimacyCost(f.governmentId());
+                if (!CourtMath.canRemoveJudge(f.governmentId())) {
+                    fileLegitimacy(f.id(), -cost, f.name() + " tries to remove Judge " + judge.get("judge-name"));
+                    postEvent("court", f.name() + " tries to remove Judge " + judge.get("judge-name")
+                            + " — judicial independence holds, legitimacy pays.");
+                    save();
+                    return "Judicial independence: the bench cannot be removed here (legitimacy -" + cost + " for trying).";
+                }
+                judge.put("state", "REMOVED");
+                if (cost > 0) fileLegitimacy(f.id(), -cost, f.name() + " removes Judge " + judge.get("judge-name"));
+                postEvent("court", f.name() + " REMOVES Judge " + judge.get("judge-name") + " (" + judge.get("court-kind") + ").");
+                save(); return null;
+            }
+            case "file" -> {
+                CompaniesHook.CompanyInfo co = null;
+                for (var x : companies.allCompanies()) if (x.name().equalsIgnoreCase(arg)) co = x;
+                if (co == null) return "No company named " + arg + ".";
+                double power = CompanyInfluenceMath.power(co.treasury(), co.memberCount(), 0, 0);
+                int band = CompanyInfluenceMath.powerBand(power, f.treasuryBalance());
+                String kind = band >= (int) instCfg("court-antitrust-power-band", 3) ? "antitrust" : "contract-dispute";
+                var filed = fileCourtCase(f, kind, co.ceo().toString(),
+                        ceoDisplayName(co, town.npcCompanies.get(co.id().toString())),
+                        co.id().toString(), co.name(), p.getName(), false, "player:" + p.getName());
+                if (filed == null) return "An identical case already stands open.";
+                save(); return null;
+            }
+            default -> { return "Usage: /npc court [appeal <caseId>|remove-judge|file <company...>]"; }
+        }
+    }
+
+    /** Player insurance acts: enroll-company | enroll | donate <amt> | claim <kind> | found <name...>. */
+    public String insuranceAct(Player p, String act, String arg, double amount) {
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) return "You are in no faction.";
+        var m = mutualOf(f.id());
+        switch (act.toLowerCase()) {
+            case "found" -> {
+                if (m != null) return m.get("name") + " already mutuals here.";
+                if (arg == null || arg.isBlank()) return "Usage: /npc insurance found <name...>";
+                foundMutual(f, arg, p.getUniqueId().toString(), p.getName(), "PRAGMATIST");
+                save(); return null;
+            }
+            case "enroll-company" -> {
+                if (m == null) return "No mutual here yet.";
+                var co = companies.available() ? companies.companyOf(p.getUniqueId()) : null;
+                if (co == null) return "You do not run a company.";
+                if (policiesOf(f.id()).stream().anyMatch(x -> co.id().toString().equals(x.get("holder-id"))))
+                    return co.name() + " is already insured with " + m.get("name") + ".";
+                enrollPolicy(f, m, co.id().toString(), co.name(), "company",
+                        instCfg("insurance-company-coverage", 10000));
+                postEvent("insurance", co.name() + " insures with " + m.get("name")
+                        + " (director " + m.get("director-name") + ") in " + f.name() + ".");
+                save(); return null;
+            }
+            case "enroll" -> {
+                if (m == null) return "No mutual here yet.";
+                if (policiesOf(f.id()).stream().anyMatch(x -> p.getUniqueId().toString().equals(x.get("holder-id"))))
+                    return "You are already insured with " + m.get("name") + ".";
+                enrollPolicy(f, m, p.getUniqueId().toString(), p.getName(), "citizen",
+                        instCfg("insurance-citizen-coverage", 2000));
+                save(); return null;
+            }
+            case "donate" -> {
+                if (m == null) return "No mutual here yet.";
+                if (amount <= 0) return "Amount must be positive.";
+                var econ = plugin.getServer().getServicesManager().getRegistration(net.milkbowl.vault.economy.Economy.class);
+                if (econ == null || !econ.getProvider().withdrawPlayer(p, amount).transactionSuccess())
+                    return "You cannot cover " + (long) amount + " coin.";
+                m.put("treasury", numOf(m, "treasury") + amount);
+                postEvent("insurance", p.getName() + " donates " + (long) amount + " to " + m.get("name")
+                        + " (director " + m.get("director-name") + ").");
+                save(); return null;
+            }
+            case "claim" -> {
+                if (m == null) return "No mutual here yet.";
+                String kind = arg == null ? "" : arg.toLowerCase();
+                if (!InsuranceMath.CLAIM_KINDS.contains(kind))
+                    return "Claim kinds: " + String.join(", ", InsuranceMath.CLAIM_KINDS);
+                Map<String, Object> policy = null;
+                var co = companies.available() ? companies.companyOf(p.getUniqueId()) : null;
+                for (var x : policiesOf(f.id()))
+                    if (p.getUniqueId().toString().equals(x.get("holder-id"))
+                            || (co != null && co.id().toString().equals(x.get("holder-id")))) policy = x;
+                if (policy == null) return "No active policy for you/your company — enroll first.";
+                payInsuranceClaim(f, m, policy, kind);
+                save(); return null;
+            }
+            default -> { return "Usage: /npc insurance [enroll-company|enroll|donate <amt>|claim <kind>|found <name...>]"; }
+        }
+    }
+
+    /** Player university acts: found <name...> | donate <amt> | endow <amt> <gov> | enroll. */
+    public String universityAct(Player p, String act, String arg, double amount) {
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) return "You are in no faction.";
+        var u = universityOf(f.id());
+        switch (act.toLowerCase()) {
+            case "found" -> {
+                if (u != null) return u.get("name") + " already stands here.";
+                if (arg == null || arg.isBlank()) return "Usage: /npc university found <name...>";
+                double cost = instCfg("university-found-cost", 1000);
+                var econ = plugin.getServer().getServicesManager().getRegistration(net.milkbowl.vault.economy.Economy.class);
+                if (econ == null || !econ.getProvider().withdrawPlayer(p, cost).transactionSuccess())
+                    return "Founding costs " + (long) cost + " coin — you cannot cover it.";
+                var founded = foundUniversity(f, arg, p.getUniqueId().toString(), p.getName(), "PRAGMATIST");
+                founded.put("treasury", numOf(founded, "treasury") + cost);
+                save(); return null;
+            }
+            case "donate", "endow" -> {
+                if (u == null) return "No university here yet.";
+                if (amount <= 0) return "Amount must be positive.";
+                var econ = plugin.getServer().getServicesManager().getRegistration(net.milkbowl.vault.economy.Economy.class);
+                if (econ == null || !econ.getProvider().withdrawPlayer(p, amount).transactionSuccess())
+                    return "You cannot cover " + (long) amount + " coin.";
+                u.put("treasury", numOf(u, "treasury") + amount);
+                String donors = strOf(u, "donors");
+                u.put("donors", donors.isBlank() ? p.getName() : donors + ", " + p.getName());
+                if (act.equalsIgnoreCase("endow") && arg != null && !arg.isBlank()
+                        && UniversityMath.endowmentShiftsLeaning(amount, instCfg("university-endowment-threshold", 2000))) {
+                    u.put("leaning-gov", arg.toLowerCase());
+                    postEvent("university", p.getName() + " endows a chair at " + u.get("name")
+                            + " (rector " + u.get("rector-name") + ") — the faculty now leans " + arg.toLowerCase() + ".");
+                } else {
+                    postEvent("university", p.getName() + " donates " + (long) amount + " to " + u.get("name")
+                            + " (rector " + u.get("rector-name") + ").");
+                }
+                save(); return null;
+            }
+            case "enroll" -> {
+                if (u == null) return "No university here yet.";
+                int added = enrollStudents(f, u, (int) instCfg("university-max-students", 20));
+                postEvent("university", p.getName() + " opens enrolment at " + u.get("name")
+                        + " (rector " + u.get("rector-name") + ") — " + added + " students enrolled.");
+                save(); return null;
+            }
+            default -> { return "Usage: /npc university [found <name...>|donate <amt>|endow <amt> <gov>|enroll]"; }
+        }
+    }
+
+    private Map<String, Object> foundMutual(FactionsHook.FactionInfo f, String name,
+                                            String directorId, String directorName, String trait) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", UUID.randomUUID().toString().substring(0, 8));
+        m.put("name", name); m.put("kind", InsuranceMath.mutualKind(f.governmentId()));
+        m.put("faction-id", f.id().toString());
+        m.put("director-id", directorId); m.put("director-name", directorName); m.put("director-trait", trait);
+        m.put("treasury", instCfg("insurance-found-treasury", 1000));
+        m.put("staff", 2); m.put("staff-wages-total", 0.0);
+        m.put("claims-paid", 0); m.put("claims-total", 0.0); m.put("premiums-total", 0.0);
+        m.put("overhead-total", 0.0); m.put("mission-total", 0.0);
+        m.put("state", "ACTIVE"); m.put("scandals", 0); m.put("founded-day", town.dayIndex);
+        town.insuranceMutuals.add(m);
+        postEvent("insurance", name + " (" + m.get("kind") + ", director " + directorName
+                + ") charters in " + f.name() + " — premiums in, claims out, no profit taken.");
+        return m;
+    }
+
+    private Map<String, Object> enrollPolicy(FactionsHook.FactionInfo f, Map<String, Object> m,
+                                             String holderId, String holderName, String holderKind, double coverage) {
+        Map<String, Object> pol = new LinkedHashMap<>();
+        pol.put("id", UUID.randomUUID().toString().substring(0, 8));
+        pol.put("mutual-id", m.get("id")); pol.put("faction-id", f.id().toString());
+        pol.put("holder-id", holderId); pol.put("holder-name", holderName); pol.put("holder-kind", holderKind);
+        pol.put("coverage", coverage); pol.put("premium", 0.0);
+        pol.put("state", "ACTIVE"); pol.put("paid-total", 0.0); pol.put("claims", 0);
+        town.insurancePolicies.add(pol);
+        return pol;
+    }
+
+    /** Pay a claim: mutual treasury first, government backstop share of shortfall, partial + scandal if still short. */
+    private double payInsuranceClaim(FactionsHook.FactionInfo f, Map<String, Object> m,
+                                     Map<String, Object> policy, String kind) {
+        double claim = InsuranceMath.claimAmount(kind, numOf(policy, "coverage"));
+        double treasury = numOf(m, "treasury");
+        double shortfall = Math.max(0, claim - treasury);
+        double backstop = 0;
+        if (shortfall > 0) {
+            double want = shortfall * InsuranceMath.backstopShare(f.governmentId());
+            if (want > 0 && factions.treasuryWithdraw(f.id(), want)) backstop = want;
+        }
+        double paid = InsuranceMath.payout(claim, treasury, backstop);
+        m.put("treasury", Math.max(0, treasury + backstop - paid));
+        m.put("claims-paid", ((Number) m.getOrDefault("claims-paid", 0)).intValue() + 1);
+        m.put("claims-total", numOf(m, "claims-total") + paid);
+        m.put("mission-total", numOf(m, "mission-total") + paid);
+        policy.put("claims", ((Number) policy.getOrDefault("claims", 0)).intValue() + 1);
+        // Beneficiary: company treasury, citizen purse, or player Vault.
+        if ("company".equals(policy.get("holder-kind"))) {
+            try { companies.companyTreasuryDeposit(UUID.fromString(strOf(policy, "holder-id")), paid); }
+            catch (RuntimeException ignored) {}
+        } else {
+            NpcRecord r = null;
+            try { r = records.get(UUID.fromString(strOf(policy, "holder-id"))); } catch (RuntimeException ignored) {}
+            if (r != null) r.setPurseBalance(r.purseBalance() + paid);
+            else {
+                try {
+                    var econ = plugin.getServer().getServicesManager()
+                            .getRegistration(net.milkbowl.vault.economy.Economy.class);
+                    if (econ != null) econ.getProvider().depositPlayer(
+                            Bukkit.getOfflinePlayer(UUID.fromString(strOf(policy, "holder-id"))), paid);
+                } catch (RuntimeException ignored) {}
+            }
+        }
+        postEvent("insurance", m.get("name") + " (director " + m.get("director-name") + ") pays "
+                + (long) paid + " coin " + kind + " claim to " + policy.get("holder-name") + " in " + f.name()
+                + (backstop > 0 ? " (government backstop " + (long) backstop + ")" : "") + ".");
+        if (paid < claim) {
+            m.put("scandals", ((Number) m.getOrDefault("scandals", 0)).intValue() + 1);
+            m.put("state", "INSOLVENT");
+            fileLegitimacy(f.id(), -InsuranceMath.insolvencyLegitimacyCost(claim, paid, f.governmentId())
+                    * pressFactor(f, strOf(m, "id")), "Insurance insolvency: " + m.get("name"));
+            postEvent("scandal", m.get("name") + " (director " + m.get("director-name")
+                    + ") cannot cover a " + kind + " claim in " + f.name() + " — paid " + (long) paid
+                    + " of " + (long) claim + ". Insolvency scandal.");
+        }
+        return paid;
+    }
+
+    private Map<String, Object> foundUniversity(FactionsHook.FactionInfo f, String name,
+                                                String rectorId, String rectorName, String trait) {
+        Map<String, Object> u = new LinkedHashMap<>();
+        u.put("id", UUID.randomUUID().toString().substring(0, 8));
+        u.put("name", name); u.put("kind", UniversityMath.universityKind(f.governmentId()));
+        u.put("faction-id", f.id().toString());
+        u.put("rector-id", rectorId); u.put("rector-name", rectorName); u.put("rector-trait", trait);
+        List<String> faculty = new ArrayList<>();
+        for (NpcRecord r : citizensOf(f.id())) {
+            if (faculty.size() >= 3) break;
+            if (r.state() == NpcState.ACTIVE && !isChild(r) && !r.name().equals(rectorName)) faculty.add(r.name());
+        }
+        u.put("faculty", faculty.isEmpty() ? rectorName : String.join(", ", faculty));
+        u.put("faculty-quality", 0.5);
+        u.put("students", ""); u.put("treasury", instCfg("university-found-treasury", 1000));
+        u.put("leaning-gov", UniversityMath.facultyLeaning(f.governmentId()));
+        u.put("research", 0.0); u.put("unrest", 0); u.put("state", "ACTIVE");
+        u.put("founded-day", town.dayIndex); u.put("donors", "");
+        town.universities.add(u);
+        postEvent("university", name + " (" + u.get("kind") + ", rector " + rectorName + ", faculty "
+                + u.get("faculty") + ") charters in " + f.name() + ".");
+        return u;
+    }
+
+    private int enrollStudents(FactionsHook.FactionInfo f, Map<String, Object> u, int maxStudents) {
+        java.util.Set<String> enrolled = new java.util.LinkedHashSet<>();
+        if (!strOf(u, "students").isBlank()) enrolled.addAll(List.of(strOf(u, "students").split(",")));
+        int before = enrolled.size();
+        for (NpcRecord r : citizensOf(f.id())) {
+            if (enrolled.size() >= maxStudents) break;
+            if (r.state() == NpcState.ACTIVE && !isChild(r)) enrolled.add(r.id().toString());
+        }
+        u.put("students", String.join(",", enrolled));
+        return enrolled.size() - before;
+    }
+
+    /** §91: a guild quality-mark local stands in this faction (contract pricing read). */
+    public boolean guildQualityIn(UUID factionId) {
+        for (var local : IndustryData.localsOfFaction(town.unionLocals, factionId.toString()))
+            if (Boolean.TRUE.equals(local.get("quality-mark"))) return true;
+        return false;
+    }
+
+    /**
+     * §91 contract pricing: guild quality mark + contract-preference favour
+     * earn a completion bonus on NPC-mediated contracts, paid host treasury
+     * -> company (conserved, capped by config). Companies' own board price
+     * has no reflective seam; this is the NPCs-side pricing read.
+     */
+    private void contractCompletionBonus(UUID companyId, UUID factionId, double reward, String companyName) {
+        double rate = 0;
+        if (guildQualityIn(factionId)) rate += instCfg("contract-quality-bonus", 0.05);
+        if (((Number) influenceBook(companyId).getOrDefault("contract-pref-until", -1L)).longValue() >= town.dayIndex)
+            rate += instCfg("contract-preference-bonus", 0.10);
+        if (rate <= 0 || reward <= 0) return;
+        double bonus = Math.round(reward * rate * 100.0) / 100.0;
+        if (bonus > 0 && factions.treasuryWithdraw(factionId, bonus)) {
+            companies.companyTreasuryDeposit(companyId, bonus);
+            postEvent("contract", companyName + " earns a " + (long) bonus
+                    + " coin quality/preference bonus on a completed contract.");
+        }
+    }
+
+    private void courtsDaily() {
+        for (var f : factions.allFactions()) {
+            String gov = f.governmentId() == null ? "" : f.governmentId().toLowerCase();
+            int citizens = citizensOf(f.id()).size();
+            // Seat a named judge.
+            if (judgeOf(f.id()) == null && citizens >= (int) instCfg("court-min-citizens", 5)) {
+                NpcRecord judge = namedCitizen(f, null);
+                if (judge != null) {
+                    Map<String, Object> j = new LinkedHashMap<>();
+                    j.put("id", UUID.randomUUID().toString().substring(0, 8));
+                    j.put("faction-id", f.id().toString());
+                    j.put("judge-id", judge.id().toString()); j.put("judge-name", judge.name());
+                    j.put("judge-trait", judge.trait());
+                    j.put("court-kind", CourtMath.courtKind(gov));
+                    j.put("credibility", CourtMath.baseCredibility(gov));
+                    j.put("cases-heard", 0); j.put("state", "ACTIVE");
+                    town.courtJudges.add(j);
+                    postEvent("court", judge.name() + " takes the bench in " + f.name()
+                            + " (" + j.get("court-kind") + ").");
+                }
+            }
+            var judge = judgeOf(f.id());
+            if (judge == null) continue;
+            // Cases from the crime log (theft/smuggling caught today).
+            for (String line : town.crimeLog) {
+                String[] parts = line.split("\\|");
+                if (parts.length < 6) continue;
+                long day;
+                try { day = Long.parseLong(parts[parts.length - 1]); } catch (NumberFormatException e) { continue; }
+                if (day != town.dayIndex || !parts[1].equals("caught")) continue;
+                fileCourtCase(f, "crime", "", parts[2], "", "", f.name(), true,
+                        "crime:" + parts[0] + ":" + parts[2] + ":" + day);
+            }
+            // Antitrust + contract disputes from hosted companies.
+            if (companies.available()) for (var co : companies.allCompanies()) {
+                Map<String, Object> npcBook = town.npcCompanies.get(co.id().toString());
+                boolean hosted = npcBook != null && f.id().toString().equals(String.valueOf(npcBook.get("faction-id")));
+                if (!hosted) { var cf = factions.factionOf(co.ceo()); hosted = cf != null && cf.id().equals(f.id()); }
+                if (!hosted) continue;
+                double power = CompanyInfluenceMath.power(co.treasury(), co.memberCount(), 0, 0);
+                int band = CompanyInfluenceMath.powerBand(power, f.treasuryBalance());
+                if (band >= (int) instCfg("court-antitrust-power-band", 3)
+                        && random.nextDouble() < instCfg("court-case-chance", 0.2))
+                    fileCourtCase(f, "antitrust", co.ceo().toString(), ceoDisplayName(co, npcBook),
+                            co.id().toString(), co.name(), f.name() + " government", false,
+                            "antitrust:" + co.id() + ":" + (town.dayIndex / 30));
+                long unpaidWorkers = records.values().stream()
+                        .filter(r -> r.ownerType() == OwnerType.COMPANY
+                                && r.ownerId().equals(co.id().toString()) && r.unpaidDays() > 0).count();
+                if (unpaidWorkers >= 2 && random.nextDouble() < instCfg("court-case-chance", 0.2))
+                    fileCourtCase(f, "contract-dispute", co.ceo().toString(), ceoDisplayName(co, npcBook),
+                            co.id().toString(), co.name(), "unpaid workers of " + co.name(), true,
+                            "arrears:" + co.id() + ":" + (town.dayIndex / 14));
+            }
+            // Hear due cases + appeals.
+            for (var c : new ArrayList<>(casesOf(f.id()))) {
+                boolean appeal = "APPEALED".equals(c.get("state"));
+                if (!"FILED".equals(c.get("state")) && !appeal) continue;
+                long filed = ((Number) c.getOrDefault("filed-day", town.dayIndex)).longValue();
+                if (town.dayIndex - filed < CourtMath.hearingDelayDays(gov)) continue;
+                judge.put("court-kind", CourtMath.courtKind(gov));
+                judge.put("cases-heard", ((Number) judge.getOrDefault("cases-heard", 0)).intValue() + 1);
+                boolean wasGuilty = "GUILTY".equals(c.get("verdict"));
+                boolean guilty;
+                if (appeal) {
+                    boolean flip = random.nextDouble() < CourtMath.appealFlipChance(gov, numOf(judge, "credibility"));
+                    guilty = flip ? !wasGuilty : wasGuilty;
+                    if (flip && wasGuilty && numOf(c, "fine") > 0 && !strOf(c, "company-id").isBlank()) {
+                        // Refund the fine from faction treasury where it can.
+                        if (factions.treasuryWithdraw(f.id(), numOf(c, "fine")))
+                            try { companies.companyTreasuryDeposit(UUID.fromString(strOf(c, "company-id")), numOf(c, "fine")); }
+                            catch (RuntimeException ignored) {}
+                        c.put("fine", 0.0);
+                    }
+                    postEvent("court", "Appeal in " + f.name() + ": case " + c.get("id") + " (" + c.get("kind")
+                            + " v " + c.get("defendant-name") + ") " + (flip ? "REVERSED" : "upheld")
+                            + " by Judge " + judge.get("judge-name") + ".");
+                } else {
+                    int precedent = 0;
+                    for (var prior : casesOf(f.id())) {
+                        if (prior == c || !"CLOSED".equals(prior.get("state"))) continue;
+                        if (!strOf(c, "kind").equals(prior.get("kind"))) continue;
+                        if (((Number) prior.getOrDefault("precedent-until", -1L)).longValue() < town.dayIndex) continue;
+                        precedent = "GUILTY".equals(prior.get("verdict")) ? 1 : -1;
+                    }
+                    boolean judgeBribed = town.bribes.stream().anyMatch(b ->
+                            "ACTIVE".equals(b.get("state")) && "court-ruling".equals(b.get("favour"))
+                                    && strOf(judge, "judge-name").equals(b.get("official"))
+                                    && strOf(c, "company-id").equals(String.valueOf(b.getOrDefault("company-id", ""))));
+                    double chance = CourtMath.guiltyChance(numOf(c, "evidence"), gov, precedent, judgeBribed,
+                            BribeMath.susceptibility(strOf(judge, "judge-trait")));
+                    guilty = random.nextDouble() < chance;
+                    double fine = 0;
+                    if (guilty) {
+                        fine = CourtMath.fine(strOf(c, "kind"), numOf(c, "evidence"),
+                                instCfg("court-fine-cap", 3000));
+                        boolean paid = false;
+                        if (!strOf(c, "company-id").isBlank()) {
+                            try { paid = companies.companyTreasuryWithdraw(
+                                    UUID.fromString(strOf(c, "company-id")), fine); }
+                            catch (RuntimeException ignored) {}
+                        }
+                        if (!paid && !strOf(c, "defendant-id").isBlank()) {
+                            NpcRecord def = null;
+                            try { def = records.get(UUID.fromString(strOf(c, "defendant-id"))); }
+                            catch (RuntimeException ignored) {}
+                            if (def != null && def.purseBalance() >= fine) {
+                                def.setPurseBalance(def.purseBalance() - fine); paid = true;
+                            }
+                        }
+                        if (paid) factions.treasuryDeposit(f.id(), fine); else fine = 0;
+                        if (justice.available())
+                            justice.recordOffense(f.id(), strOf(c, "defendant-id").isBlank()
+                                            ? strOf(c, "defendant-name") : strOf(c, "defendant-id"),
+                                    strOf(c, "defendant-name"), strOf(c, "kind"));
+                    }
+                    c.put("fine", fine);
+                    fileLegitimacy(f.id(), CourtMath.verdictLegitimacy(gov, guilty, numOf(judge, "credibility"))
+                            * pressFactor(f, f.id().toString()),
+                            "Verdict in " + f.name() + ": " + c.get("kind") + " v " + c.get("defendant-name"));
+                    postEvent("court", "Judge " + judge.get("judge-name") + " (" + judge.get("court-kind")
+                            + ") rules in " + f.name() + ": " + c.get("kind") + " v " + c.get("defendant-name")
+                            + (strOf(c, "company").isBlank() ? "" : " of " + c.get("company"))
+                            + " — " + (guilty ? "GUILTY" + (fine > 0 ? ", fine " + (long) fine : "") : "NOT GUILTY")
+                            + (precedent != 0 ? " (precedent binds)" : "") + ".");
+                }
+                c.put("verdict", guilty ? "GUILTY" : "NOT GUILTY");
+                c.put("state", "CLOSED"); c.put("heard-day", town.dayIndex);
+                c.put("precedent-until", town.dayIndex + (long) instCfg("court-precedent-days", 90));
+            }
+        }
+    }
+
+    private void insuranceDaily() {
+        for (var f : factions.allFactions()) {
+            String gov = f.governmentId() == null ? "" : f.governmentId().toLowerCase();
+            int citizens = citizensOf(f.id()).size();
+            var m = mutualOf(f.id());
+            if (m == null && citizens >= (int) instCfg("insurance-min-citizens", 5)) {
+                NpcRecord director = namedCitizen(f, null);
+                if (director != null)
+                    m = foundMutual(f, f.name() + " Mutual", director.id().toString(), director.name(), director.trait());
+            }
+            if (m == null) continue;
+            // Staff wages are overhead (non-profit staff/claims model).
+            double wages = ((Number) m.getOrDefault("staff", 2)).intValue()
+                    * instCfg("insurance-staff-wage", 10);
+            if (numOf(m, "treasury") >= wages) {
+                m.put("treasury", numOf(m, "treasury") - wages);
+                m.put("overhead-total", numOf(m, "overhead-total") + wages);
+                m.put("staff-wages-total", numOf(m, "staff-wages-total") + wages);
+            }
+            // Auto-enroll hosted companies + citizens.
+            if (companies.available()) for (var co : companies.allCompanies()) {
+                Map<String, Object> npcBook = town.npcCompanies.get(co.id().toString());
+                boolean hosted = npcBook != null && f.id().toString().equals(String.valueOf(npcBook.get("faction-id")));
+                if (!hosted) { var cf = factions.factionOf(co.ceo()); hosted = cf != null && cf.id().equals(f.id()); }
+                if (!hosted || co.treasury() < instCfg("insurance-enroll-threshold", 2000)) continue;
+                if (policiesOf(f.id()).stream().noneMatch(x -> co.id().toString().equals(x.get("holder-id"))))
+                    enrollPolicy(f, m, co.id().toString(), co.name(), "company",
+                            instCfg("insurance-company-coverage", 10000));
+            }
+            for (NpcRecord r : citizensOf(f.id())) {
+                if (policiesOf(f.id()).size() >= 20) break;
+                if (r.state() == NpcState.ACTIVE && !isChild(r) && r.purseBalance() > 200
+                        && policiesOf(f.id()).stream().noneMatch(x -> r.id().toString().equals(x.get("holder-id"))))
+                    enrollPolicy(f, m, r.id().toString(), r.name(), "citizen",
+                            instCfg("insurance-citizen-coverage", 2000));
+            }
+            // Premiums, risk-priced (lobbying/coup exposure in the price).
+            boolean playerFaction = !phase9.isNpcFaction(f.id().toString());
+            var entry = sympathyEntry(f, playerFaction);
+            double danger = Math.min(1.0, (entry.civilWarWith != null && !entry.civilWarWith.isBlank() ? 0.5 : 0)
+                    + (town.plague.containsKey(f.id().toString()) ? 0.3 : 0));
+            for (var pol : new ArrayList<>(policiesOf(f.id()))) {
+                double risk = 0.3;
+                if ("company".equals(pol.get("holder-kind"))) {
+                    try {
+                        var book = influenceBook(UUID.fromString(strOf(pol, "holder-id")));
+                        risk = InsuranceMath.companyRisk(
+                                ((Number) book.getOrDefault("scandals", 0)).intValue(),
+                                ((Number) book.getOrDefault("seizure-risk", 0)).doubleValue(),
+                                ((Number) book.getOrDefault("last-spend", 0)).doubleValue(),
+                                Boolean.TRUE.equals(book.get("coup-opt-in")) || entry.supportFunding > 0, danger);
+                    } catch (RuntimeException ignored) {}
+                } else risk = 0.2 + danger * 0.3;
+                double premium = InsuranceMath.premium(numOf(pol, "coverage"), risk,
+                        instCfg("insurance-premium-rate", 0.002));
+                pol.put("premium", premium);
+                boolean paid = false;
+                if ("company".equals(pol.get("holder-kind"))) {
+                    try { paid = companies.companyTreasuryWithdraw(UUID.fromString(strOf(pol, "holder-id")), premium); }
+                    catch (RuntimeException ignored) {}
+                } else {
+                    NpcRecord r = null;
+                    try { r = records.get(UUID.fromString(strOf(pol, "holder-id"))); } catch (RuntimeException ignored) {}
+                    if (r != null && r.purseBalance() >= premium) { r.setPurseBalance(r.purseBalance() - premium); paid = true; }
+                    else if (gov.equals("collective") && factions.treasuryWithdraw(f.id(), premium)) paid = true; // universal pool
+                }
+                if (paid) {
+                    m.put("treasury", numOf(m, "treasury") + premium);
+                    m.put("premiums-total", numOf(m, "premiums-total") + premium);
+                    pol.put("paid-total", numOf(pol, "paid-total") + premium);
+                } else pol.put("state", "LAPSED");
+            }
+            // Claims: wage arrears, collapse, war/disaster/death rolls.
+            for (var pol : new ArrayList<>(policiesOf(f.id()))) {
+                if (!"company".equals(pol.get("holder-kind"))) continue;
+                var workers = records.values().stream()
+                        .filter(r -> r.ownerType() == OwnerType.COMPANY
+                                && r.ownerId().equals(strOf(pol, "holder-id")) && r.unpaidDays() > 0).toList();
+                Map<String, Object> npcBook = town.npcCompanies.get(strOf(pol, "holder-id"));
+                boolean collapsed = npcBook != null && !"ACTIVE".equals(npcBook.get("state"));
+                if (collapsed) {
+                    payInsuranceClaim(f, m, pol, "collapse");
+                    pol.put("state", "LAPSED");
+                } else if (workers.size() >= 2) {
+                    double paid = payInsuranceClaim(f, m, pol, "wage-arrears");
+                    if (paid > 0 && !workers.isEmpty()) {
+                        double each = paid / workers.size();
+                        for (NpcRecord w : workers) {
+                            w.setPurseBalance(w.purseBalance() + each);
+                            w.setUnpaidDays(0);
+                        }
+                        postEvent("insurance", m.get("name") + " covers wage arrears at " + pol.get("holder-name")
+                                + " — " + workers.size() + " workers paid in " + f.name() + ".");
+                    }
+                }
+            }
+            if (!policiesOf(f.id()).isEmpty() && random.nextDouble() < instCfg("insurance-claim-chance", 0.15)) {
+                String kind = entry.civilWarWith != null && !entry.civilWarWith.isBlank() ? "war"
+                        : town.plague.containsKey(f.id().toString()) ? "disaster"
+                        : random.nextBoolean() ? "death" : "disaster";
+                var pols = policiesOf(f.id());
+                payInsuranceClaim(f, m, pols.get(random.nextInt(pols.size())), kind);
+            }
+            // Director extraction + ratio audit (fraud rails; audit quality from research).
+            double ratio = NonprofitMath.missionRatio(numOf(m, "mission-total"), numOf(m, "overhead-total"));
+            int band = NonprofitMath.ratioBand(ratio, infCfg("nonprofit-ratio-healthy", 0.7),
+                    infCfg("nonprofit-ratio-review", 0.5));
+            boolean espAttention = records.values().stream().anyMatch(r -> r.isAgent()
+                    && f.id().toString().equals(r.coverTarget()));
+            if (numOf(m, "treasury") > 3000
+                    && random.nextDouble() < BribeMath.susceptibility(strOf(m, "director-trait")) * 0.1) {
+                double slice = numOf(m, "treasury") * 0.05;
+                m.put("treasury", numOf(m, "treasury") - slice);
+                m.put("overhead-total", numOf(m, "overhead-total") + slice);
+                NpcRecord dir = null;
+                try { dir = records.get(UUID.fromString(strOf(m, "director-id"))); } catch (RuntimeException ignored) {}
+                if (dir != null) dir.setPurseBalance(dir.purseBalance() + slice);
+            }
+            if (band < 2 && numOf(m, "overhead-total") > 0
+                    && random.nextDouble() < InsuranceMath.fraudDiscoveryChance(gov, auditQualityOf(f.id()), espAttention)) {
+                m.put("scandals", ((Number) m.getOrDefault("scandals", 0)).intValue() + 1);
+                postEvent("scandal", m.get("name") + " (director " + m.get("director-name")
+                        + ") fails its mutual ratio audit in " + f.name() + " — extraction suspected.");
+                fileLegitimacy(f.id(), -3.0, "Insurance fraud scandal: " + m.get("name"));
+                fileCourtCase(f, "fraud", strOf(m, "director-id"), strOf(m, "director-name"),
+                        "", strOf(m, "name"), f.name() + " policyholders", true,
+                        "insurance-fraud:" + m.get("id") + ":" + town.dayIndex);
+                if (band == 0) m.put("state", "INSOLVENT");
+            }
+            if ("INSOLVENT".equals(m.get("state")) && numOf(m, "treasury") > 1000) m.put("state", "ACTIVE");
+        }
+    }
+
+    private void universitiesDaily() {
+        for (var f : factions.allFactions()) {
+            String gov = f.governmentId() == null ? "" : f.governmentId().toLowerCase();
+            int citizens = citizensOf(f.id()).size();
+            var u = universityOf(f.id());
+            if (u == null && citizens >= (int) instCfg("university-min-citizens", 8)) {
+                NpcRecord rector = namedCitizen(f, null);
+                if (rector != null)
+                    u = foundUniversity(f, f.name() + " " + UniversityMath.universityKind(gov),
+                            rector.id().toString(), rector.name(), rector.trait());
+            }
+            if (u == null) continue;
+            enrollStudents(f, u, (int) instCfg("university-max-students", 20));
+            List<NpcRecord> students = new ArrayList<>();
+            if (!strOf(u, "students").isBlank())
+                for (String id : strOf(u, "students").split(",")) {
+                    try { NpcRecord r = records.get(UUID.fromString(id)); if (r != null) students.add(r); }
+                    catch (RuntimeException ignored) {}
+                }
+            // Tuition + state grant funding by type.
+            double tuition = instCfg("university-tuition", 5);
+            for (NpcRecord s : students)
+                if (s.purseBalance() >= tuition) {
+                    s.setPurseBalance(s.purseBalance() - tuition);
+                    u.put("treasury", numOf(u, "treasury") + tuition);
+                }
+            double grant = UniversityMath.stateGrant(gov, students.size(),
+                    instCfg("university-grant-per-student", 5), instCfg("university-grant-cap", 300));
+            if (grant > 0 && factions.treasuryWithdraw(f.id(), grant))
+                u.put("treasury", numOf(u, "treasury") + grant);
+            // Skill growth on the existing education rail.
+            double gain = UniversityMath.studentGain(gov, numOf(u, "faculty-quality"),
+                    instCfg("university-student-gain", 1.0));
+            for (NpcRecord s : students) s.setEducation(Math.min(100, s.education() + gain));
+            // Research outputs: audit quality, press credibility, efficiency via education.
+            double research = UniversityMath.researchOutput(students.size(), numOf(u, "faculty-quality"),
+                    numOf(u, "treasury"));
+            u.put("research", research);
+            double tick = UniversityMath.pressCredibilityTick(research);
+            if (tick > 0) for (var o : outletsOf(f.id()))
+                o.put("credibility", Math.min(1.0, numOf(o, "credibility") + tick));
+            // Ideology incubation toward faculty leaning.
+            boolean playerFaction = !phase9.isNpcFaction(f.id().toString());
+            var entry = sympathyEntry(f, playerFaction);
+            double drift = UniversityMath.incubationDrift(students.size(), citizens,
+                    instCfg("university-incubation-cap", 0.3));
+            if (drift > 0 && !strOf(u, "leaning-gov").isBlank())
+                entry.sympathy = IdeologyPressure.applyDrift(entry.sympathy, strOf(u, "leaning-gov"), drift);
+            // Campus unrest feeds parties (§15).
+            long suffering = citizensOf(f.id()).stream().filter(r -> r.unpaidDays() > 0).count();
+            double sufferingShare = citizens == 0 ? 0 : (double) suffering / citizens;
+            if (random.nextDouble() < UniversityMath.unrestChance(students.size(), sufferingShare, gov,
+                    strOf(u, "leaning-gov"))) {
+                u.put("unrest", ((Number) u.getOrDefault("unrest", 0)).intValue() + 1);
+                var parties = partiesOf(f.id()).stream().filter(p -> "ACTIVE".equals(p.get("state"))).toList();
+                if (!parties.isEmpty()) {
+                    var party = parties.get(random.nextInt(parties.size()));
+                    party.put("membership", ((Number) party.getOrDefault("membership", 0)).intValue() + students.size());
+                    postEvent("university", "Campus unrest at " + u.get("name") + " (rector " + u.get("rector-name")
+                            + ") in " + f.name() + " — students swell " + party.get("name")
+                            + " (leader " + party.get("leader-name") + ").");
+                } else {
+                    entry.sympathy = IdeologyPressure.applyDrift(entry.sympathy, strOf(u, "leaning-gov"), 1.0);
+                    postEvent("university", "Campus unrest at " + u.get("name") + " (rector " + u.get("rector-name")
+                            + ") in " + f.name() + " — students march for " + u.get("leaning-gov") + ".");
                 }
             }
         }
@@ -12236,6 +13139,19 @@ public final class NpcManager implements Listener {
                 changeLeader(entry, f, "the " + PoliticsMath.successionMechanism(f.governmentId()) + " chose a new leader");
                 // The ballot's winning option IS the winning persona — the citizens' choice, not a dice roll.
                 try { entry.persona = PoliticsMath.Persona.valueOf(winner).name(); } catch (IllegalArgumentException ignored) {}
+                // §91: a party candidate won the ballot line — named, party boosted, sympathy drifts.
+                for (var party : partiesOf(f.id())) {
+                    String candidate = strOf(party, "candidate").isBlank()
+                            ? strOf(party, "leader-name") : strOf(party, "candidate");
+                    if (winner.equals(candidate + " (" + party.get("name") + ")")) {
+                        entry.leaderName = candidate;
+                        party.put("membership", ((Number) party.getOrDefault("membership", 0)).intValue() + 5);
+                        entry.sympathy = IdeologyPressure.applyDrift(entry.sympathy,
+                                strOf(party, "platform-gov"), 2.0);
+                        postEvent("party", candidate + " of " + party.get("name") + " WINS the leadership ballot in "
+                                + f.name() + " — the party candidate takes the seat.");
+                    }
+                }
             }
             case "ALLIANCE" -> {
                 // winner format: "APPROVE <factionId>" / "REJECT <factionId>"
@@ -12437,10 +13353,31 @@ public final class NpcManager implements Listener {
                     // Candidates: the incumbent persona vs a challenger persona.
                     String challenger = PoliticsMath.personaForRoll(random.nextInt(6)).name();
                     if (challenger.equals(entry.persona)) challenger = PoliticsMath.personaForRoll(random.nextInt(6)).name();
-                    List<String> opts = List.of(entry.persona.isBlank() ? "INCUMBENT" : entry.persona, challenger);
+                    List<String> opts = new ArrayList<>(List.of(entry.persona.isBlank() ? "INCUMBENT" : entry.persona, challenger));
+                    // §91 fold-in: active parties put their candidate on the ballot line.
+                    Map<String, Integer> blocs = new LinkedHashMap<>();
+                    int citizenCount = Math.max(1, citizens.size());
+                    int partyVotes = 0;
+                    for (var party : partiesOf(f.id())) {
+                        if (!"ACTIVE".equals(party.get("state"))) continue;
+                        String candidate = strOf(party, "candidate").isBlank()
+                                ? strOf(party, "leader-name") : strOf(party, "candidate");
+                        if (candidate.isBlank()) continue;
+                        String option = candidate + " (" + party.get("name") + ")";
+                        if (opts.contains(option)) continue;
+                        opts.add(option);
+                        double share = IdeologyPressure.shareOf(entry.sympathy, strOf(party, "platform-gov"));
+                        int votes = (int) Math.round(citizenCount * Math.min(0.6, share / 100.0));
+                        blocs.put(option, votes);
+                        partyVotes += votes;
+                    }
+                    int rest = Math.max(0, citizenCount - partyVotes);
+                    blocs.put(opts.get(0), (int) Math.round(rest * (leaderDead || disgraced ? 0.3 : 0.55)));
+                    blocs.put(opts.get(1), rest - blocs.get(opts.get(0)));
                     openBallot(entry, f, "ELECTION",
-                            "Leadership of " + f.name() + " (" + why + "): keep " + entry.leaderName + " (" + opts.get(0) + ") or elect a " + challenger + " council?",
-                            opts, "", blocsForOptions(opts, citizens.size(), leaderDead || disgraced ? 0.3 : 0.55, entry));
+                            "Leadership of " + f.name() + " (" + why + "): keep " + entry.leaderName + " (" + opts.get(0) + "), elect a " + challenger + " council"
+                                    + (opts.size() > 2 ? ", or a party candidate (" + String.join(", ", opts.subList(2, opts.size())) + ")" : "") + "?",
+                            opts, "", blocs);
                     entry.lastLeadershipDay = town.dayIndex; // the vote itself is the scheduled event; the change applies at close
                     return;
                 }

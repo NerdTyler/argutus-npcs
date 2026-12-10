@@ -1021,3 +1021,34 @@ institutions:
   party-absorb-chance: 0.15      # daily NPC absorb chance per opposition party (Collective)
   party-lobby-pocket-cap: 0.4    # max share of party-routed lobbying the leader pockets
   party-pocket-expose-chance: 0.1 # chance pocketing is exposed (party scandal)
+  # §91 institutions wave 2 (1.5.54): courts §16, insurance §17, universities §18.
+  court-min-citizens: 5          # citizens before a judge takes the bench
+  court-precedent-days: 90       # precedent binds similar cases this many days (a season)
+  court-fine-cap: 3000           # max fine on a guilty verdict, coin
+  court-appeal-fee: 200          # appeal fee, coin (to faction treasury)
+  court-antitrust-power-band: 3  # company power band that draws antitrust cases
+  court-case-chance: 0.2         # daily chance an eligible antitrust/arrears case files
+  insurance-min-citizens: 5      # citizens before a mutual charters
+  insurance-found-treasury: 1000 # mutual founding treasury (charter endowment)
+  insurance-company-coverage: 10000 # company policy coverage, coin
+  insurance-citizen-coverage: 2000  # citizen policy coverage, coin
+  insurance-premium-rate: 0.002  # daily premium base rate x coverage x risk factor
+  insurance-claim-rate: 0.01     # expected daily claims rate for solvency math
+  insurance-reserve-season-days: 30 # reserve horizon for solvency ratio
+  insurance-min-reserve-ratio: 1.0  # reserve ratio at/above = solvent
+  insurance-staff-wage: 10       # daily wage per mutual staff member (overhead)
+  insurance-enroll-threshold: 2000 # company treasury to auto-enroll
+  insurance-claim-chance: 0.15   # daily war/disaster/death claim roll per mutual
+  university-min-citizens: 8     # citizens before a university charters
+  university-found-treasury: 1000 # university founding treasury
+  university-found-cost: 1000    # player founding cost, coin (becomes treasury)
+  university-tuition: 5          # daily tuition per student from purse, coin
+  university-grant-per-student: 5 # daily state grant per student before gov multiplier
+  university-grant-cap: 300      # daily state grant cap, coin
+  university-student-gain: 1.0   # base daily education gain per student
+  university-incubation-cap: 0.3 # max daily sympathy drift from ideology incubation
+  university-max-students: 20    # enrolled student cap
+  university-endowment-threshold: 2000 # endowed chair amount that shifts faculty leaning
+  nonprofit-staff-wage: 10       # daily wage per non-profit staff member (overhead)
+  contract-quality-bonus: 0.05   # guild quality-mark contract completion bonus fraction
+  contract-preference-bonus: 0.10 # contract-preference favour completion bonus fraction

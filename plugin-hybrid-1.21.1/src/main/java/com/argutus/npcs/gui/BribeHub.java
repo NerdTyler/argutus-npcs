@@ -60,6 +60,9 @@ public final class BribeHub implements Listener {
         i.setItem(22, item(Material.BREAD, "§aNon-profits", "§8act:nonprofits", "§7Missions, directors, ratios"));
         i.setItem(24, item(Material.WRITABLE_BOOK, "§fPress", "§8act:press", "§7Outlets, editors, reach x credibility"));
         i.setItem(25, item(Material.RED_BANNER, "§dPolitical parties", "§8act:parties", "§7Platforms, leaders, campaigns"));
+        i.setItem(18, item(Material.IRON_BARS, "§fCourts", "§8act:courts", "§7Judges, cases, precedent, appeals"));
+        i.setItem(19, item(Material.SHIELD, "§aInsurance", "§8act:insurance", "§7Mutuals, premiums, claims, solvency"));
+        i.setItem(21, item(Material.ENCHANTING_TABLE, "§bUniversities", "§8act:universities", "§7Rectors, students, research, unrest"));
         if (backToHub != null) i.setItem(26, item(Material.BARRIER, "§cBack", "§8act:back"));
         p.openInventory(i);
     }
@@ -148,6 +151,26 @@ public final class BribeHub implements Listener {
                     "§7Company buys, editor retained — /npc press buy <outlet>"));
             i.setItem(49, item(Material.IRON_BARS, "§eCensor underground (leader)", "§8act:press-censor",
                     "§7Where the government allows — /npc press censor <outlet>"));
+        }
+        if (title.equals("Courts")) {
+            i.setItem(45, item(Material.BELL, "§eAppeal top closed case", "§8act:court-appeal",
+                    "§7Same call as /npc court appeal <caseId>"));
+            i.setItem(47, item(Material.IRON_BARS, "§eRemove judge (leader)", "§8act:court-remove",
+                    "§7Republic independence refuses — /npc court remove-judge"));
+        }
+        if (title.equals("Insurance")) {
+            i.setItem(45, item(Material.GOLD_NUGGET, "§eEnroll my company", "§8act:insurance-enroll",
+                    "§7Same call as /npc insurance enroll-company"));
+            i.setItem(47, item(Material.GOLD_INGOT, "§eDonate 100", "§8act:insurance-donate",
+                    "§7Same call as /npc insurance donate 100"));
+            i.setItem(49, item(Material.SHIELD, "§eClaim wage-arrears", "§8act:insurance-claim",
+                    "§7Same call as /npc insurance claim wage-arrears"));
+        }
+        if (title.equals("Universities")) {
+            i.setItem(45, item(Material.GOLD_NUGGET, "§eDonate 100", "§8act:university-donate",
+                    "§7Same call as /npc university donate 100"));
+            i.setItem(47, item(Material.WRITABLE_BOOK, "§eOpen enrolment", "§8act:university-enroll",
+                    "§7Same call as /npc university enroll"));
         }
         if (title.equals("Parties")) {
             i.setItem(45, item(Material.GOLD_NUGGET, "§eDonate 100 (top party)", "§8act:party-donate",
@@ -243,6 +266,52 @@ public final class BribeHub implements Listener {
                 };
                 p.sendMessage(err == null ? "Done: " + top + "." : err);
                 openLines(p, "Parties", manager.partyLines(f), false);
+            }
+            case "courts" -> {
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                openLines(p, "Courts", f == null ? List.of("You are in no faction.") : manager.courtLines(f), false);
+            }
+            case "insurance" -> {
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                openLines(p, "Insurance", f == null ? List.of("You are in no faction.") : manager.insuranceLines(f), false);
+            }
+            case "universities" -> {
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                openLines(p, "Universities", f == null ? List.of("You are in no faction.") : manager.universityLines(f), false);
+            }
+            case "court-appeal", "court-remove" -> {
+                String err;
+                if (act.equals("court-remove")) err = manager.courtAct(p, "remove-judge", "");
+                else {
+                    var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                    String top = null;
+                    if (f != null) for (var c : manager.town().courtCases)
+                        if (f.id().toString().equals(c.get("faction-id")) && "CLOSED".equals(c.get("state"))) {
+                            top = String.valueOf(c.get("id")); break;
+                        }
+                    err = top == null ? "No closed case to appeal." : manager.courtAct(p, "appeal", top);
+                }
+                p.sendMessage(err == null ? "Done." : err);
+                var f2 = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                if (f2 != null) openLines(p, "Courts", manager.courtLines(f2), false);
+            }
+            case "insurance-enroll", "insurance-donate", "insurance-claim" -> {
+                String err = switch (act) {
+                    case "insurance-enroll" -> manager.insuranceAct(p, "enroll-company", "", 0);
+                    case "insurance-donate" -> manager.insuranceAct(p, "donate", "", 100);
+                    default -> manager.insuranceAct(p, "claim", "wage-arrears", 0);
+                };
+                p.sendMessage(err == null ? "Done." : err);
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                if (f != null) openLines(p, "Insurance", manager.insuranceLines(f), false);
+            }
+            case "university-donate", "university-enroll" -> {
+                String err = act.equals("university-donate")
+                        ? manager.universityAct(p, "donate", "", 100)
+                        : manager.universityAct(p, "enroll", "", 0);
+                p.sendMessage(err == null ? "Done." : err);
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                if (f != null) openLines(p, "Universities", manager.universityLines(f), false);
             }
             case "nonprofits" -> {
                 var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
