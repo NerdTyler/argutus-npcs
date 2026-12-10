@@ -14176,3 +14176,104 @@ discovery). Institutions (design §§13–21: press, unions/guilds,
 parties, courts, insurance, universities, shareholders/takeovers,
 tariffs/embargoes, whistleblowers) are 1.5.52+ waves, checkpointed
 separately — not in this build.
+
+## 90. Institutions wave 1 (NPCs 1.5.53 / 1.5.53-hybrid1, 2026-12-10 — Tyler: "start it all")
+
+Design §§13–15. Pure math: `PressMath`, `UnionGuildMath`, `PartyMath`
+(tested). Books (additive, TownStore): `press-outlets`,
+`political-parties`; §57 union locals gain leader/wage-floor/
+endorsement/quality-mark/underground/lockout fields. Daily beat
+`institutionsDaily` runs inside the §89 beat. Editors, union leaders
+and party leaders are private officials in `/bribe officials` (§9
+rails; new favours `press-burial`, `union-stand-down`,
+`party-endorsement`). Politics panel (`influenceLines`) carries press,
+union and party lines. GUI + text parity: `/npc press|party` +
+BribeHub Press/Parties panels; `/union leaders|bargain|endorse|
+lockout|guild-entry` + UnionHub leader lore/bargain button.
+
+### 90.1 Press (§13)
+Outlets are organizations: company/state/church/underground/party/
+workers, named editor, owner, reach, credibility, treasury. Native
+organs charter automatically (Fascist/Junta/Monarchy/Feudal/
+Technocracy/Warband gazette, Collective workers' paper, Theocracy
+approved bulletin), a church bulletin per church charity arm, a
+company paper for companies over `press-company-paper-threshold`
+(barred-involvement Republics refuse company papers — §8 applies),
+underground pamphlets where censorship is active (Fascist/Junta/
+Theocracy) or always under Anarchist pamphlet wars. Amplification:
+reach × credibility scales scandal legitimacy cost, lobbying/support
+sympathy + legitimacy, relief legitimacy, and censorship/ban costs;
+independent weight boosts to `press-max-boost`, a rival-owned paper
+counts `press-rival-factor`× ("hits twice"), the subject's own paper
+buries (factor shrinks, burial counter rises — espionage DOCUMENTS
+reports prove burials and cut credibility). Censorship by type:
+Republic cannot censor, Anarchist cannot, Fascist/Junta censor all
+but the state gazette, Theocracy censors underground/party (heresy),
+Monarchy/Feudal underground only; censorship costs legitimacy and
+raises underground credibility. Oligarchy buys editors instead
+(credibility falls). Advertising is a company spend into outlet
+treasury with a capped sympathy tick toward the company's preferred
+government, editor named. Outlets are buyable by companies (editor
+retained); upkeep, reach drift and credibility decay run daily.
+
+### 90.2 Unions & guilds (§14)
+Over the §57 locals (premium/dues/strike arithmetic unchanged):
+named leaders backfilled from members; weekly wage bargaining tables
+a demanded floor % (arrears/membership raise it, contentment lowers
+it) — employer accepts when affordable or a strike would cost more,
+agreed floor raises the effective premium %; refusal leaves
+arrears/strike theater. Coordinated strikes: at
+`union-coordinated-strike-share` of a faction's locals striking, the
+rest walk out (strike-legal modes only). Endorsement follows
+contentment (arrears → challenger, settled → incumbent) with a capped
+sympathy tick, change-only. Guilds (GUILD/CHARTERED modes): quality
+mark when contented/arrears-free/enough members (contract-preference
+flag + entry-fee premium), apprenticeship education growth for
+members, craft-monopoly entry fee to the fund. Per-government
+treatment table in `UnionGuildMath.treatment` (Collective absorbed,
+Junta banned, Fascist syndicate, Republic protected, Oligarchy
+bribed, Feudal/Monarchy chartered, Anarchist syndicate-free);
+suppressed locals under ban/syndicate organize underground (named
+leader, annals). Counterplay: settle/raise wages, bribe the leader
+(§9, `union-stand-down`), lockout (production stops, grievance
+sympathy to the challenger, timed), relocate/exit existing; government
+acts via §89.7 tools + recognition state in the treatment table.
+
+### 90.3 Political parties (§15)
+A movement at `party-formation-threshold` sympathy formalizes: named
+leader, treasury, platform government, membership from share,
+candidate = leader. Initial state by type: BANNED under
+Fascist/Junta/Theocracy opposition, ABSORBED under Collective, else
+ACTIVE. Player-founded parties (`/npc party found <gov> <name...>`,
+cost becomes treasury). Donations player/company, named, honour or
+scandal by government/state (banned-party gifts scandal the party).
+Daily campaign spend-vs-spend toward the platform, published through
+the press factor; parties over `party-paper-threshold` found their
+own paper. Ban (Fascist/Junta/Theocracy/Monarchy/Feudal), absorb
+(Collective, treasury to pool), buy (company, leader retained,
+scandal), split on scandal (splinter party, treasury share by
+`PartyMath.splitShare`). Lobbying may target a party
+(`/npc influence party <name>`): spend routes to party treasury at a
+1.25× sympathy multiplier, leader pockets a susceptibility-scaled
+slice (conserved to leader purse/party treasury; exposure rolls add
+party scandals). Party power = treasury + members + sympathy (§7
+shape).
+
+### 90.4 Folded-in §89 limitations
+Espionage bribe-ledger peek: DOCUMENTS reports now name active
+bribes in the target faction (payer/CEO → official, favour) and prove
+press burials (credibility cost, counter cleared); bribe discovery
+gets espionage attention when a foreign agent is resident. Climate
+preference now reads live Companies config overrides reflectively
+(`ArgutusCompanies` config `climate.<gov>.<key>`: charter-required,
+tax-rate, upkeep-subsidy, contract-rate, tribute-per-claim,
+claim-cost-factor, faith-premium, crew-amp, seizures-allowed) over
+the SPEC defaults. Still open (named, not dropped): six ledger-only
+bribe favours (charter/contract-preference/audit-pass/
+referendum-timing/rival-investigated/relocate), non-profit
+staff/claims, exit sympathy shock, church tithe source. Institutions
+§§16–21 remain later waves.
+
+### 90.5 Config + tests
+All defaults under `institutions:` in config.yml (documented inline;
+listed in the 1.5.53 checkpoint). No locked numbers changed.

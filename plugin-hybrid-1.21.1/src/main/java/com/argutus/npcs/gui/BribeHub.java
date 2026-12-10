@@ -58,6 +58,8 @@ public final class BribeHub implements Listener {
         i.setItem(16, item(Material.BOOK, "§eYour ledger", "§8act:ledger", "§7Active favours, bribes paid, scandals"));
         i.setItem(20, item(Material.COMPASS, "§bCompany influence", "§8act:influence", "§7Lobbying, legitimacy, policy"));
         i.setItem(22, item(Material.BREAD, "§aNon-profits", "§8act:nonprofits", "§7Missions, directors, ratios"));
+        i.setItem(24, item(Material.WRITABLE_BOOK, "§fPress", "§8act:press", "§7Outlets, editors, reach x credibility"));
+        i.setItem(25, item(Material.RED_BANNER, "§dPolitical parties", "§8act:parties", "§7Platforms, leaders, campaigns"));
         if (backToHub != null) i.setItem(26, item(Material.BARRIER, "§cBack", "§8act:back"));
         p.openInventory(i);
     }
@@ -139,6 +141,22 @@ public final class BribeHub implements Listener {
             i.setItem(49, item(Material.BELL, "§ePropose Republic policy ballot", "§8act:policy",
                     "§7Leader only; the ballot decides, never a decree"));
         }
+        if (title.equals("Press")) {
+            i.setItem(45, item(Material.GOLD_NUGGET, "§eAdvertise 100 (top outlet)", "§8act:press-advertise",
+                    "§7Same call as /npc press advertise 100 <outlet>"));
+            i.setItem(47, item(Material.GOLD_INGOT, "§eBuy top outlet", "§8act:press-buy",
+                    "§7Company buys, editor retained — /npc press buy <outlet>"));
+            i.setItem(49, item(Material.IRON_BARS, "§eCensor underground (leader)", "§8act:press-censor",
+                    "§7Where the government allows — /npc press censor <outlet>"));
+        }
+        if (title.equals("Parties")) {
+            i.setItem(45, item(Material.GOLD_NUGGET, "§eDonate 100 (top party)", "§8act:party-donate",
+                    "§7Same call as /npc party donate 100 <party>"));
+            i.setItem(47, item(Material.BELL, "§eCampaign (top party)", "§8act:party-campaign",
+                    "§7Party leader/faction leader — /npc party campaign <party>"));
+            i.setItem(49, item(Material.IRON_BARS, "§eBan top party (leader)", "§8act:party-ban",
+                    "§7Where the government allows — /npc party ban <party>"));
+        }
         i.setItem(53, item(Material.BARRIER, "§cBack", "§8act:main"));
         p.openInventory(i);
     }
@@ -184,6 +202,47 @@ public final class BribeHub implements Listener {
             case "influence" -> {
                 var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
                 openLines(p, "Influence", f == null ? List.of("You are in no faction.") : manager.influenceLines(f), true);
+            }
+            case "press" -> {
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                openLines(p, "Press", f == null ? List.of("You are in no faction.") : manager.pressLines(f), false);
+            }
+            case "parties" -> {
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                openLines(p, "Parties", f == null ? List.of("You are in no faction.") : manager.partyLines(f), false);
+            }
+            case "press-advertise", "press-buy", "press-censor" -> {
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                String top = null;
+                if (f != null) for (var o : manager.town().pressOutlets)
+                    if (f.id().toString().equals(o.get("faction-id")) && !"CLOSED".equals(o.get("state"))) {
+                        if (act.equals("press-censor") && !"underground".equals(o.get("kind"))) continue;
+                        top = String.valueOf(o.get("name")); break;
+                    }
+                if (top == null) { p.sendMessage("No outlet here for that act."); break; }
+                String err = switch (act) {
+                    case "press-advertise" -> manager.pressAdvertise(p, 100, top);
+                    case "press-buy" -> manager.pressBuy(p, top);
+                    default -> manager.pressCensor(p, top, true);
+                };
+                p.sendMessage(err == null ? "Done: " + top + "." : err);
+                openLines(p, "Press", manager.pressLines(f), false);
+            }
+            case "party-donate", "party-campaign", "party-ban" -> {
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                String top = null;
+                if (f != null) for (var x : manager.town().politicalParties)
+                    if (f.id().toString().equals(x.get("faction-id")) && "ACTIVE".equals(x.get("state"))) {
+                        top = String.valueOf(x.get("name")); break;
+                    }
+                if (top == null) { p.sendMessage("No active party here."); break; }
+                String err = switch (act) {
+                    case "party-donate" -> manager.partyDonate(p, 100, top, false);
+                    case "party-campaign" -> manager.partyAct(p, "campaign", top);
+                    default -> manager.partyAct(p, "ban", top);
+                };
+                p.sendMessage(err == null ? "Done: " + top + "." : err);
+                openLines(p, "Parties", manager.partyLines(f), false);
             }
             case "nonprofits" -> {
                 var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;

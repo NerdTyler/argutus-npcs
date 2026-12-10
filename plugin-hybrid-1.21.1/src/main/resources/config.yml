@@ -978,3 +978,46 @@ influence:
   nonprofit-suffering-share: 0.3 # unpaid-citizen share that can trigger NPC founding
   church-tithe-percent: 0.01     # tithe slice of host faction treasury to each church charity arm daily
   church-tithe-cap: 100          # tithe cap per arm per day, coin
+
+# §90 institutions wave 1 (1.5.53): press §13, unions/guilds §14, parties §15.
+institutions:
+  enabled: true                  # master switch for the §90 daily beat + press amplification
+  press-max-boost: 1.0           # max amplification boost from independent/rival outlets (factor cap 1+this)
+  press-rival-factor: 2.0        # rival-owned paper weight multiplier ("hits twice")
+  press-burial-factor: 1.0       # own-paper burial strength per unit weight
+  press-found-cost: 500          # founding a paper (player/company/party)
+  press-min-citizens: 5          # citizens before a native state/workers/church organ charters
+  press-underground-min-citizens: 8 # citizens before underground pamphlets appear
+  press-company-paper-threshold: 10000 # company treasury to auto-found a company paper
+  press-advertising-threshold: 5000    # company treasury for NPC advertising
+  press-advertising-chance: 0.3  # daily NPC advertising chance per rich company
+  press-advertising-amount: 100  # NPC advertising spend, coin
+  press-advertising-cap: 0.5     # max sympathy points one advertising buy moves
+  press-censorship-chance: 0.2   # daily NPC censorship chance per censorable outlet
+  press-editor-buy-chance: 0.1   # daily Oligarchy editor-buying chance per company outlet
+  press-reach-drift: 0.1         # daily reach drift rate toward kind base
+  press-credibility-decay: 0.02  # daily credibility decay toward 0.5
+  union-wage-floor-cap: 40       # bargained wage floor cap, % over base wage
+  union-wage-bill-per-member: 10 # assumed daily wage bill per member for bargaining verdicts
+  union-bargain-period-days: 7   # days between NPC bargaining rounds
+  union-coordinated-strike-share: 0.5 # striking share of locals that pulls the rest out
+  union-endorsement-cap: 1.0     # max sympathy points one endorsement moves
+  union-lockout-days: 3          # lockout duration, days
+  guild-entry-fee: 100           # guild craft-monopoly entry fee, coin (x1.5 with quality mark)
+  guild-quality-min-members: 3   # members needed for a guild quality mark
+  party-formation-threshold: 25  # sympathy % at which a movement formalizes as a party
+  party-min-citizens: 8          # citizens before parties formalize
+  party-found-cost: 300          # player party founding cost, coin (becomes treasury)
+  party-founding-treasury: 300   # NPC party founding treasury
+  party-reserve: 200             # party treasury reserve campaign spend never touches
+  party-campaign-percent: 0.10   # daily campaign spend share above reserve
+  party-campaign-cap: 500        # daily campaign spend cap, coin
+  party-campaign-points: 0.08    # sympathy points per sqrt(net campaign coin)
+  party-campaign-points-cap: 1.5 # max sympathy points one campaign day moves
+  party-paper-threshold: 2000    # party treasury to found its own paper
+  party-split-scandals: 3        # scandals before a split roll
+  party-split-chance: 0.5        # daily split chance at/over scandal threshold
+  party-ban-chance: 0.15         # daily NPC ban chance per opposition party (ban-eligible govs)
+  party-absorb-chance: 0.15      # daily NPC absorb chance per opposition party (Collective)
+  party-lobby-pocket-cap: 0.4    # max share of party-routed lobbying the leader pockets
+  party-pocket-expose-chance: 0.1 # chance pocketing is exposed (party scandal)

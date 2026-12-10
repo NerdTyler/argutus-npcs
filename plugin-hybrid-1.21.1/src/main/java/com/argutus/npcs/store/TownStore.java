@@ -38,6 +38,9 @@ public final class TownStore {
     public final Map<String, Map<String, Object>> republicPolicy = new LinkedHashMap<>(); // §89.8: factionId -> {faction-id, barred, last-ballot-day, last-referendum-day}
     public final List<Map<String, Object>> nonprofits = new ArrayList<>(); // §89.11/12: {id, name, mission, kind, faction-id, director-id, director-name, treasury, mission-total, overhead-total, state, founded-day, scandals, temple-id?, religion-id?}
     public final Map<String, Map<String, Object>> govToolState = new LinkedHashMap<>(); // §89.7: factionId -> {faction-id, last-act-day, banned-lobbying, capped, subsidized, legitimacy-movers}
+    // §90 (1.5.53): institutions wave 1 — press outlets + political parties (design §13/§15).
+    public final List<Map<String, Object>> pressOutlets = new ArrayList<>(); // {id,name,kind,faction-id,owner-id,owner-name,editor-id,editor-name,editor-trait,reach,credibility,treasury,state,censored,buried,founded-day}
+    public final List<Map<String, Object>> politicalParties = new ArrayList<>(); // {id,name,faction-id,platform-gov,leader-id,leader-name,leader-trait,treasury,membership,state,founded-day,candidate,donations,scandals}
     public final Map<String, Map<String, Integer>> companyStorage = new LinkedHashMap<>(); // companyId -> item -> count
     public final Map<String, Map<String, Object>> atrocity = new LinkedHashMap<>();   // playerUuid -> {infamy, lastDecay, outlawUntil, debt, debtOwnerType, debtOwnerId, killLog}
     public final List<String> grievances = new ArrayList<>();                          // "victimFactionId|killerFactionId|epochMillis"
@@ -175,6 +178,8 @@ public final class TownStore {
             companyInfluence.put(String.valueOf(c.get("company-id")), c);
         }
         for (Map<?, ?> m : y.getMapList("bribes")) bribes.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("press-outlets")) pressOutlets.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("political-parties")) politicalParties.add(cast(m));
         for (Map<?, ?> m : y.getMapList("nonprofits")) nonprofits.add(cast(m));
         for (Map<?, ?> m : y.getMapList("republic-policy")) {
             Map<String, Object> c = cast(m);
@@ -276,6 +281,8 @@ public final class TownStore {
         y.set("republic-policy", new ArrayList<>(republicPolicy.values()));
         y.set("gov-tool-state", new ArrayList<>(govToolState.values()));
         y.set("nonprofits", nonprofits);
+        y.set("press-outlets", pressOutlets);
+        y.set("political-parties", politicalParties);
         y.set("memorials", memorials);
         y.set("migrations", new ArrayList<>(migrations.values()));
         y.set("departures", departures);

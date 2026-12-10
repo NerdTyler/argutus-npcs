@@ -99,7 +99,12 @@ public final class UnionHub implements Listener {
                     IndustryData.arrearsAmount(local) > 0
                             ? "§cArrears: " + (long) Math.ceil(IndustryData.arrearsAmount(local)) + " (" + IndustryData.arrearsDays(local) + "d)"
                             : "§aNo arrears",
-                    IndustryData.contentDays(local) >= 7 ? "§aContented (+10% output)" : "§7Not contented"));
+                    IndustryData.contentDays(local) >= 7 ? "§aContented (+10% output)" : "§7Not contented",
+                    "§7Leader: §f" + local.getOrDefault("leader-name", "(none yet)")
+                            + " §7· wage floor §f" + (long) (local.get("wage-floor-pct") instanceof Number n ? n.doubleValue() : 0) + "%"
+                            + (Boolean.TRUE.equals(local.get("quality-mark")) ? " §7· §aquality mark" : "")
+                            + (Boolean.TRUE.equals(local.get("underground")) ? " §c· UNDERGROUND" : ""),
+                    "§7Endorses: §f" + local.getOrDefault("endorsement", "(none)")));
         }
         if (locals.isEmpty()) i.setItem(22, item(Material.PAPER, "§7No union locals here",
                 all ? "§7Locals form at the daily cycle where the government allows."
@@ -109,6 +114,8 @@ public final class UnionHub implements Listener {
         i.setItem(47, item(Material.GOLD_INGOT, "§eSettle arrears",
                 "§7Faction leaders settle their faction's union arrears in full",
                 "§7from the treasury — the same call as /union settle"));
+        i.setItem(51, item(Material.WRITABLE_BOOK, "§eBargain (first local)",
+                "§7Faction leader bargains the wage floor — same call as /union bargain <industry>"));
         i.setItem(49, item(Material.ARROW, "§7Back"));
         p.openInventory(i);
     }
@@ -136,6 +143,20 @@ public final class UnionHub implements Listener {
         if (name.contains("View:")) {
             showAll.put(p.getUniqueId(), !showAll.getOrDefault(p.getUniqueId(), false));
             panelPages.computeIfAbsent(p.getUniqueId(), k -> new HashMap<>()).put("unions", 0); // the other view is a different list — start at its first page
+            openUnions(p);
+        } else if (name.contains("Bargain")) {
+            var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+            String industry = null;
+            if (f != null) for (var local : manager.town().unionLocals)
+                if (f.id().toString().equals(String.valueOf(local.getOrDefault("factionId", "")))
+                        && !"SUPPRESSED".equals(IndustryData.localState(local))) {
+                    industry = String.valueOf(local.getOrDefault("industry", "")); break;
+                }
+            if (industry == null) p.sendMessage("§7No local to bargain with here.");
+            else {
+                String err = manager.unionAct(p, "bargain", industry, null);
+                p.sendMessage(err == null ? "§aBargained with the " + industry + " local." : "§e" + err);
+            }
             openUnions(p);
         } else if (name.contains("Settle arrears")) {
             for (String line : manager.unionSettleFor(p)) p.sendMessage("§e" + line);

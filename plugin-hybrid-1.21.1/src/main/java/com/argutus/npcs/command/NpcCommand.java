@@ -514,6 +514,59 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                     else lines.forEach(sender::sendMessage);
                 }
             }
+            case "press" -> {
+                // §90.1 press (GUI: /bribe panel Press).
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                if (f == null) { sender.sendMessage("You are in no faction."); break; }
+                if (args.length >= 2) {
+                    String rest = args.length >= 3 ? String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length)) : "";
+                    String err = switch (args[1].toLowerCase()) {
+                        case "found" -> args.length >= 4 ? manager.pressFound(p, args[2],
+                                String.join(" ", java.util.Arrays.copyOfRange(args, 3, args.length)))
+                                : "Usage: /npc press found <company|church|underground|party> <name...>";
+                        case "buy" -> manager.pressBuy(p, rest);
+                        case "advertise" -> {
+                            if (args.length < 4) yield "Usage: /npc press advertise <amount> <outlet...>";
+                            double amt; try { amt = Double.parseDouble(args[2]); }
+                            catch (NumberFormatException e) { yield "Amount must be a number."; }
+                            yield manager.pressAdvertise(p, amt,
+                                    String.join(" ", java.util.Arrays.copyOfRange(args, 3, args.length)));
+                        }
+                        case "censor" -> manager.pressCensor(p, rest, true);
+                        case "uncensor" -> manager.pressCensor(p, rest, false);
+                        default -> "Usage: /npc press [found <kind> <name...>|buy <outlet...>|advertise <amount> <outlet...>|censor|uncensor <outlet...>]";
+                    };
+                    sender.sendMessage(err == null ? "Done." : err);
+                } else manager.pressLines(f).forEach(sender::sendMessage);
+            }
+            case "party" -> {
+                // §90.3 political parties (GUI: /bribe panel Parties).
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                if (f == null) { sender.sendMessage("You are in no faction."); break; }
+                if (args.length >= 2) {
+                    String err = switch (args[1].toLowerCase()) {
+                        case "found" -> args.length >= 4 ? manager.partyFound(p, args[2],
+                                String.join(" ", java.util.Arrays.copyOfRange(args, 3, args.length)))
+                                : "Usage: /npc party found <platform-gov> <name...>";
+                        case "donate", "company-donate" -> {
+                            if (args.length < 4) yield "Usage: /npc party donate|company-donate <amount> <party...>";
+                            double amt; try { amt = Double.parseDouble(args[2]); }
+                            catch (NumberFormatException e) { yield "Amount must be a number."; }
+                            yield manager.partyDonate(p, amt,
+                                    String.join(" ", java.util.Arrays.copyOfRange(args, 3, args.length)),
+                                    args[1].equalsIgnoreCase("company-donate"));
+                        }
+                        case "ban", "absorb", "buy", "campaign" -> args.length >= 3
+                                ? manager.partyAct(p, args[1],
+                                    String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length)))
+                                : "Usage: /npc party " + args[1] + " <party...>";
+                        default -> "Usage: /npc party [found <gov> <name...>|donate|company-donate <amount> <party...>|ban|absorb|buy|campaign <party...>]";
+                    };
+                    sender.sendMessage(err == null ? "Done." : err);
+                } else manager.partyLines(f).forEach(sender::sendMessage);
+            }
             case "vote" -> vote(sender, args);
             case "politics" -> politics(sender, args);
             case "ideology" -> ideology(sender, args);

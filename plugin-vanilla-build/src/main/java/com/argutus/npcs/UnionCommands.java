@@ -55,7 +55,22 @@ public final class UnionCommands implements CommandExecutor, TabCompleter {
             case "settle" -> {
                 for (String line : manager.unionSettleFor(p)) p.sendMessage("§e" + line);
             }
-            default -> p.sendMessage("§eUsage: /union [info|list|settle]");
+            case "leaders" -> {
+                var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                if (f == null) p.sendMessage("§7You are in no faction.");
+                else manager.unionLeaderLines(f).forEach(p::sendMessage);
+            }
+            case "bargain", "lockout", "guild-entry" -> {
+                if (args.length < 2) { p.sendMessage("§eUsage: /union " + sub + " <industry>"); break; }
+                String err = manager.unionAct(p, sub, args[1], null);
+                p.sendMessage(err == null ? "§aDone." : "§e" + err);
+            }
+            case "endorse" -> {
+                if (args.length < 3) { p.sendMessage("§eUsage: /union endorse <industry> <gov>"); break; }
+                String err = manager.unionAct(p, sub, args[1], args[2]);
+                p.sendMessage(err == null ? "§aDone." : "§e" + err);
+            }
+            default -> p.sendMessage("§eUsage: /union [info|list|settle|leaders|bargain <industry>|endorse <industry> <gov>|lockout <industry>|guild-entry <industry>]");
         }
         return true;
     }
@@ -71,6 +86,7 @@ public final class UnionCommands implements CommandExecutor, TabCompleter {
             String townName = townNameOf(local);
             p.sendMessage("§6" + String.valueOf(local.getOrDefault("industry", "?")) + " union §7— " + townName
                     + " · " + IndustryData.localState(local)
+                    + " · leader " + local.getOrDefault("leader-name", "(none yet)")
                     + " · members " + IndustryData.members(local).size()
                     + " · fund " + (long) Math.ceil(IndustryData.fund(local))
                     + (IndustryData.arrearsAmount(local) > 0
@@ -96,7 +112,7 @@ public final class UnionCommands implements CommandExecutor, TabCompleter {
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
         List<String> out = new ArrayList<>();
         if (args.length == 1) {
-            for (String s : List.of("info", "list", "settle"))
+            for (String s : List.of("info", "list", "settle", "leaders", "bargain", "endorse", "lockout", "guild-entry"))
                 if (s.startsWith(args[0].toLowerCase(Locale.ROOT))) out.add(s);
         }
         return out;

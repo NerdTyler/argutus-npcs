@@ -29,6 +29,9 @@ public final class BribeMath {
         m.put("nationalization-delayed", 1500.0);
         m.put("stop-lobbying", 500.0);      // bribe a rival CEO
         m.put("relocate", 900.0);
+        m.put("press-burial", 450.0);       // §90.1 editor buries a story
+        m.put("union-stand-down", 600.0);   // §90.2 union leader calls off a strike
+        m.put("party-endorsement", 550.0);  // §90.3 party leader endorses
         return m;
     }
 
