@@ -3549,6 +3549,7 @@ public final class NpcManager implements Listener {
         }
         runNpcCompanyDirectors();
         runPlayerCompanyDirectors();
+        companyInfluenceDaily(); // §89 (1.5.51)
         build.dailyRoads();
         build.dailyRoutes();
         // v1.1 passes (SPEC §28): families, health & plague, prisoners, crime,
@@ -4934,6 +4935,861 @@ public final class NpcManager implements Listener {
             }
         }
         if (dirty) save();
+    }
+
+    // ------------------------------------------------------------ §89 company influence (1.5.51)
+
+    private double infCfg(String key, double def) { return plugin.getConfig().getDouble("influence." + key, def); }
+
+    private Map<String, Object> influenceBook(UUID companyId) {
+        return town.companyInfluence.computeIfAbsent(companyId.toString(), k -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("company-id", k); m.put("opt-in", false); m.put("target", "");
+            m.put("contributed", 0.0); m.put("last-spend", 0.0); m.put("seizure-risk", 0.0);
+            m.put("scandals", 0); m.put("coup-opt-in", false);
+            return m;
+        });
+    }
+
+    private Map<String, Object> policyBook(UUID factionId) {
+        return town.republicPolicy.computeIfAbsent(factionId.toString(), k -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("faction-id", k); m.put("barred", false);
+            m.put("last-ballot-day", -999L); m.put("last-referendum-day", -999L);
+            return m;
+        });
+    }
+
+    private Map<String, Object> govToolBook(UUID factionId) {
+        return town.govToolState.computeIfAbsent(factionId.toString(), k -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("faction-id", k); m.put("last-act-day", -999L);
+            m.put("banned", ""); m.put("capped", ""); m.put("subsidized", "");
+            m.put("movers", new ArrayList<String>());
+            return m;
+        });
+    }
+
+    private static boolean csvContains(Object csv, String id) {
+        return csv != null && List.of(String.valueOf(csv).split(",")).contains(id);
+    }
+
+    private static String csvToggle(Object csv, String id, boolean add) {
+        List<String> l = new ArrayList<>();
+        if (csv != null && !String.valueOf(csv).isBlank()) l.addAll(List.of(String.valueOf(csv).split(",")));
+        if (add && !l.contains(id)) l.add(id);
+        if (!add) l.remove(id);
+        return String.join(",", l);
+    }
+
+    /** File a legitimacy delta through Crown's sized door; record the mover for the politics panel. */
+    public void fileLegitimacy(UUID factionId, double delta, String label) {
+        if (delta == 0) return;
+        var book = govToolBook(factionId);
+        @SuppressWarnings("unchecked")
+        List<String> movers = book.get("movers") instanceof List<?> l ? (List<String>) l : new ArrayList<>();
+        movers.add(label + " (" + (delta > 0 ? "+" : "") + Math.round(delta * 10.0) / 10.0 + ")");
+        while (movers.size() > 8) movers.remove(0);
+        book.put("movers", movers);
+        try {
+            var crownPlugin = plugin.getServer().getPluginManager().getPlugin("ArgutusCrown");
+            if (crownPlugin != null) {
+                com.argutus.npcs.hook.CrownTriumphFiler.file(crownPlugin, factionId, (int) Math.round(delta), label);
+            }
+        } catch (RuntimeException ignored) {}
+    }
+
+    private String ceoDisplayName(CompaniesHook.CompanyInfo co, Map<String, Object> npcBook) {
+        if (npcBook != null && npcBook.get("ceo-name") != null) return String.valueOf(npcBook.get("ceo-name"));
+        NpcRecord r = records.get(co.ceo());
+        if (r != null) return r.name();
+        String p = Bukkit.getOfflinePlayer(co.ceo()).getName();
+        return p == null ? co.ceo().toString().substring(0, 8) : p;
+    }
+
+    /**
+     * §89 THE COMPANY-INFLUENCE DAILY BEAT: every company (NPC automatic,
+     * player opt-in) lobbies for its climate-preferred government or
+     * supports the incumbent, through the IdeologyPressure sympathy book,
+     * aggregate-capped at 40% of the day's movement. Named CEOs on every
+     * act. Then: coup funding, bribe discovery, private-official bribe
+     * attempts, NPC government tools, non-profits + church charity arms.
+     */
+    private void companyInfluenceDaily() {
+        if (!companies.available() || !factions.available()) return;
+        if (!plugin.getConfig().getBoolean("influence.enabled", true)) return;
+        // Gather per-faction wanted deltas first (aggregate cap needs the whole picture).
+        record Act(CompaniesHook.CompanyInfo co, Map<String, Object> npcBook, FactionsHook.FactionInfo host,
+                   String target, double spend, double points, boolean supporter, boolean playerCompany) {}
+        Map<UUID, List<Act>> byFaction = new LinkedHashMap<>();
+        for (var co : companies.allCompanies()) {
+            Map<String, Object> npcBook = town.npcCompanies.get(co.id().toString());
+            boolean npcCompany = npcBook != null && "ACTIVE".equals(npcBook.get("state"));
+            Map<String, Object> book = influenceBook(co.id());
+            if (!npcCompany && !Boolean.TRUE.equals(book.get("opt-in"))) continue;
+            FactionsHook.FactionInfo host = null;
+            if (npcCompany) {
+                try { host = factions.byId(UUID.fromString(String.valueOf(npcBook.get("faction-id")))); }
+                catch (RuntimeException ignored) {}
+            } else {
+                host = factions.factionOf(co.ceo());
+            }
+            if (host == null || host.governmentId() == null) continue;
+            String gov = host.governmentId().toLowerCase();
+            if (gov.equals("anarchist")) continue; // no state to influence
+            boolean barred = gov.equals("republic") && Boolean.TRUE.equals(policyBook(host.id()).get("barred"));
+            if (barred) continue; // §89.8: spend refused at the rail, not confiscated
+            var tools = govToolBook(host.id());
+            if (csvContains(tools.get("banned"), co.id().toString())) continue;
+            String target = book.get("target") != null && !String.valueOf(book.get("target")).isBlank()
+                    ? String.valueOf(book.get("target")).toLowerCase()
+                    : com.argutus.npcs.logic.CompanyInfluenceMath.preferredGovernment(
+                            com.argutus.npcs.logic.CompanyInfluenceMath.defaultClimates(), co.industry(),
+                            infCfg("seizure-aversion", 0.5));
+            boolean supporter = target.equals(gov);
+            double reserve = infCfg("reserve-floor", 1000);
+            double spend = com.argutus.npcs.logic.CompanyInfluenceMath.dailySpend(
+                    co.treasury(), reserve, infCfg("spend-percent-cap", 0.05), infCfg("spend-flat-cap", 500));
+            if (csvContains(tools.get("capped"), co.id().toString())) spend *= 0.5;
+            if (spend <= 0) continue;
+            NpcRecord ceoRec = records.get(co.ceo());
+            double mod = com.argutus.npcs.logic.CompanyInfluenceMath.govModifier(gov, target,
+                    ceoRec == null ? 1 : ceoRec.level(), supporter);
+            double legitimacy = crown.available() ? crown.legitimacy(host.id()) : 50;
+            double points = com.argutus.npcs.logic.CompanyInfluenceMath.sympathyFromSpend(
+                    spend, infCfg("points-per-sqrt-coin", 0.08), infCfg("per-company-daily-cap", 1.5))
+                    * mod * com.argutus.npcs.logic.CompanyInfluenceMath.legitimacySympathyFactor(legitimacy, !supporter);
+            if (gov.equals("collective")) points = Math.max(points, infCfg("collective-floor-voice", 0.05));
+            byFaction.computeIfAbsent(host.id(), k -> new ArrayList<>())
+                    .add(new Act(co, npcBook, host, target, spend, points, supporter, !npcCompany));
+        }
+        for (var e : byFaction.entrySet()) {
+            var host = e.getValue().get(0).host();
+            boolean playerFaction = !phase9.isNpcFaction(host.id().toString());
+            var entry = sympathyEntry(host, playerFaction);
+            double wanted = e.getValue().stream().mapToDouble(Act::points).sum();
+            double allowance = com.argutus.npcs.logic.CompanyInfluenceMath.aggregateAllowance(
+                    infCfg("citizen-delta-baseline", 6.0), infCfg("aggregate-share-cap", 0.40),
+                    infCfg("aggregate-floor-points", 0.6));
+            double scale = com.argutus.npcs.logic.CompanyInfluenceMath.scaleToAllowance(wanted, allowance);
+            for (Act a : e.getValue()) {
+                if (!companies.companyTreasuryWithdraw(a.co().id(), a.spend())) continue;
+                double pts = a.points() * scale;
+                String display = com.argutus.npcs.logic.CompanyNaming.display(a.co().name(), ceoDisplayName(a.co(), a.npcBook()));
+                Map<String, Object> book = influenceBook(a.co().id());
+                book.put("last-spend", a.spend());
+                book.put("contributed", ((Number) book.getOrDefault("contributed", 0)).doubleValue() + pts);
+                if (a.supporter()) {
+                    factions.treasuryDeposit(host.id(), a.spend()); // §71 donation rail
+                    entry.sympathy = IdeologyPressure.applyDrift(entry.sympathy, a.target(), pts * 0.5);
+                    fileLegitimacy(host.id(), Math.min(0.5, pts * 0.2), display + " supports the regime in " + host.name());
+                    postEvent("company_influence", display + " backs the " + host.governmentId() + " government of "
+                            + host.name() + " (" + com.argutus.npcs.logic.CompanyInfluenceMath.spendTier(a.spend()) + " support).");
+                } else {
+                    entry.sympathy = IdeologyPressure.applyDrift(entry.sympathy, a.target(), pts);
+                    double risk = com.argutus.npcs.logic.CompanyInfluenceMath.seizureRiskGain(
+                            host.governmentId(), a.target(), a.spend());
+                    if (risk > 0) book.put("seizure-risk",
+                            ((Number) book.getOrDefault("seizure-risk", 0)).doubleValue() + risk);
+                    postEvent("company_influence", display + " lobbies for " + a.target() + " in " + host.name()
+                            + " (" + com.argutus.npcs.logic.CompanyInfluenceMath.spendTier(a.spend()) + " spend).");
+                }
+                maybeForceReferendum(a.co(), a.npcBook(), host, entry, a.target(), a.playerCompany(), playerFaction);
+                maybeCoupFund(a.co(), a.npcBook(), host, entry, a.target(), a.supporter());
+            }
+        }
+        bribeDiscoveryDaily();
+        privateOfficialBribesDaily();
+        npcGovToolsDaily();
+        nonprofitsDaily();
+        save();
+    }
+
+    private void maybeForceReferendum(CompaniesHook.CompanyInfo co, Map<String, Object> npcBook,
+                                      FactionsHook.FactionInfo host, NpcFactionStore.FactionEntry entry,
+                                      String target, boolean playerCompany, boolean playerFaction) {
+        if (target.equalsIgnoreCase(host.governmentId())) return;
+        double share = IdeologyPressure.shareOf(entry.sympathy, target);
+        Map<String, Object> book = influenceBook(co.id());
+        double contributed = ((Number) book.getOrDefault("contributed", 0)).doubleValue();
+        double shareOfMovement = share <= 0 ? 0 : Math.min(1.0, contributed / share);
+        var policy = policyBook(host.id());
+        long lastRef = ((Number) policy.getOrDefault("last-referendum-day", -999L)).longValue();
+        boolean barred = Boolean.TRUE.equals(policy.get("barred"));
+        if (!com.argutus.npcs.logic.CompanyInfluenceMath.referendumEligible(share, shareOfMovement,
+                playerCompany, playerFaction, host.governmentId(),
+                town.dayIndex - lastRef, (long) infCfg("referendum-cooldown-days", 14), barred)) return;
+        if (phase9.openBallots(entry.factionId).stream().anyMatch(b -> "REFERENDUM".equals(b.kind))) return;
+        List<String> opts = List.of(target, host.governmentId().toLowerCase());
+        int citizens = Math.max(1, citizensOf(host.id()).size());
+        openBallot(entry, host, "REFERENDUM",
+                "Referendum (forced by " + com.argutus.npcs.logic.CompanyNaming.display(co.name(), ceoDisplayName(co, npcBook))
+                        + "): should " + host.name() + " adopt " + target + " as its government?",
+                opts, "company:" + co.id(), blocsForOptions(opts, citizens, share / 100.0, entry));
+        policy.put("last-referendum-day", town.dayIndex);
+    }
+
+    private void maybeCoupFund(CompaniesHook.CompanyInfo co, Map<String, Object> npcBook,
+                               FactionsHook.FactionInfo host, NpcFactionStore.FactionEntry entry,
+                               String target, boolean supporter) {
+        if (supporter) return;
+        if (co.treasury() < infCfg("coup-funding-treasury-threshold", 20000)) return;
+        Map<String, Object> book = influenceBook(co.id());
+        boolean npcCompany = npcBook != null;
+        boolean allowed = npcCompany
+                ? plugin.getConfig().getBoolean("influence.coup-funding-npc-default", true)
+                : Boolean.TRUE.equals(book.get("coup-opt-in"));
+        if (!allowed) return;
+        double amount = Math.min(infCfg("coup-funding-daily-cap", 1000), co.treasury() * 0.02);
+        if (amount <= 0 || !companies.companyTreasuryWithdraw(co.id(), amount)) return;
+        entry.supportFunding += amount;
+        entry.supportFunder = com.argutus.npcs.logic.CompanyNaming.display(co.name(), ceoDisplayName(co, npcBook));
+    }
+
+    /** §89.8: leader proposes the Republic corporate-involvement ballot (never decrees it). */
+    public String proposePolicyBallot(Player p) {
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) return "You are in no faction.";
+        if (!"republic".equalsIgnoreCase(f.governmentId())) return "Only a Republic chooses its corporate-involvement policy.";
+        if (!f.leader().equals(p.getUniqueId())) return "Only the leader may propose the policy ballot.";
+        var policy = policyBook(f.id());
+        long last = ((Number) policy.getOrDefault("last-ballot-day", -999L)).longValue();
+        if (town.dayIndex - last < (long) infCfg("policy-ballot-cooldown-days", 30))
+            return "Policy ballot cooldown: " + ((long) infCfg("policy-ballot-cooldown-days", 30) - (town.dayIndex - last)) + " day(s) left.";
+        boolean playerFaction = !phase9.isNpcFaction(f.id().toString());
+        var entry = sympathyEntry(f, playerFaction);
+        boolean barred = Boolean.TRUE.equals(policy.get("barred"));
+        List<String> opts = barred ? List.of("ALLOW", "KEEP-BARRED") : List.of("BAR", "KEEP-ALLOWED");
+        int citizens = Math.max(1, citizensOf(f.id()).size());
+        openBallot(entry, f, "POLICY",
+                "Corporate involvement in " + f.name() + ": " + (barred ? "allow companies back into government?" : "bar companies from government?"),
+                opts, "policy", blocsForOptions(opts, citizens, 0.5, entry));
+        policy.put("last-ballot-day", town.dayIndex);
+        save();
+        return null;
+    }
+
+    /** §89.7 leader government tools (player factions; NPC factions act via persona in the daily beat). */
+    public String govTool(Player p, String tool, String companyName) {
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) return "You are in no faction.";
+        if (!f.leader().equals(p.getUniqueId())) return "Only the faction leader wields government tools.";
+        CompaniesHook.CompanyInfo co = null;
+        for (var c : companies.allCompanies()) if (c.name().equalsIgnoreCase(companyName)) co = c;
+        if (co == null) return "No company named " + companyName + ".";
+        return applyGovTool(f, tool.toLowerCase(), co, p.getName());
+    }
+
+    private String applyGovTool(FactionsHook.FactionInfo f, String tool, CompaniesHook.CompanyInfo co, String actorName) {
+        String gov = f.governmentId() == null ? "" : f.governmentId().toLowerCase();
+        if (gov.equals("anarchist")) return "An Anarchist state has no tools — rivals, citizens, and exit limit companies here.";
+        var tools = govToolBook(f.id());
+        long last = ((Number) tools.getOrDefault("last-act-day", -999L)).longValue();
+        if (town.dayIndex - last < (long) infCfg("gov-tool-cooldown-days", 7))
+            return "Government-tool cooldown: " + ((long) infCfg("gov-tool-cooldown-days", 7) - (town.dayIndex - last)) + " day(s) left.";
+        Map<String, Object> npcBook = town.npcCompanies.get(co.id().toString());
+        String display = com.argutus.npcs.logic.CompanyNaming.display(co.name(), ceoDisplayName(co, npcBook));
+        String result = switch (tool) {
+            case "ban-lobbying" -> {
+                if (!(gov.equals("fascist") || gov.equals("junta") || gov.equals("theocracy")))
+                    yield "Only Fascist/Junta/Theocracy governments ban lobbying outright.";
+                tools.put("banned", csvToggle(tools.get("banned"), co.id().toString(), true));
+                fileLegitimacy(f.id(), -1.5, f.name() + " bans " + display + " from lobbying");
+                yield display + " is banned from lobbying in " + f.name() + ".";
+            }
+            case "unban-lobbying" -> {
+                tools.put("banned", csvToggle(tools.get("banned"), co.id().toString(), false));
+                yield display + " may lobby in " + f.name() + " again.";
+            }
+            case "cap" -> {
+                tools.put("capped", csvToggle(tools.get("capped"), co.id().toString(), true));
+                if (!gov.equals("republic")) fileLegitimacy(f.id(), -1.0, f.name() + " caps " + display);
+                yield display + " is capped in " + f.name() + " (influence spend halved).";
+            }
+            case "uncap" -> {
+                tools.put("capped", csvToggle(tools.get("capped"), co.id().toString(), false));
+                yield display + " is uncapped in " + f.name() + ".";
+            }
+            case "subsidize", "patronage", "charter" -> {
+                double amount = infCfg("gov-subsidy-amount", 500);
+                if (!factions.treasuryWithdraw(f.id(), amount)) yield f.name() + " treasury cannot fund the subsidy.";
+                companies.companyTreasuryDeposit(co.id(), amount);
+                tools.put("subsidized", csvToggle(tools.get("subsidized"), co.id().toString(), true));
+                yield f.name() + " subsidizes " + display + " (" + (long) amount + " coin patronage).";
+            }
+            case "tithe", "tribute", "ceiling" -> {
+                double amount = Math.min(co.treasury() * infCfg("gov-levy-percent", 0.05), infCfg("gov-levy-cap", 1000));
+                if (amount <= 0 || !companies.companyTreasuryWithdraw(co.id(), amount))
+                    yield display + " has nothing to levy.";
+                factions.treasuryDeposit(f.id(), amount);
+                yield f.name() + " levies " + (long) amount + " coin from " + display + ".";
+            }
+            case "audit" -> {
+                Map<String, Object> book = influenceBook(co.id());
+                int scandals = ((Number) book.getOrDefault("scandals", 0)).intValue();
+                if (scandals > 0) {
+                    double fine = Math.min(co.treasury() * 0.1, 250.0 * scandals);
+                    if (fine > 0 && companies.companyTreasuryWithdraw(co.id(), fine)) factions.treasuryDeposit(f.id(), fine);
+                    yield "Audit of " + display + ": " + scandals + " scandal(s) on record — fined " + (long) fine + ".";
+                }
+                fileLegitimacy(f.id(), com.argutus.npcs.logic.BribeMath.cleanActGain("clean-audit"),
+                        display + " passes a clean audit in " + f.name());
+                yield "Audit of " + display + ": clean. Certified.";
+            }
+            default -> "Tools: ban-lobbying | unban-lobbying | cap | uncap | subsidize | tithe | audit";
+        };
+        if (result.startsWith("Only") || result.startsWith("Tools:") || result.contains("cannot fund")) return result;
+        tools.put("last-act-day", town.dayIndex);
+        postEvent("gov_tool", result + " (ordered by " + actorName + ")");
+        save();
+        return null;
+    }
+
+    /** §89.7 NPC governments act on over-powerful companies via persona, on cooldown. */
+    private void npcGovToolsDaily() {
+        for (var f : factions.allFactions()) {
+            if (!phase9.isNpcFaction(f.id().toString())) continue;
+            var tools = govToolBook(f.id());
+            long last = ((Number) tools.getOrDefault("last-act-day", -999L)).longValue();
+            if (town.dayIndex - last < (long) infCfg("gov-tool-cooldown-days", 7)) continue;
+            for (var co : companies.allCompanies()) {
+                Map<String, Object> npcBook = town.npcCompanies.get(co.id().toString());
+                boolean hosted = npcBook != null && f.id().toString().equals(String.valueOf(npcBook.get("faction-id")));
+                if (!hosted) {
+                    var cf = factions.factionOf(co.ceo());
+                    hosted = cf != null && cf.id().equals(f.id());
+                }
+                if (!hosted) continue;
+                double power = com.argutus.npcs.logic.CompanyInfluenceMath.power(co.treasury(), co.memberCount(), 0, 0);
+                int band = com.argutus.npcs.logic.CompanyInfluenceMath.powerBand(power, f.treasuryBalance());
+                if (band < 2) continue;
+                String gov = f.governmentId() == null ? "" : f.governmentId().toLowerCase();
+                String tool = switch (gov) {
+                    case "fascist", "junta" -> "ban-lobbying";
+                    case "collective", "theocracy", "warband" -> "tithe";
+                    case "technocracy" -> "audit";
+                    case "oligarchy", "monarchy", "feudal" -> "subsidize";
+                    default -> "cap";
+                };
+                applyGovTool(f, tool, co, f.name() + " government");
+                break;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ §89.9 bribes
+
+    /** Named officials a briber can approach in a faction: leader + seated NPC officials. */
+    public List<String[]> bribeOfficials(FactionsHook.FactionInfo f) {
+        List<String[]> out = new ArrayList<>();
+        String leaderName = Bukkit.getOfflinePlayer(f.leader()).getName();
+        var entry = phase9.npcFaction(f.id().toString());
+        String persona = entry == null ? "" : entry.persona;
+        out.add(new String[]{f.leader().toString(),
+                leaderName == null ? (entry == null ? "Leader" : entry.leaderName) : leaderName,
+                "faction leader", persona});
+        for (NpcRecord r : records.values()) {
+            if (r.state() != NpcState.ACTIVE) continue;
+            boolean seated = r.role() == NpcRole.PRIEST || r.role() == NpcRole.BANKER
+                    || r.role() == NpcRole.SHOPKEEPER || r.role() == NpcRole.HEALER;
+            if (!seated) continue;
+            if (r.ownerType() == OwnerType.FACTION && r.ownerId().equals(f.id().toString()))
+                out.add(new String[]{r.id().toString(), r.name(), r.role().name().toLowerCase(), r.trait()});
+        }
+        return out;
+    }
+
+    /** Offer a bribe from the caller's company. Returns error or null; confirmation handled by caller surface. */
+    public String offerBribe(Player p, String officialName, String favour, double offered) {
+        var co = companies.available() ? companies.companyOf(p.getUniqueId()) : null;
+        if (co == null) return "You do not run a company — bribes are paid from a company treasury.";
+        if (!com.argutus.npcs.logic.BribeMath.knownFavour(favour)) return "Unknown favour. /bribe favours lists them.";
+        var f = factions.factionOf(p.getUniqueId());
+        if (f == null) return "You are in no faction.";
+        String[] official = null;
+        for (String[] o : bribeOfficials(f)) if (o[1].equalsIgnoreCase(officialName)) official = o;
+        if (official == null) return "No official named " + officialName + " here. /bribe officials lists them.";
+        double power = com.argutus.npcs.logic.CompanyInfluenceMath.power(co.treasury(), co.memberCount(), 0, 0);
+        double sus = com.argutus.npcs.logic.BribeMath.susceptibility(official[3]);
+        double legitimacy = crown.available() ? crown.legitimacy(f.id()) : 50;
+        double asking = com.argutus.npcs.logic.BribeMath.askingPrice(favour, power, sus, legitimacy);
+        double amount = offered > 0 ? offered : asking;
+        if (!companies.companyTreasuryWithdraw(co.id(), amount)) return co.name() + " treasury cannot cover " + (long) amount + ".";
+        Map<String, Object> b = new LinkedHashMap<>();
+        String id = UUID.randomUUID().toString().substring(0, 8);
+        b.put("id", id); b.put("company-id", co.id().toString()); b.put("company", co.name());
+        b.put("ceo", p.getName()); b.put("official-id", official[0]); b.put("official", official[1]);
+        b.put("favour", favour.toLowerCase()); b.put("amount", amount); b.put("asking", asking);
+        b.put("state", "OFFERED"); b.put("day", town.dayIndex); b.put("faction-id", f.id().toString());
+        b.put("payer-type", "COMPANY");
+        town.bribes.add(b);
+        // NPC officials decide at once; player officials answer via /bribe offers.
+        if (Bukkit.getPlayer(UUID.fromString(official[0])) == null) resolveNpcOfficialBribe(b, sus, f);
+        save();
+        return null;
+    }
+
+    private void resolveNpcOfficialBribe(Map<String, Object> b, double sus, FactionsHook.FactionInfo f) {
+        double amount = ((Number) b.get("amount")).doubleValue();
+        double asking = ((Number) b.getOrDefault("asking", amount)).doubleValue();
+        double roll = random.nextDouble();
+        if (roll < com.argutus.npcs.logic.BribeMath.acceptChance(amount, asking, sus)) {
+            b.put("state", "ACTIVE");
+            payOfficial(b, amount);
+            applyFavour(b, f);
+        } else if (random.nextDouble() < com.argutus.npcs.logic.BribeMath.reportChance(amount, asking, sus)) {
+            b.put("state", "REPORTED");
+            refundBribe(b);
+            exposeBribe(b, f, true);
+        } else {
+            b.put("state", "DECLINED");
+            refundBribe(b);
+        }
+    }
+
+    private void payOfficial(Map<String, Object> b, double amount) {
+        try {
+            NpcRecord r = records.get(UUID.fromString(String.valueOf(b.get("official-id"))));
+            if (r != null) { r.setPurseBalance(r.purseBalance() + amount); return; }
+        } catch (RuntimeException ignored) {}
+        // Player official: Vault deposit through the economy hook when present.
+        try {
+            var econ = plugin.getServer().getServicesManager().getRegistration(net.milkbowl.vault.economy.Economy.class);
+            if (econ != null) econ.getProvider().depositPlayer(
+                    Bukkit.getOfflinePlayer(UUID.fromString(String.valueOf(b.get("official-id")))), amount);
+        } catch (RuntimeException ignored) {}
+    }
+
+    private void refundBribe(Map<String, Object> b) {
+        double amount = ((Number) b.get("amount")).doubleValue();
+        if ("COMPANY".equals(b.get("payer-type")) && b.get("company-id") != null)
+            companies.companyTreasuryDeposit(UUID.fromString(String.valueOf(b.get("company-id"))), amount);
+        else if (b.get("payer-id") != null) {
+            NpcRecord r = records.get(UUID.fromString(String.valueOf(b.get("payer-id"))));
+            if (r != null) r.setPurseBalance(r.purseBalance() + amount);
+        }
+    }
+
+    /** Favours are real but bounded: they move flags/coin inside existing systems, never government type. */
+    private void applyFavour(Map<String, Object> b, FactionsHook.FactionInfo f) {
+        String favour = String.valueOf(b.get("favour"));
+        String companyId = String.valueOf(b.getOrDefault("company-id", ""));
+        var tools = govToolBook(f.id());
+        switch (favour) {
+            case "cap-exemption" -> tools.put("capped", csvToggle(tools.get("capped"), companyId, false));
+            case "seizure-called-off", "nationalization-delayed" -> {
+                if (!companyId.isBlank()) influenceBook(UUID.fromString(companyId)).put("seizure-risk", 0.0);
+                tools.put("banned", csvToggle(tools.get("banned"), companyId, false));
+            }
+            case "arrears-forgiven", "tax-softened" -> {
+                double amount = ((Number) b.get("amount")).doubleValue();
+                if (!companyId.isBlank()) companies.companyTreasuryDeposit(UUID.fromString(companyId), amount * 0.5);
+            }
+            case "policy-ballot" -> {
+                var policy = policyBook(f.id());
+                policy.put("last-ballot-day", -999L); // the ballot may be proposed now
+            }
+            case "stop-lobbying" -> tools.put("banned", csvToggle(tools.get("banned"), companyId, true));
+            default -> { /* charter/contract/audit/timing/rival/relocate: ledger favour, systems read the book */ }
+        }
+    }
+
+    /** Player official answers an offer: accept | decline | report. */
+    public String answerBribe(Player p, String id, String answer) {
+        Map<String, Object> b = null;
+        for (var x : town.bribes) if (id.equals(x.get("id"))) b = x;
+        if (b == null) return "No bribe offer " + id + ".";
+        if (!p.getUniqueId().toString().equals(String.valueOf(b.get("official-id"))))
+            return "That offer was not made to you.";
+        if (!"OFFERED".equals(b.get("state"))) return "That offer is already " + b.get("state") + ".";
+        var f = factions.byId(UUID.fromString(String.valueOf(b.get("faction-id"))));
+        switch (answer.toLowerCase()) {
+            case "accept" -> {
+                b.put("state", "ACTIVE");
+                payOfficial(b, ((Number) b.get("amount")).doubleValue());
+                if (f != null) applyFavour(b, f);
+            }
+            case "decline" -> { b.put("state", "DECLINED"); refundBribe(b); }
+            case "report" -> {
+                b.put("state", "REPORTED");
+                refundBribe(b);
+                if (f != null) {
+                    exposeBribe(b, f, true);
+                    fileLegitimacy(f.id(), com.argutus.npcs.logic.BribeMath.cleanActGain("report-bribe"),
+                            p.getName() + " reports a bribe in " + f.name());
+                }
+            }
+            default -> { return "Usage: /bribe accept|decline|report <id>"; }
+        }
+        save();
+        return null;
+    }
+
+    private void exposeBribe(Map<String, Object> b, FactionsHook.FactionInfo f, boolean reported) {
+        String display = b.get("company") + " (CEO " + b.get("ceo") + ")";
+        postEvent("scandal", display + " bribed " + b.get("official") + " for " + b.get("favour")
+                + " in " + f.name() + " — " + (reported ? "reported" : "exposed") + ".");
+        boolean barred = Boolean.TRUE.equals(policyBook(f.id()).get("barred"));
+        double cost = com.argutus.npcs.logic.BribeMath.scandalLegitimacyCost(
+                ((Number) b.get("amount")).doubleValue(), 1, f.governmentId(), barred);
+        fileLegitimacy(f.id(), -cost, "Bribery scandal in " + f.name() + ": " + display);
+        if (b.get("company-id") != null && !String.valueOf(b.get("company-id")).isBlank()) {
+            Map<String, Object> book = influenceBook(UUID.fromString(String.valueOf(b.get("company-id"))));
+            book.put("scandals", ((Number) book.getOrDefault("scandals", 0)).intValue() + 1);
+            book.put("seizure-risk", ((Number) book.getOrDefault("seizure-risk", 0)).doubleValue() + 2.0);
+        }
+        if (justice.available()) {
+            justice.recordOffense(f.id(), String.valueOf(b.get("official-id")), String.valueOf(b.get("official")), "bribery");
+        }
+    }
+
+    private void bribeDiscoveryDaily() {
+        for (var b : new ArrayList<>(town.bribes)) {
+            if (!"ACTIVE".equals(b.get("state"))) continue;
+            var f = factions.byId(UUID.fromString(String.valueOf(b.get("faction-id"))));
+            if (f == null) continue;
+            int prior = 0;
+            if (b.get("company-id") != null && !String.valueOf(b.get("company-id")).isBlank())
+                prior = ((Number) influenceBook(UUID.fromString(String.valueOf(b.get("company-id"))))
+                        .getOrDefault("scandals", 0)).intValue();
+            double legitimacy = crown.available() ? crown.legitimacy(f.id()) : 50;
+            double chance = com.argutus.npcs.logic.BribeMath.discoveryChance(
+                    ((Number) b.get("amount")).doubleValue(), prior, false, f.governmentId(), legitimacy);
+            if (random.nextDouble() < chance) {
+                b.put("state", "EXPOSED");
+                exposeBribe(b, f, false);
+            } else if (town.dayIndex - ((Number) b.getOrDefault("day", town.dayIndex)).longValue()
+                    > (long) infCfg("bribe-favour-days", 14)) {
+                b.put("state", "EXPIRED");
+            }
+        }
+    }
+
+    /** §89.9 private officials initiate bribes from their own purse, capped frequency. */
+    private void privateOfficialBribesDaily() {
+        if (random.nextDouble() > infCfg("private-bribe-daily-chance", 0.25)) return;
+        List<NpcRecord> candidates = new ArrayList<>();
+        for (NpcRecord r : records.values()) {
+            if (r.state() != NpcState.ACTIVE || r.purseBalance() < 300) continue;
+            if (r.role() == NpcRole.PRIEST || r.role() == NpcRole.BANKER || r.role() == NpcRole.SHOPKEEPER)
+                candidates.add(r);
+        }
+        if (candidates.isEmpty()) return;
+        NpcRecord payer = candidates.get(random.nextInt(candidates.size()));
+        UUID factionId = null;
+        if (payer.ownerType() == OwnerType.FACTION) {
+            try { factionId = UUID.fromString(payer.ownerId()); } catch (RuntimeException ignored) {}
+        }
+        if (factionId == null) return;
+        var f = factions.byId(factionId);
+        if (f == null) return;
+        List<String> favourIds = new ArrayList<>(com.argutus.npcs.logic.BribeMath.favours().keySet());
+        String favour = favourIds.get(random.nextInt(favourIds.size()));
+        double amount = Math.min(payer.purseBalance() * 0.5,
+                com.argutus.npcs.logic.BribeMath.askingPrice(favour, 0, 0.5, 50));
+        if (amount < 50) return;
+        payer.setPurseBalance(payer.purseBalance() - amount);
+        Map<String, Object> b = new LinkedHashMap<>();
+        b.put("id", UUID.randomUUID().toString().substring(0, 8));
+        b.put("company-id", ""); b.put("company", payer.name() + " (private)");
+        b.put("ceo", payer.name()); b.put("payer-type", "PRIVATE"); b.put("payer-id", payer.id().toString());
+        b.put("official-id", f.leader().toString());
+        String leaderName = Bukkit.getOfflinePlayer(f.leader()).getName();
+        b.put("official", leaderName == null ? "Leader" : leaderName);
+        b.put("favour", favour); b.put("amount", amount); b.put("asking", amount);
+        b.put("state", "OFFERED"); b.put("day", town.dayIndex); b.put("faction-id", f.id().toString());
+        town.bribes.add(b);
+        if (Bukkit.getPlayer(f.leader()) == null) resolveNpcOfficialBribe(b, 0.45, f);
+    }
+
+    // ------------------------------------------------------------ §89.11/12 non-profits + church charity arms
+
+    private Map<String, Object> nonprofitBook(String id) {
+        for (var n : town.nonprofits) if (id.equals(n.get("id"))) return n;
+        return null;
+    }
+
+    /** Player founding: /npc nonprofit found <mission> <name...> — director is the founder. */
+    public String foundNonprofit(Player p, String mission, String name) {
+        if (!com.argutus.npcs.logic.NonprofitMath.knownMission(mission))
+            return "Missions: " + String.join(", ", com.argutus.npcs.logic.NonprofitMath.MISSIONS);
+        var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
+        if (f == null) return "You are in no faction.";
+        long inFaction = town.nonprofits.stream()
+                .filter(n -> f.id().toString().equals(n.get("faction-id")) && !"church".equals(n.get("kind"))
+                        && "ACTIVE".equals(n.get("state"))).count();
+        if (inFaction >= (long) infCfg("nonprofit-max-per-faction", 3))
+            return f.name() + " already charters " + inFaction + " non-profits (cap).";
+        Map<String, Object> n = new LinkedHashMap<>();
+        n.put("id", UUID.randomUUID().toString().substring(0, 8));
+        n.put("name", name); n.put("mission", mission.toLowerCase()); n.put("kind", "player");
+        n.put("faction-id", f.id().toString()); n.put("director-id", p.getUniqueId().toString());
+        n.put("director-name", p.getName()); n.put("treasury", 0.0);
+        n.put("mission-total", 0.0); n.put("overhead-total", 0.0);
+        n.put("state", "ACTIVE"); n.put("founded-day", town.dayIndex); n.put("scandals", 0);
+        town.nonprofits.add(n);
+        postEvent("nonprofit", name + " (" + com.argutus.npcs.logic.NonprofitMath.missionName(mission)
+                + ", director " + p.getName() + ") chartered in " + f.name() + ".");
+        save();
+        return null;
+    }
+
+    public String donateNonprofit(Player p, String name, double amount) {
+        Map<String, Object> n = null;
+        for (var x : town.nonprofits) if (String.valueOf(x.get("name")).equalsIgnoreCase(name)) n = x;
+        if (n == null) return "No non-profit named " + name + ".";
+        if (amount <= 0) return "Amount must be positive.";
+        var econ = plugin.getServer().getServicesManager().getRegistration(net.milkbowl.vault.economy.Economy.class);
+        if (econ == null || !econ.getProvider().withdrawPlayer(p, amount).transactionSuccess())
+            return "You cannot cover " + (long) amount + " coin.";
+        n.put("treasury", ((Number) n.getOrDefault("treasury", 0)).doubleValue() + amount);
+        postEvent("nonprofit", p.getName() + " donates " + (long) amount + " to " + n.get("name")
+                + " (director " + n.get("director-name") + ").");
+        save();
+        return null;
+    }
+
+    public List<String> nonprofitLines(UUID factionId) {
+        List<String> out = new ArrayList<>();
+        for (var n : town.nonprofits) {
+            if (factionId != null && !factionId.toString().equals(n.get("faction-id"))) continue;
+            double ratio = com.argutus.npcs.logic.NonprofitMath.missionRatio(
+                    ((Number) n.getOrDefault("mission-total", 0)).doubleValue(),
+                    ((Number) n.getOrDefault("overhead-total", 0)).doubleValue());
+            out.add(n.get("name") + " — " + com.argutus.npcs.logic.NonprofitMath.missionName(String.valueOf(n.get("mission")))
+                    + ", director " + n.get("director-name") + " · treasury " + (long) ((Number) n.getOrDefault("treasury", 0)).doubleValue()
+                    + " · mission ratio " + Math.round(ratio * 100) + "% · " + n.get("state"));
+        }
+        return out;
+    }
+
+    private void nonprofitsDaily() {
+        churchCharityBackfill();
+        npcNonprofitFounding();
+        for (var n : new ArrayList<>(town.nonprofits)) {
+            if (!"ACTIVE".equals(n.get("state"))) continue;
+            var f = factions.byId(UUID.fromString(String.valueOf(n.get("faction-id"))));
+            if (f == null) continue;
+            double treasury = ((Number) n.getOrDefault("treasury", 0)).doubleValue();
+            // Church charity arms draw the tithe slice from the host faction treasury (§89.12).
+            if ("church".equals(n.get("kind"))) {
+                double tithe = Math.min(infCfg("church-tithe-cap", 100),
+                        f.treasuryBalance() * infCfg("church-tithe-percent", 0.01));
+                if (tithe > 0 && factions.treasuryWithdraw(f.id(), tithe)) treasury += tithe;
+            }
+            double spend = com.argutus.npcs.logic.NonprofitMath.dailyMissionSpend(treasury,
+                    infCfg("nonprofit-spend-percent", 0.10), infCfg("nonprofit-spend-cap", 300),
+                    infCfg("nonprofit-surplus-ceiling", 5000));
+            if (spend > 0) {
+                treasury -= spend;
+                n.put("mission-total", ((Number) n.getOrDefault("mission-total", 0)).doubleValue() + spend);
+                double mod = com.argutus.npcs.logic.NonprofitMath.govModifier(f.governmentId(), String.valueOf(n.get("mission")));
+                double gain = com.argutus.npcs.logic.NonprofitMath.legitimacyFromOutput(
+                        spend, infCfg("nonprofit-legitimacy-per-sqrt", 0.05), infCfg("nonprofit-legitimacy-cap", 2.0)) * mod;
+                fileLegitimacy(f.id(), gain, n.get("name") + " feeds " + f.name());
+                boolean playerFaction = !phase9.isNpcFaction(f.id().toString());
+                var entry = sympathyEntry(f, playerFaction);
+                entry.sympathy = IdeologyPressure.applyDrift(entry.sympathy, f.governmentId().toLowerCase(),
+                        Math.min(0.3, spend / 1000.0) * mod);
+                if (spend >= 100) postEvent("nonprofit", n.get("name") + " (director " + n.get("director-name")
+                        + ") runs its " + com.argutus.npcs.logic.NonprofitMath.missionName(String.valueOf(n.get("mission")))
+                        + " in " + f.name() + " — the soup is real.");
+            }
+            n.put("treasury", treasury);
+            // Ratio audit / fraud rail.
+            double ratio = com.argutus.npcs.logic.NonprofitMath.missionRatio(
+                    ((Number) n.getOrDefault("mission-total", 0)).doubleValue(),
+                    ((Number) n.getOrDefault("overhead-total", 0)).doubleValue());
+            int band = com.argutus.npcs.logic.NonprofitMath.ratioBand(ratio,
+                    infCfg("nonprofit-ratio-healthy", 0.7), infCfg("nonprofit-ratio-review", 0.5));
+            if (band < 2 && random.nextDouble() < com.argutus.npcs.logic.NonprofitMath.fraudDiscoveryChance(band, f.governmentId(), false)) {
+                n.put("scandals", ((Number) n.getOrDefault("scandals", 0)).intValue() + 1);
+                postEvent("scandal", n.get("name") + " (director " + n.get("director-name")
+                        + ") fails its mission-ratio audit in " + f.name() + " — extraction suspected.");
+                fileLegitimacy(f.id(), -3.0, "Non-profit fraud scandal: " + n.get("name"));
+                if (band == 0) n.put("state", "REVOKED");
+            }
+        }
+    }
+
+    /** NPC citizens found a non-profit when the town suffers (hungry/unpaid share high), capped. */
+    private void npcNonprofitFounding() {
+        for (var f : factions.allFactions()) {
+            long inFaction = town.nonprofits.stream()
+                    .filter(n -> f.id().toString().equals(n.get("faction-id")) && !"church".equals(n.get("kind"))
+                            && "ACTIVE".equals(n.get("state"))).count();
+            if (inFaction >= (long) infCfg("nonprofit-max-per-faction", 3)) continue;
+            List<NpcRecord> citizens = citizensOf(f.id());
+            if (citizens.size() < 5) continue;
+            long suffering = citizens.stream().filter(r -> r.unpaidDays() > 0).count();
+            if ((double) suffering / citizens.size() < infCfg("nonprofit-suffering-share", 0.3)) continue;
+            if (random.nextDouble() > 0.3) continue;
+            NpcRecord director = citizens.stream().filter(r -> r.state() == NpcState.ACTIVE)
+                    .max(java.util.Comparator.comparingInt(NpcRecord::level)).orElse(null);
+            if (director == null) continue;
+            String mission = com.argutus.npcs.logic.NonprofitMath.MISSIONS.get(
+                    random.nextInt(com.argutus.npcs.logic.NonprofitMath.MISSIONS.size()));
+            Map<String, Object> n = new LinkedHashMap<>();
+            n.put("id", UUID.randomUUID().toString().substring(0, 8));
+            n.put("name", f.name() + " " + com.argutus.npcs.logic.NonprofitMath.missionName(mission));
+            n.put("mission", mission); n.put("kind", "npc");
+            n.put("faction-id", f.id().toString()); n.put("director-id", director.id().toString());
+            n.put("director-name", director.name()); n.put("treasury", 200.0);
+            n.put("mission-total", 0.0); n.put("overhead-total", 0.0);
+            n.put("state", "ACTIVE"); n.put("founded-day", town.dayIndex); n.put("scandals", 0);
+            town.nonprofits.add(n);
+            postEvent("nonprofit", n.get("name") + " founded in suffering " + f.name()
+                    + " — director " + director.name() + ".");
+        }
+    }
+
+    /** §89.12: every held temple auto-charters its charity arm (backfill + lifecycle), reflective Faith read. */
+    private void churchCharityBackfill() {
+        try {
+            var faithPlugin = plugin.getServer().getPluginManager().getPlugin("ArgutusFaith");
+            if (faithPlugin == null || !faithPlugin.isEnabled()) return;
+            Object manager = faithPlugin.getClass().getMethod("manager").invoke(faithPlugin);
+            if (manager == null) return;
+            Object temples = manager.getClass().getMethod("temples").invoke(manager);
+            if (!(temples instanceof List<?> list)) return;
+            java.util.Set<String> liveTemples = new java.util.HashSet<>();
+            for (Object t : list) {
+                String templeId = String.valueOf(t.getClass().getMethod("id").invoke(t));
+                String religionId = String.valueOf(t.getClass().getMethod("religionId").invoke(t));
+                Object factionId = t.getClass().getMethod("factionId").invoke(t);
+                liveTemples.add(templeId);
+                boolean exists = town.nonprofits.stream().anyMatch(n -> templeId.equals(n.get("temple-id")));
+                if (exists || factionId == null) continue;
+                String religionName = religionId;
+                try {
+                    Object rn = manager.getClass().getMethod("religionName", String.class).invoke(manager, religionId);
+                    if (rn != null && !String.valueOf(rn).isBlank()) religionName = String.valueOf(rn);
+                } catch (ReflectiveOperationException ignored) {}
+                var f = factions.byId((UUID) factionId);
+                String directorName = "lay director";
+                String directorId = "";
+                for (NpcRecord r : records.values()) {
+                    if (r.role() == NpcRole.PRIEST && r.state() == NpcState.ACTIVE
+                            && r.ownerType() == OwnerType.FACTION && r.ownerId().equals(factionId.toString())) {
+                        directorName = r.name(); directorId = r.id().toString(); break;
+                    }
+                }
+                Map<String, Object> n = new LinkedHashMap<>();
+                n.put("id", UUID.randomUUID().toString().substring(0, 8));
+                n.put("name", religionName + " Relief");
+                n.put("mission", "temple-charity"); n.put("kind", "church");
+                n.put("temple-id", templeId); n.put("religion-id", religionId);
+                n.put("faction-id", factionId.toString());
+                n.put("director-id", directorId); n.put("director-name", directorName);
+                n.put("treasury", 0.0); n.put("mission-total", 0.0); n.put("overhead-total", 0.0);
+                n.put("state", "ACTIVE"); n.put("founded-day", town.dayIndex); n.put("scandals", 0);
+                town.nonprofits.add(n);
+                postEvent("nonprofit", religionName + " Relief chartered as the charity arm of the temple in "
+                        + (f == null ? "its town" : f.name()) + " — director " + directorName + ".");
+            }
+            // Temple fell: charity arm dissolves, treasury to mission output (never the priest's purse).
+            for (var n : town.nonprofits) {
+                if ("church".equals(n.get("kind")) && "ACTIVE".equals(n.get("state"))
+                        && !liveTemples.contains(String.valueOf(n.get("temple-id")))) {
+                    n.put("state", "DISSOLVED");
+                    n.put("mission-total", ((Number) n.getOrDefault("mission-total", 0)).doubleValue()
+                            + ((Number) n.getOrDefault("treasury", 0)).doubleValue());
+                    n.put("treasury", 0.0);
+                    postEvent("nonprofit", n.get("name") + " dissolves with its temple — remaining coin to mission output.");
+                }
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {}
+    }
+
+    /** §89 politics lines: company influence + legitimacy movers + non-profits for a faction. */
+    public List<String> influenceLines(FactionsHook.FactionInfo f) {
+        List<String> out = new ArrayList<>();
+        out.add("— Company influence (§89) —");
+        boolean any = false;
+        for (var co : companies.allCompanies()) {
+            Map<String, Object> npcBook = town.npcCompanies.get(co.id().toString());
+            boolean hosted = npcBook != null && f.id().toString().equals(String.valueOf(npcBook.get("faction-id")));
+            if (!hosted) {
+                var cf = factions.factionOf(co.ceo());
+                hosted = cf != null && cf.id().equals(f.id());
+            }
+            if (!hosted) continue;
+            any = true;
+            Map<String, Object> book = influenceBook(co.id());
+            String target = book.get("target") != null && !String.valueOf(book.get("target")).isBlank()
+                    ? String.valueOf(book.get("target"))
+                    : com.argutus.npcs.logic.CompanyInfluenceMath.preferredGovernment(
+                            com.argutus.npcs.logic.CompanyInfluenceMath.defaultClimates(), co.industry(), infCfg("seizure-aversion", 0.5));
+            double power = com.argutus.npcs.logic.CompanyInfluenceMath.power(co.treasury(), co.memberCount(), 0, 0);
+            out.add(com.argutus.npcs.logic.CompanyNaming.display(co.name(), ceoDisplayName(co, npcBook))
+                    + " · prefers " + target + " · power band "
+                    + com.argutus.npcs.logic.CompanyInfluenceMath.powerBand(power, f.treasuryBalance())
+                    + " · last spend " + com.argutus.npcs.logic.CompanyInfluenceMath.spendTier(
+                            ((Number) book.getOrDefault("last-spend", 0)).doubleValue())
+                    + (((Number) book.getOrDefault("scandals", 0)).intValue() > 0
+                            ? " · scandals " + book.get("scandals") : ""));
+        }
+        if (!any) out.add("No companies hosted here.");
+        if ("republic".equalsIgnoreCase(f.governmentId()))
+            out.add("Corporate involvement: " + (Boolean.TRUE.equals(policyBook(f.id()).get("barred")) ? "BARRED by ballot" : "allowed"));
+        var tools = govToolBook(f.id());
+        @SuppressWarnings("unchecked")
+        List<String> movers = tools.get("movers") instanceof List<?> l ? (List<String>) l : List.of();
+        if (!movers.isEmpty()) {
+            out.add("Legitimacy movers:");
+            for (String m : movers) out.add("  · " + m);
+        }
+        List<String> nps = nonprofitLines(f.id());
+        if (!nps.isEmpty()) {
+            out.add("— Non-profits —");
+            out.addAll(nps);
+        }
+        return out;
+    }
+
+
+    /** §89 player-company influence controls: opt-in / target <gov|auto> / coup on|off. */
+    public String influenceToggle(Player p, String what, String value) {
+        var co = companies.available() ? companies.companyOf(p.getUniqueId()) : null;
+        if (co == null) return "You do not run a company.";
+        Map<String, Object> book = influenceBook(co.id());
+        switch (what.toLowerCase()) {
+            case "on" -> book.put("opt-in", true);
+            case "off" -> book.put("opt-in", false);
+            case "target" -> book.put("target", value == null || value.equalsIgnoreCase("auto") ? "" : value.toLowerCase());
+            case "coup" -> book.put("coup-opt-in", "on".equalsIgnoreCase(value));
+            default -> { return "Usage: /npc influence on|off|target <gov|auto>|coup on|off"; }
+        }
+        save();
+        return null;
+    }
+
+    public List<String> bribeOfferLines(Player p) {
+        List<String> out = new ArrayList<>();
+        for (var b : town.bribes) {
+            if (!"OFFERED".equals(b.get("state"))) continue;
+            if (!p.getUniqueId().toString().equals(String.valueOf(b.get("official-id")))) continue;
+            out.add("[" + b.get("id") + "] " + b.get("company") + " (CEO " + b.get("ceo") + ") offers "
+                    + (long) ((Number) b.get("amount")).doubleValue() + " coin for: " + b.get("favour")
+                    + " — /bribe accept|decline|report " + b.get("id"));
+        }
+        if (out.isEmpty()) out.add("No bribe offers await you.");
+        return out;
+    }
+
+    public List<String> bribeLedgerLines(Player p) {
+        List<String> out = new ArrayList<>();
+        var co = companies.available() ? companies.companyOf(p.getUniqueId()) : null;
+        for (var b : town.bribes) {
+            boolean mine = co != null && co.id().toString().equals(String.valueOf(b.get("company-id")));
+            boolean toMe = p.getUniqueId().toString().equals(String.valueOf(b.get("official-id")));
+            if (!mine && !toMe) continue;
+            out.add("[" + b.get("id") + "] " + b.get("company") + " (CEO " + b.get("ceo") + ") -> " + b.get("official")
+                    + ": " + b.get("favour") + " for " + (long) ((Number) b.get("amount")).doubleValue()
+                    + " coin — " + b.get("state"));
+        }
+        if (out.isEmpty()) out.add("Your bribe ledger is clean.");
+        return out;
     }
 
     // ------------------------------------------------------------ §80 industry sites + corporate offices (1.5.39)
@@ -10443,9 +11299,9 @@ public final class NpcManager implements Listener {
         for (var x : phase9.ballots) if (x.id.equals(ballotId)) b = x;
         if (b == null) return "No ballot with that id.";
         if (!b.open) return "That ballot is closed: " + b.resultLine;
-        var f = factions.byId(UUID.fromString(b.factionId));
+        var f = factions.byId(UUID.fromString(b.factionId.replace("shadow:", "")));
         if (f == null) return "That faction is gone.";
-        if (!b.factionId.equals(factions.factionOf(p.getUniqueId()) == null ? "" : factions.factionOf(p.getUniqueId()).id().toString()))
+        if (!b.factionId.replace("shadow:", "").equals(factions.factionOf(p.getUniqueId()) == null ? "" : factions.factionOf(p.getUniqueId()).id().toString()))
             return "Only members of " + f.name() + " vote in its ballots.";
         if (b.subject.equals(p.getUniqueId().toString())) return "The subject of an expulsion ballot does not vote on it (§25.10).";
         String rank = factions.rankOf(f.id(), p.getUniqueId());
@@ -10479,7 +11335,7 @@ public final class NpcManager implements Listener {
         for (var b : new ArrayList<>(phase9.ballots)) {
             if (!b.open || now < b.closesAtMillis) continue;
             b.open = false;
-            var f = factions.byId(UUID.fromString(b.factionId));
+            var f = factions.byId(UUID.fromString(b.factionId.replace("shadow:", "")));
             var entry = phase9.npcFaction(b.factionId);
             if (f == null || entry == null) { b.resultLine = "Faction gone — ballot void."; continue; }
             Map<String, Integer> playerTotals = new LinkedHashMap<>();
@@ -10536,9 +11392,25 @@ public final class NpcManager implements Listener {
                     postEvent("mediation", f.name() + " voted to MEDIATE its civil war — exhaustion rises on both sides, peace comes closer.");
                 }
             }
+            case "POLICY" -> {
+                // §89.8 Republic corporate-involvement policy: the ballot decides, never a decree.
+                boolean bar = winner.equals("BAR");
+                boolean allow = winner.equals("ALLOW");
+                if (bar || allow) {
+                    policyBook(f.id()).put("barred", bar);
+                    postEvent("ideology", f.name() + " voted to " + (bar ? "BAR companies from government" : "ALLOW companies in government")
+                            + " — corporate involvement is now " + (bar ? "barred (lobbying refused, firms stay licensed and seizure-protected)" : "allowed") + ".");
+                    fileLegitimacy(f.id(), com.argutus.npcs.logic.BribeMath.cleanActGain("honest-ballot"),
+                            "Honest corporate-involvement ballot in " + f.name());
+                }
+            }
             case "REFERENDUM" -> {
-                // winner is an ideology/government id: the movement carried the vote — flip (NPC factions only reach here).
-                if (!winner.equalsIgnoreCase(f.governmentId()) && phase9.isNpcFaction(f.id().toString())) {
+                // winner is an ideology/government id. Ordinary referendums flip NPC factions only;
+                // a COMPANY-forced referendum (§89.6, subject company:<id>) may flip an eligible
+                // player faction too — Tyler's ruling, election governments only (gated at forcing).
+                boolean companyForced = b.subject != null && b.subject.startsWith("company:");
+                if (!winner.equalsIgnoreCase(f.governmentId())
+                        && (phase9.isNpcFaction(f.id().toString()) || companyForced)) {
                     factions.setGovernment(f.id(), winner.toLowerCase());
                     entry.governmentId = winner.toLowerCase();
                     changeLeader(entry, f, "the referendum installed a " + winner + " government");
@@ -10558,8 +11430,9 @@ public final class NpcManager implements Listener {
         List<String> out = new ArrayList<>();
         var f = factions.available() ? factions.factionOf(p.getUniqueId()) : null;
         if (f == null) { out.add("You are in no faction — no ballots."); return out; }
-        if (!phase9.isNpcFaction(f.id().toString())) { out.add("§25.10 ballots belong to NPC factions; " + f.name() + " votes under its own government's Factions rules."); return out; }
-        var open = phase9.openBallots(f.id().toString());
+        var open = new ArrayList<>(phase9.openBallots(f.id().toString()));
+        open.addAll(phase9.openBallots("shadow:" + f.id()));
+        if (!phase9.isNpcFaction(f.id().toString()) && open.isEmpty()) { out.add("§25.10 ballots belong to NPC factions; " + f.name() + " votes under its own government's Factions rules (company-forced referendums and Republic policy ballots excepted, §89)."); return out; }
         if (open.isEmpty()) out.add("No ballot is open in " + f.name() + " right now. (Fascist/Monarchy/Warband hold no ballots at all.)");
         for (var b : open) {
             out.add("[" + b.id + "] " + b.kind + ": " + b.question);
@@ -11363,6 +12236,7 @@ public final class NpcManager implements Listener {
         if (entry == null) {
             out.add(f.name() + " is a player faction — its politics run under Factions' own government rules.");
             out.addAll(ideologyLines(p, null));
+            out.addAll(influenceLines(f)); // §89
             return out;
         }
         out.add(f.name() + " (" + entry.governmentId + ") · control " + entry.control + " · leader " + (entry.leaderName.isBlank() ? "(founder)" : entry.leaderName)
@@ -11377,6 +12251,7 @@ public final class NpcManager implements Listener {
         out.addAll(ballotLines(p));
         out.add("— Ideology —");
         out.addAll(ideologyLines(p, null));
+        out.addAll(influenceLines(f)); // §89
         for (int i = Math.max(0, entry.log.size() - 6); i < entry.log.size(); i++) out.add("· " + entry.log.get(i));
         return out;
     }

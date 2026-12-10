@@ -96,3 +96,11 @@ name (CEO added). No new GUI screen built; directory = /company list.
       auto-approve, treasury 4102 ≥ 1000, capital AI on, CEO revivable.
 Phase: complete except hybrid empty-window deploy + Zephyr daily-beat
 re-charter verification. Failures: none in suites/boot.
+
+
+## Update 2026-12-10 ~10:51 EST
+Hybrid deploy COMPLETE in the 1.5.51 window: count 0 same chain,
+NPCs 1.5.51-hybrid1 (supremacy gone) + Companies 1.3.20-hybrid1,
+supremacy keys removed from live config, Done after restart,
+SEVERE 0. Zephyr book still WOUND_DOWN+rivalSince on vanilla;
+re-charter awaits the daily 04:00 beat (tier gate).

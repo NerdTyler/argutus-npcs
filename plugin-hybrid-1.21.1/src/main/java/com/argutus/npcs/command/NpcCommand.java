@@ -457,6 +457,63 @@ public final class NpcCommand implements CommandExecutor, TabCompleter {
                 if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); return true; }
                 hub.payrollLines(p).forEach(sender::sendMessage);
             }
+            case "influence" -> {
+                // §89 (1.5.51): company influence controls + faction influence lines (GUI: /bribe panel).
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                if (args.length >= 2) {
+                    String err = manager.influenceToggle(p, args[1], args.length >= 3 ? args[2] : null);
+                    sender.sendMessage(err == null ? "Influence settings updated." : err);
+                } else {
+                    var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                    if (f == null) sender.sendMessage("You are in no faction.");
+                    else manager.influenceLines(f).forEach(sender::sendMessage);
+                    sender.sendMessage("Controls: /npc influence on|off|target <gov|auto>|coup on|off");
+                }
+            }
+            case "govtool" -> {
+                // §89.7 leader government tools.
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                if (args.length < 3) { sender.sendMessage("Usage: /npc govtool <ban-lobbying|unban-lobbying|cap|uncap|subsidize|tithe|audit> <company>"); break; }
+                String err = manager.govTool(p, args[1], String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length)));
+                sender.sendMessage(err == null ? "Done." : err);
+            }
+            case "policy" -> {
+                // §89.8 Republic corporate-involvement policy ballot (leader proposes, ballot decides).
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                if (args.length >= 2 && args[1].equalsIgnoreCase("propose")) {
+                    String err = manager.proposePolicyBallot(p);
+                    sender.sendMessage(err == null ? "Policy ballot proposed — members vote in /npc vote." : err);
+                } else {
+                    var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                    if (f == null) sender.sendMessage("You are in no faction.");
+                    else if (!"republic".equalsIgnoreCase(f.governmentId()))
+                        sender.sendMessage("Only a Republic chooses its corporate-involvement policy; " + f.name() + " is " + f.governmentId() + ".");
+                    else sender.sendMessage("Corporate involvement in " + f.name() + ": "
+                            + (Boolean.TRUE.equals(manager.town().republicPolicy.getOrDefault(f.id().toString(), java.util.Map.of()).get("barred"))
+                                    ? "BARRED by ballot" : "allowed")
+                            + ". Leader: /npc policy propose opens the ballot.");
+                }
+            }
+            case "nonprofit" -> {
+                // §89.11/12 non-profits + church charity arms (GUI: /bribe panel).
+                if (!(sender instanceof Player p)) { sender.sendMessage("Players only."); break; }
+                if (args.length >= 2 && args[1].equalsIgnoreCase("found")) {
+                    if (args.length < 4) { sender.sendMessage("Usage: /npc nonprofit found <mission> <name...>"); break; }
+                    String err = manager.foundNonprofit(p, args[2], String.join(" ", java.util.Arrays.copyOfRange(args, 3, args.length)));
+                    sender.sendMessage(err == null ? "Chartered." : err);
+                } else if (args.length >= 2 && args[1].equalsIgnoreCase("donate")) {
+                    if (args.length < 4) { sender.sendMessage("Usage: /npc nonprofit donate <amount> <name...>"); break; }
+                    double amount;
+                    try { amount = Double.parseDouble(args[2]); } catch (NumberFormatException e) { sender.sendMessage("Amount must be a number."); break; }
+                    String err = manager.donateNonprofit(p, String.join(" ", java.util.Arrays.copyOfRange(args, 3, args.length)), amount);
+                    sender.sendMessage(err == null ? "Donated. Honour follows verified mission output, not parked coin." : err);
+                } else {
+                    var f = manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+                    var lines = manager.nonprofitLines(f == null ? null : f.id());
+                    if (lines.isEmpty()) sender.sendMessage("No non-profits chartered here. Found one: /npc nonprofit found <mission> <name...>");
+                    else lines.forEach(sender::sendMessage);
+                }
+            }
             case "vote" -> vote(sender, args);
             case "politics" -> politics(sender, args);
             case "ideology" -> ideology(sender, args);

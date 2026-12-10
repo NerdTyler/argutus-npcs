@@ -55,6 +55,15 @@ public final class ArgutusNpcs extends JavaPlugin {
             getCommand("npc").setExecutor(cmd);
             getCommand("npc").setTabCompleter(cmd);
         }
+        // §89 (1.5.51): company influence — /bribe GUI + text parity, leader tools on /npc.
+        com.argutus.npcs.gui.BribeHub bribeHub = new com.argutus.npcs.gui.BribeHub(manager);
+        bribeHub.setBackToHub(hub::openHub);
+        getServer().getPluginManager().registerEvents(bribeHub, this);
+        com.argutus.npcs.command.BribeCommand bribeCmd = new com.argutus.npcs.command.BribeCommand(bribeHub, manager);
+        if (getCommand("bribe") != null) {
+            getCommand("bribe").setExecutor(bribeCmd);
+            getCommand("bribe").setTabCompleter(bribeCmd);
+        }
         if (getCommand("gazette") != null) {
             getCommand("gazette").setExecutor((sender, command, label, args) -> cmd.onCommand(sender, command, label, new String[]{"gazette"}));
         }

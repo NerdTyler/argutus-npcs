@@ -13991,3 +13991,178 @@ Tests: NPCs 1248 → **1254 per variant** (director suite: rival does
 not wind down, contract acceptable immediately, re-charter
 eligibility; `CompanyNamingTest` ×5); Companies **306 per variant**
 unchanged (the name resolution is a Bukkit-bound reflection seam).
+
+## 89. Company influence (NPCs 1.5.51 / 1.5.51-hybrid1, 2026-12-10 — Tyler: "make it so")
+
+Design brief: COMPANY-INFLUENCE-DESIGN.md §§1–12. Principle: companies
+influence government through the existing sympathy machinery, never by
+directly flipping it. Money, named CEOs, visible counterplay. Same rules
+for player and NPC companies (§88 open competition stands).
+
+### 89.1 Climate preference
+Each company computes its preferred government from climate economics
+(`CompanyInfluenceMath.climateScore` over the Companies climate table
+defaults, mirrored in NPCs to avoid a hard dependency): tax rate,
+upkeep subsidy, contract rate (industry-weighted), tribute per claim,
+claim cost, faith premium, crew amplification, charter burden, seizure
+legality (config `influence.seizure-aversion`, default 0.5). Host ==
+preference ⇒ regime supporter; otherwise lobbyist. Player companies may
+override the target (`/npc influence target <gov|auto>`).
+
+### 89.2 Lobbying + regime support (daily beat)
+NPC companies lobby automatically; player companies opt in
+(`/npc influence on|off`, GUI toggle on the /bribe panel). Spend is a
+capped slice of treasury above the reserve floor (defaults: reserve
+1000, 5%/day, flat cap 500), withdrawn and gone for lobbying, donated
+to the faction treasury for supporters (§71 rail, honour titles apply
+through the donor ledger). Sympathy moves in the host faction's
+IdeologyPressure book (shadow book for player factions) with
+square-root diminishing returns (`points-per-sqrt-coin` 0.08),
+per-company daily cap 1.5 points, and the aggregate cap: companies
+together move at most 40% of a day's sympathy movement
+(`aggregate-share-cap` 0.40 against `citizen-delta-baseline` 6.0, floor
+0.6 points). Every act is announced naming company + CEO with a spend
+tier (token/modest/serious/heavy), never exact coin. Politics panel
+(`/npc politics`, GUI parity) gains the company-influence section:
+company — CEO, preference, power band, last spend tier, scandals;
+legitimacy movers; Republic policy; non-profits.
+
+Per-government modifiers (§4): Republic legal/public ×1.0; Oligarchy
+×1.5; Collective ×0.5 with floor voice 0.05; Monarchy/Feudal patronage
+(donation rail) ×2.0, open lobbying ×0.5; Theocracy ×0.4 toward
+faith-hostile targets else ×0.9; Technocracy ×0.9 + CEO-level scaling
+capped +0.4; Warband ×1.2 toward Warband, ×0.2 otherwise (raid risk is
+the §89.7 tribute tool); Fascist/Junta ×1.2 toward self, ×0.7 otherwise
+plus seizure-risk accrual on anti-regime lobbying (feeds §89.7/§71
+exposure). Anarchist: no state, no influence either direction.
+
+### 89.3 Extremes: coup funding + exit
+A company above `coup-funding-treasury-threshold` (20000) under a
+hostile regime may fund the opposition through the existing
+`supportFunding` rail, capped `coup-funding-daily-cap` 1000/day,
+attributed by company + CEO name (`supportFunder`). NPC companies
+default ON (`coup-funding-npc-default` true); player companies explicit
+opt-in (`/npc influence coup on`). Exit remains the existing relocation
+rail; the departing-company annals line already names the CEO (§88).
+
+### 89.4 Company-forced referendums (Tyler's ruling)
+NPC companies are pressure-only in player factions. A PLAYER company
+may force a referendum in a player faction only under an election
+government (Republic/Collective/Oligarchy), or in an NPC faction under
+any government, when company-driven sympathy reaches PRESSURE (≥40)
+and the company is a material contributor (≥25% of the movement).
+The existing REFERENDUM ballot opens (subject `company:<id>`); citizens
+and player members vote, standard tally, no player privilege; a win
+flips the government through the ballot-result path (the NPC-faction
+guard is extended for this ballot origin only — ordinary pressure law
+unchanged). Non-election governments allow no referendum. Cooldown
+`referendum-cooldown-days` 14 per faction.
+
+### 89.5 Government limit/grow tools (§7)
+Company power = treasury + workers×150 + claims×400 + contract
+volume×0.5, banded against faction treasury (≥0.25/0.75/2.0 ⇒ band
+1/2/3). Leaders wield tools via `/npc govtool <tool> <company>`
+(GUI parity on the influence panel): ban-lobbying/unban (Fascist/
+Junta/Theocracy), cap/uncap (influence spend halved), subsidize/
+patronage/charter (treasury→company, default 500), tithe/tribute/
+ceiling levy (5% of company treasury, cap 1000), audit (scandals on
+record ⇒ fine; clean ⇒ certified + legitimacy). Arbitrary acts cost
+legitimacy; Republic procedure costs none. Cooldown
+`gov-tool-cooldown-days` 7. NPC governments act on band-≥2 companies
+by type on the daily beat (Fascist/Junta ban, Collective/Theocracy/
+Warband levy, Technocracy audit, Oligarchy/Monarchy/Feudal subsidize,
+else cap), named in annals. Anarchist: no state tools.
+
+### 89.6 Republic corporate-involvement policy (§8)
+Republics choose: allowed (default — legal lobbying, forced
+referendums, panel visibility) or barred (lobbying spend refused at
+the rail, not confiscated; no forced referendum; firms remain licensed
+and seizure-protected). Changed by POLICY ballot, never leader decree:
+leader proposes (`/npc policy propose`, GUI button), citizens+members
+vote, honest ballot restores legitimacy. Cooldown
+`policy-ballot-cooldown-days` 30. Only Republics choose.
+
+### 89.7 Corruption and bribes (§9)
+`/bribe` opens the chest GUI (official → favour → confirm naming
+official, favour, price, exposure risk); text parity:
+`/bribe officials|favours|offers|ledger`, `/bribe <official> <favour>
+[amount] confirm`, `/bribe accept|decline|report <id>`. A bribe buys a
+decision, never a government type, referendum outcome, or rival
+deletion. Favour catalogue with base prices (`BribeMath`): charter
+800, cap-exemption 600, contract-preference 400, audit-pass 500,
+tax-softened 350, seizure-called-off 1200, arrears-forgiven 450,
+policy-ballot 700, referendum-timing 650, rival-investigated 550,
+nationalization-delayed 1500, stop-lobbying 500, relocate 900.
+Asking price scales with company power, official susceptibility
+(persona: MISER 0.9 … PRINCIPLED 0.05; rumour-tier hints only), and
+legitimacy (cheap officials under a rotten crown). Money moves company
+treasury → official purse (NPC record purse or player Vault balance);
+declined/reported offers refund. NPC officials decide at once; player
+officials answer via offers. Favours act inside existing systems
+(cap lifted, seizure-risk cleared, arrears softened, policy ballot
+unlocked, rival lobbying stopped); ledger favours are read by the
+systems they name. Active favours face daily discovery rolls (size,
+repeat scandals, government — Technocracy likeliest, Oligarchy
+quietest — legitimacy); exposure posts a named scandal (company, CEO,
+official, favour), drops legitimacy, adds company scandal +
+seizure-risk, and files a Justice `bribery` offense. Favour lifetime
+`bribe-favour-days` 14. Private officials (priests, bankers,
+shopkeepers with purse) initiate bribes from their own coin, capped
+by `private-bribe-daily-chance` 0.25; player officials receive them as
+offers. Player-company bribes are always explicit, never automatic.
+
+### 89.8 Legitimacy interlock (§10)
+Crown legitimacy is the master dial, filed through Crown's sized door
+(reflective, no hard dependency) and mirrored in the politics panel's
+named movers ledger. Scandal cost scales with favour size, official
+rank, and government (barred Republic ×1.8 hardest, Oligarchy ×0.4,
+Warband ×0.3). Clean acts restore: report-bribe +2, honest ballot
++1.5, clean audit +1, open donation +0.5, purge +3. High legitimacy:
+officials expensive, discovery likelier, anti-regime lobbying slower
+(factor 1.3 at legitimacy 0 → 0.7 at 100). Regime support and verified
+non-profit output prop legitimacy visibly. Arbitrary gov tools cost
+legitimacy (§89.5); law-bound Republic procedure costs none.
+
+### 89.9 Non-profits (§11) + church charity arms (§12)
+Charter type beside companies: mission instead of industry
+(relief-kitchen, orphanage, hospital-fund, veterans-aid,
+temple-charity, mutual-aid, scholarship-fund), named director, holds
+treasury, cannot distribute profit. Daily mission spend (10% of
+treasury, cap 300; surplus above 5000 forced to mission output) is
+verified output: raises legitimacy (0.05 per sqrt coin, cap 2/day,
+per-government modifier — Collective/Theocracy ×1.4, Fascist ×0.4,
+Junta veterans-aid ×1.3 else ×0.6) and bends sympathy toward the host
+government. Mission-spend ratio bands: ≥0.7 healthy, ≥0.5 review,
+below fraud-suspect; ratio audit discovery (Technocracy/Oligarchy
++0.04) exposes extraction as a named scandal with legitimacy cost;
+fraud-suspect exposure revokes the charter. Founding: players
+(`/npc nonprofit found <mission> <name...>`, donate via
+`/npc nonprofit donate <amount> <name...>`; GUI panel parity), NPC
+citizens when suffering share (unpaid citizens) ≥0.3, cap 3 per
+faction. Non-profits do not lobby or force referendums; directors as
+private officials still can bribe (§89.7) at mission risk. Honour
+follows verified output, not parked coin — the laundering vector is
+the ratio audit.
+Church arms: every held temple (ArgutusFaith, reflective read of
+`manager().temples()`) auto-charters "<Religion> Relief" directed by
+its priest or a named lay director — backfilled on first 1.5.51 daily
+beat, one per temple, exempt from the faction cap. Funding: tithe
+slice of host faction treasury (`church-tithe-percent` 0.01/day, cap
+100) plus direct donations; church and charity books are separate —
+cross-book extraction is exactly what the ratio audit catches. Temple
+falls ⇒ arm dissolves, remaining coin to mission output, never the
+priest's purse. Dark faiths get the same structure; the audit judges
+ratios, not theology.
+
+### 89.10 Config + tests
+All defaults live under `influence:` in config.yml (documented inline;
+listed in the 1.5.51 checkpoint). No locked numbers changed. Pure math
+factored and tested: `CompanyInfluenceMath` (preference, spend caps,
+40% aggregate, gov modifiers, power bands, referendum gates,
+legitimacy factor), `BribeMath` (catalogue, susceptibility, pricing,
+accept/report/discovery, scandal cost), `NonprofitMath` (missions,
+ratio bands, surplus, output legitimacy, gov flavour, fraud
+discovery). Institutions (design §§13–21: press, unions/guilds,
+parties, courts, insurance, universities, shareholders/takeovers,
+tariffs/embargoes, whistleblowers) are 1.5.52+ waves, checkpointed
+separately — not in this build.

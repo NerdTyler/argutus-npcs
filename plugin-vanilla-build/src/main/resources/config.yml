@@ -938,3 +938,43 @@ tavern:
   spend-fraction-bonus: 0.10     # added to purse.spend-fraction-of-income in a tavern town (hard cap 0.95)
   tourist-stay-bonus-days: 1     # extra stay days for a tourist in a tavern town
   tourist-spend-cap-mult: 1.5    # stay-day spend cap multiplier in a tavern town
+
+# §89 (1.5.51) COMPANY INFLUENCE — lobbying, regime support, coup funding,
+# company-forced referendums, government limit/grow tools, Republic
+# corporate-involvement policy, corruption/bribes, legitimacy interlock,
+# non-profits + church charity arms. Open competition law (§88) stands:
+# same rules for player and NPC companies, named CEOs on every act.
+influence:
+  enabled: true                  # master switch for the §89 daily beat
+  reserve-floor: 1000            # treasury kept back before influence spend
+  spend-percent-cap: 0.05        # daily spend cap as share of treasury above reserve
+  spend-flat-cap: 500            # daily spend cap, coin
+  points-per-sqrt-coin: 0.08     # sympathy points per sqrt(coin spent), diminishing returns
+  per-company-daily-cap: 1.5     # max sympathy points one company moves per day
+  aggregate-share-cap: 0.40      # companies together move at most this share of a day's sympathy movement
+  aggregate-floor-points: 0.6    # aggregate allowance floor so small towns still feel pressure
+  citizen-delta-baseline: 6.0    # citizen-driven daily sympathy delta the 40% cap is measured against
+  collective-floor-voice: 0.05   # Collective: floor voice regardless of treasury
+  seizure-aversion: 0.5          # climate preference penalty for seizure-legal governments
+  coup-funding-treasury-threshold: 20000  # treasury above which coup funding is possible
+  coup-funding-daily-cap: 1000   # max coin/day into opposition supportFunding
+  coup-funding-npc-default: true # NPC companies fund coups by default above threshold (player companies opt in)
+  referendum-cooldown-days: 14   # per-faction cooldown between company-forced referendums
+  policy-ballot-cooldown-days: 30 # per-Republic cooldown between corporate-involvement ballots
+  gov-tool-cooldown-days: 7      # per-faction cooldown between government limit/grow acts
+  gov-subsidy-amount: 500        # patronage/subsidy transfer per act
+  gov-levy-percent: 0.05         # tithe/tribute/ceiling levy share of company treasury
+  gov-levy-cap: 1000            # levy cap, coin
+  bribe-favour-days: 14          # active bribe favour lifetime before expiry
+  private-bribe-daily-chance: 0.25 # chance/day a private official initiates a bribe somewhere
+  nonprofit-max-per-faction: 3   # charter cap (church charity arms exempt, one per temple)
+  nonprofit-spend-percent: 0.10  # daily mission spend share of treasury
+  nonprofit-spend-cap: 300       # daily mission spend cap, coin
+  nonprofit-surplus-ceiling: 5000 # surplus above this must flow to mission output
+  nonprofit-legitimacy-per-sqrt: 0.05 # legitimacy per sqrt(verified mission coin)
+  nonprofit-legitimacy-cap: 2.0  # daily legitimacy gain cap per non-profit
+  nonprofit-ratio-healthy: 0.7   # mission-spend ratio at/above = healthy
+  nonprofit-ratio-review: 0.5    # ratio at/above = review, below = fraud-suspect
+  nonprofit-suffering-share: 0.3 # unpaid-citizen share that can trigger NPC founding
+  church-tithe-percent: 0.01     # tithe slice of host faction treasury to each church charity arm daily
+  church-tithe-cap: 100          # tithe cap per arm per day, coin

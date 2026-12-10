@@ -32,6 +32,12 @@ public final class TownStore {
     public final List<Map<String, Object>> roads = new ArrayList<>();                 // road segments
     public final Map<String, Map<String, Object>> npcCompanies = new LinkedHashMap<>(); // companyId -> bookkeeping
     public final Map<String, Map<String, Object>> playerCompanyDirectors = new LinkedHashMap<>(); // §78 (1.5.38): companyId -> {company-id, enabled} — the player-company Director opt-in books (per-server: NPC employees are per-server records)
+    // §89 (1.5.51): company influence books — companyId -> {company-id, opt-in, target, contributed, last-spend, seizure-risk, scandals, coup-opt-in}
+    public final Map<String, Map<String, Object>> companyInfluence = new LinkedHashMap<>();
+    public final List<Map<String, Object>> bribes = new ArrayList<>(); // §89.9: {id, company-id, company, ceo, official-id, official, favour, amount, state, day, faction-id}
+    public final Map<String, Map<String, Object>> republicPolicy = new LinkedHashMap<>(); // §89.8: factionId -> {faction-id, barred, last-ballot-day, last-referendum-day}
+    public final List<Map<String, Object>> nonprofits = new ArrayList<>(); // §89.11/12: {id, name, mission, kind, faction-id, director-id, director-name, treasury, mission-total, overhead-total, state, founded-day, scandals, temple-id?, religion-id?}
+    public final Map<String, Map<String, Object>> govToolState = new LinkedHashMap<>(); // §89.7: factionId -> {faction-id, last-act-day, banned-lobbying, capped, subsidized, legitimacy-movers}
     public final Map<String, Map<String, Integer>> companyStorage = new LinkedHashMap<>(); // companyId -> item -> count
     public final Map<String, Map<String, Object>> atrocity = new LinkedHashMap<>();   // playerUuid -> {infamy, lastDecay, outlawUntil, debt, debtOwnerType, debtOwnerId, killLog}
     public final List<String> grievances = new ArrayList<>();                          // "victimFactionId|killerFactionId|epochMillis"
@@ -164,6 +170,20 @@ public final class TownStore {
             Map<String, Object> c = cast(m);
             playerCompanyDirectors.put(String.valueOf(c.get("company-id")), c);
         }
+        for (Map<?, ?> m : y.getMapList("company-influence")) {
+            Map<String, Object> c = cast(m);
+            companyInfluence.put(String.valueOf(c.get("company-id")), c);
+        }
+        for (Map<?, ?> m : y.getMapList("bribes")) bribes.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("nonprofits")) nonprofits.add(cast(m));
+        for (Map<?, ?> m : y.getMapList("republic-policy")) {
+            Map<String, Object> c = cast(m);
+            republicPolicy.put(String.valueOf(c.get("faction-id")), c);
+        }
+        for (Map<?, ?> m : y.getMapList("gov-tool-state")) {
+            Map<String, Object> c = cast(m);
+            govToolState.put(String.valueOf(c.get("faction-id")), c);
+        }
         for (Map<?, ?> m : y.getMapList("memorials")) memorials.add(cast(m));
         for (Map<?, ?> m : y.getMapList("migrations")) {
             Map<String, Object> mm = cast(m);
@@ -251,6 +271,11 @@ public final class TownStore {
         y.set("roads", roads);
         y.set("npc-companies", new ArrayList<>(npcCompanies.values()));
         y.set("player-company-directors", new ArrayList<>(playerCompanyDirectors.values()));
+        y.set("company-influence", new ArrayList<>(companyInfluence.values()));
+        y.set("bribes", bribes.size() > 200 ? bribes.subList(bribes.size() - 200, bribes.size()) : bribes);
+        y.set("republic-policy", new ArrayList<>(republicPolicy.values()));
+        y.set("gov-tool-state", new ArrayList<>(govToolState.values()));
+        y.set("nonprofits", nonprofits);
         y.set("memorials", memorials);
         y.set("migrations", new ArrayList<>(migrations.values()));
         y.set("departures", departures);

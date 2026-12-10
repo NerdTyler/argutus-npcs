@@ -1,5 +1,5 @@
 name: ArgutusNpcs
-version: 1.5.50
+version: 1.5.51
 main: com.argutus.npcs.ArgutusNpcs
 api-version: '1.21'
 author: Gord (for Argutus Gaming)
@@ -9,6 +9,10 @@ commands:
   npc:
     description: ArgutusNpcs hub - hire and manage citizens & workers
     usage: /npc [help|hire|list|release|baker|town|factions|project|building|director|spy|merc|standing|payroll|vote|politics|ideology|toggle|daily|transport|route|prisoners|requests|health|season|store|designate|point|bed|zone|chest|recall|fire|road|info|gazette|marry|heir|ambassador|transfers|propose|accept|divorce|dynasty|foster|heraldry]
+    permission: argutusnpcs.use
+  bribe:
+    description: Company influence and corruption - bribe officials, answer offers, ledger (SPEC S89)
+    usage: /bribe [officials|favours|offers|ledger|accept|decline|report <id>|<official> <favour> [amount] confirm]
     permission: argutusnpcs.use
   gazette:
     description: Your faction's NPC bulletin, compiled on demand (never auto-posted)
