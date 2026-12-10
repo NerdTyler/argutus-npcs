@@ -3338,9 +3338,10 @@ public final class NpcManager implements Listener {
             // Children: fed from the stores at a fraction, no wage, no admin fee, no strikes.
             if (isChild(r)) {
                 drawFood(r, mods);
-                if (r.ownerType() == OwnerType.FACTION && !r.bedRef().isBlank()) {
+                if (r.ownerType() == OwnerType.FACTION) {
                     factionQualifying.computeIfAbsent(UUID.fromString(r.ownerId()), k -> new double[1])[0]
-                            += plugin.getConfig().getDouble("generations.child-tier-weight", 0.5);
+                            += PopulationTiers.qualifyingWeight(
+                                    tierCandidate(r, UUID.fromString(r.ownerId()), false), childTierWeight());
                 }
                 continue;
             }
@@ -3351,8 +3352,10 @@ public final class NpcManager implements Listener {
                         plugin.getConfig().getDouble("generations.pension-fraction-of-wage", 0.4));
                 if (ownerWithdraw(r, pension)) r.setPurseBalance(r.purseBalance() + pension);
                 drawFood(r, mods);
-                if (r.ownerType() == OwnerType.FACTION && !r.bedRef().isBlank()) {
-                    factionQualifying.computeIfAbsent(UUID.fromString(r.ownerId()), k -> new double[1])[0] += 1.0;
+                if (r.ownerType() == OwnerType.FACTION) {
+                    factionQualifying.computeIfAbsent(UUID.fromString(r.ownerId()), k -> new double[1])[0]
+                            += PopulationTiers.qualifyingWeight(
+                                    tierCandidate(r, UUID.fromString(r.ownerId()), false), childTierWeight());
                 }
                 continue;
             }
@@ -3395,8 +3398,10 @@ public final class NpcManager implements Listener {
                 if (r.kind() == NpcKind.CITIZEN && stipended) {
                     ownerWithdraw(r, plugin.getConfig().getDouble("citizens.admin-fee-per-day", 1));
                 }
-                if (r.ownerType() == OwnerType.FACTION && !r.bedRef().isBlank() && fed && stipended) {
-                    factionQualifying.computeIfAbsent(UUID.fromString(r.ownerId()), k -> new double[1])[0] += 1.0;
+                if (r.ownerType() == OwnerType.FACTION) {
+                    factionQualifying.computeIfAbsent(UUID.fromString(r.ownerId()), k -> new double[1])[0]
+                            += PopulationTiers.qualifyingWeight(
+                                    tierCandidate(r, UUID.fromString(r.ownerId()), fed && stipended), childTierWeight());
                 }
                 continue;
             }
@@ -3469,8 +3474,10 @@ public final class NpcManager implements Listener {
                 }
                 ownerDeposit(r.ownerType(), r.ownerId(), ownerRails);
                 if (route.goodsToFactionTreasury() > 0) factions.treasuryDeposit(spendFaction.id(), route.goodsToFactionTreasury());
-                if (r.ownerType() == OwnerType.FACTION && !r.bedRef().isBlank()) {
-                    factionQualifying.computeIfAbsent(UUID.fromString(r.ownerId()), k -> new double[1])[0] += 1.0;
+                if (r.ownerType() == OwnerType.FACTION) {
+                    factionQualifying.computeIfAbsent(UUID.fromString(r.ownerId()), k -> new double[1])[0]
+                            += PopulationTiers.qualifyingWeight(
+                                    tierCandidate(r, UUID.fromString(r.ownerId()), true), childTierWeight());
                 }
             } else {
                 unionWageBeat(r, wage, false); // §57: the premium is still attempted — an unpaid premium is arrears, whatever the wage did
@@ -4323,18 +4330,41 @@ public final class NpcManager implements Listener {
 
     // ------------------------------------------------------------ NPC companies
 
-    /** Recalculate and cache a faction's population tier from housed+fed+paid citizens (approximation outside the daily run: housed+paid). */
+    /**
+     * Build the tier candidate for one record (1.5.52: the ONE qualifying
+     * definition, PopulationTiers.qualifyingWeight — daily beat passes the
+     * day's actual settled fact, recalcTier passes the unpaidDays==0 proxy).
+     */
+    private PopulationTiers.TierCandidate tierCandidate(NpcRecord r, UUID factionId, boolean settledToday) {
+        return new PopulationTiers.TierCandidate(
+                r.ownerType() == OwnerType.FACTION && r.ownerId().equals(factionId.toString()),
+                !r.bedRef().isBlank(),
+                r.state() == NpcState.DEAD || r.state() == NpcState.QUIT
+                        || r.state() == NpcState.DISABLED || r.state() == NpcState.PRISONER,
+                r.zombie(), isChild(r), isElder(r), r.injured(), r.touring(), settledToday);
+    }
+
+    private double childTierWeight() {
+        return plugin.getConfig().getDouble("generations.child-tier-weight", 0.5);
+    }
+
+    /**
+     * Recalculate and cache a faction's population tier. Same qualifying
+     * definition as the daily beat (1.5.52 — housed faction records of ANY
+     * kind; the old CITIZEN-kind-only count read NONE for a town of housed
+     * workers and blocked company founding/re-charter off the daily path).
+     * Fed/paid is not observable outside the daily run, so settled is the
+     * unpaidDays==0 proxy. Tyrant freeze matches the daily beat.
+     */
     public void recalcTier(FactionsHook.FactionInfo f) {
+        if (ownerIsTyrant(factionKey(f.id()), f.governmentId())) {
+            factionTiers.put(f.id(), PopulationTiers.Tier.NONE);
+            return;
+        }
         double qw = 0;
         for (NpcRecord r : records.values()) {
-            if (r.ownerType() == OwnerType.FACTION && r.ownerId().equals(f.id().toString())
-                    && r.kind() == NpcKind.CITIZEN && !r.bedRef().isBlank() && r.state() == NpcState.ACTIVE) {
-                qw += GenerationMath.populationTierWeight(
-                        GenerationMath.stageFor(r.ageDays(),
-                                plugin.getConfig().getInt("generations.child-days", 6),
-                                plugin.getConfig().getInt("generations.elder-days", 60)),
-                        plugin.getConfig().getDouble("generations.child-tier-weight", 0.5));
-            }
+            qw += PopulationTiers.qualifyingWeight(
+                    tierCandidate(r, f.id(), r.unpaidDays() == 0), childTierWeight());
         }
         int q = (int) Math.floor(qw);
         factionTiers.put(f.id(), PopulationTiers.tierFor(q,

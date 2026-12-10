@@ -740,6 +740,16 @@ Headcounts are config (`population.hamlet-at: 5`, `town-at: 10`,
 - Claim allowance is capacity, not income: extra claims still cost
   their purchase price and daily upkeep. A tier you cannot feed is a
   tier you lose at the next reset.
+- **One qualifying definition (1.5.52):** the daily reset and the
+  off-cycle recalc (`recalcTier`, join/late-connect) call the same
+  `PopulationTiers.qualifyingWeight` — housed faction-owned records
+  of ANY kind (a housed worker counts like a housed citizen; kind is
+  not an input), child weighted, elder full, injured only on a
+  fed+stipended day, touring adults and unsettled adults nothing,
+  dead/quit/disabled/prisoner/zombie excluded. Off-cycle, fed/paid
+  is the `unpaidDays == 0` proxy. (Pre-1.5.52 recalc counted
+  CITIZEN-kind only and read NONE for a town of housed workers,
+  silently blocking company founding/re-charter off the daily path.)
 
 ### 16.4 Worked example — a Town of 10 citizens (the math, on the table)
 Config defaults: stipend 10, admin fee 1, worker wage 25, labor fee 5.
